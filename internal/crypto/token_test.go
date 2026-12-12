@@ -217,3 +217,32 @@ func TestClusterPayloadHMACSigningAndSkew(t *testing.T) {
 		t.Fatal("expected tampered body to fail")
 	}
 }
+
+func TestSecretAESGCMRoundTripAndBotIDParse(t *testing.T) {
+	key := []byte("0123456789abcdef0123456789abcdef")
+	rawTok := "5768391364:AAGX0HT3JZpwf_EbLDwz-IaQcQwvzt45xb4"
+	enc, err := EncryptSecretAESGCM(key, rawTok)
+	if err != nil {
+		t.Fatalf("EncryptSecretAESGCM failed: %v", err)
+	}
+	if strings.Contains(enc, rawTok) {
+		t.Fatalf("ciphertext must not contain plaintext token")
+	}
+	dec, err := DecryptSecretAESGCM(key, enc)
+	if err != nil || dec != rawTok {
+		t.Fatalf("DecryptSecretAESGCM mismatch: got=%q err=%v", dec, err)
+	}
+	if _, err := DecryptSecretAESGCM([]byte("wrong-secret-key"), enc); err == nil {
+		t.Fatalf("expected decryption error with wrong secret key")
+	}
+	if _, err := DecryptSecretAESGCM(key, enc+"A"); err == nil {
+		t.Fatalf("expected tampered ciphertext error")
+	}
+
+	if botID, ok := ParseBotIDFromToken(rawTok); !ok || botID != "bot-5768391364" {
+		t.Fatalf("unexpected ParseBotIDFromToken result: id=%q ok=%v", botID, ok)
+	}
+	if _, ok := ParseBotIDFromToken("not-a-token"); ok {
+		t.Fatalf("expected malformed bot token rejection")
+	}
+}

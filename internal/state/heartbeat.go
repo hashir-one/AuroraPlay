@@ -34,11 +34,15 @@ type HeartbeatPayload struct {
 	BotWorkers           int     `json:"bot_workers"`
 	BotTotal             int     `json:"bot_total"`
 	BotReady             int     `json:"bot_ready"`
-	BotCooldown          int     `json:"bot_cooldown"`
-	ActiveStreams        int64   `json:"active_streams"`
-	ActiveInline         int64   `json:"active_inline"`
-	ActiveDownloads      int64   `json:"active_downloads"`
-	MaxConcurrentStreams int     `json:"max_concurrent_streams"`
+	BotCooldown          int      `json:"bot_cooldown"`
+	ActiveStreams        int64    `json:"active_streams"`
+	ActiveInline         int64    `json:"active_inline"`
+	ActiveAppStreams     int64    `json:"active_app_streams"`
+	ActiveWatchStreams   int64    `json:"active_watch_streams"`
+	ActiveDownloads      int64    `json:"active_downloads"`
+	MaxConcurrentStreams int      `json:"max_concurrent_streams"`
+	AnchorBots           int      `json:"anchor_bots,omitempty"`
+	LeasedBotIDs         []string `json:"leased_bot_ids,omitempty"`
 	InflightChunks       int64   `json:"inflight_chunks"`
 	MaxInflight          int64   `json:"max_inflight"`
 	EWMAChunkBPS         int64   `json:"ewma_chunk_bps"`

@@ -22,6 +22,7 @@ import (
 
 	"tg-dirl/internal/config"
 	tgcrypto "tg-dirl/internal/crypto"
+	"tg-dirl/internal/db"
 	"tg-dirl/internal/state"
 	tginternal "tg-dirl/internal/tg"
 )
@@ -815,6 +816,335 @@ func TestGzipCompressionAndPageSpeedHeaders(t *testing.T) {
 	_ = dlRes.Body.Close()
 	if dlRes.Header.Get("Content-Encoding") != "" || !bytes.Equal(dlBody, payload) {
 		t.Fatalf("expected raw uncompressed media download, got ce=%q len=%d", dlRes.Header.Get("Content-Encoding"), len(dlBody))
+	}
+}
+
+type fakeDynamicPool struct {
+	mu      sync.Mutex
+	bots    map[string]string
+	healthy bool
+}
+
+func newFakeDynamicPool() *fakeDynamicPool {
+	return &fakeDynamicPool{bots: make(map[string]string)}
+}
+
+func (f *fakeDynamicPool) Snapshots() []tginternal.WorkerSnapshot {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := make([]tginternal.WorkerSnapshot, 0, len(f.bots))
+	for id := range f.bots {
+		out = append(out, tginternal.WorkerSnapshot{ID: id, Kind: "bot", Healthy: true})
+	}
+	return out
+}
+
+func (f *fakeDynamicPool) PingWorkers(_ context.Context) []tginternal.WorkerPing { return nil }
+func (f *fakeDynamicPool) ClearWorkerCooldown(string) bool                     { return false }
+func (f *fakeDynamicPool) BotHealthSummary() (int, int, int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	n := len(f.bots)
+	return n, n, 0
+}
+func (f *fakeDynamicPool) AssignBotToken(_ context.Context, id, token string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.bots[id] = token
+	f.healthy = true
+	return nil
+}
+func (f *fakeDynamicPool) ReleaseBot(_ context.Context, id string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.bots, id)
+	if len(f.bots) == 0 {
+		f.healthy = false
+	}
+	return nil
+}
+func (f *fakeDynamicPool) ManagedBotIDs() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := make([]string, 0, len(f.bots))
+	for id := range f.bots {
+		out = append(out, id)
+	}
+	return out
+}
+
+type memServerBotStore struct {
+	mu   sync.Mutex
+	rows map[string]db.ClusterBotRecord
+}
+
+func (m *memServerBotStore) UpsertClusterBotToken(_ context.Context, rec db.ClusterBotRecord) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.rows == nil {
+		m.rows = make(map[string]db.ClusterBotRecord)
+	}
+	m.rows[rec.BotID] = rec
+	return nil
+}
+func (m *memServerBotStore) ListClusterBotTokens(_ context.Context) ([]db.ClusterBotRecord, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]db.ClusterBotRecord, 0, len(m.rows))
+	for _, r := range m.rows {
+		out = append(out, r)
+	}
+	return out, nil
+}
+func (m *memServerBotStore) GetClusterBotToken(_ context.Context, botID string) (*db.ClusterBotRecord, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	r, ok := m.rows[botID]
+	if !ok {
+		return nil, nil
+	}
+	cp := r
+	return &cp, nil
+}
+func (m *memServerBotStore) DeleteClusterBotToken(_ context.Context, botID string) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	_, ok := m.rows[botID]
+	delete(m.rows, botID)
+	return ok, nil
+}
+func (m *memServerBotStore) SetClusterBotEnabled(_ context.Context, botID string, enabled bool) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	r, ok := m.rows[botID]
+	if !ok {
+		return false, nil
+	}
+	r.Enabled = enabled
+	m.rows[botID] = r
+	return true, nil
+}
+func (m *memServerBotStore) SetClusterBotPinnedNode(_ context.Context, botID, pinnedNode string) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	r, ok := m.rows[botID]
+	if !ok {
+		return false, nil
+	}
+	r.PinnedNode = pinnedNode
+	m.rows[botID] = r
+	return true, nil
+}
+func (m *memServerBotStore) AcquireBotLeases(_ context.Context, nodeURL string, count int, ttl time.Duration, now time.Time) ([]db.ClusterBotRecord, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	exp := now.Add(ttl)
+	var out []db.ClusterBotRecord
+	for id, r := range m.rows {
+		if len(out) >= count {
+			break
+		}
+		if r.Enabled && r.LeasedNode == "" {
+			r.LeasedNode = nodeURL
+			r.LastNode = nodeURL
+			r.LeaseExpiresAt = &exp
+			m.rows[id] = r
+			out = append(out, r)
+		}
+	}
+	return out, nil
+}
+func (m *memServerBotStore) RenewNodeBotLeases(context.Context, string, []string, time.Duration, time.Time) error {
+	return nil
+}
+func (m *memServerBotStore) ReleaseBotLease(_ context.Context, _ string, botID string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if r, ok := m.rows[botID]; ok {
+		r.LeasedNode = ""
+		r.LeaseExpiresAt = nil
+		m.rows[botID] = r
+	}
+	return nil
+}
+func (m *memServerBotStore) ExpireStaleBotLeases(context.Context, time.Time) (int64, error) {
+	return 0, nil
+}
+
+func TestStandbyHealthAndWorkerBotAssignReleaseAndBootstrap(t *testing.T) {
+	secret := []byte("shared-cluster-secret-key-32byte")
+	signer := tgcrypto.NewSigner(secret)
+
+	// 1. Standby Worker (BOT_TOKEN="", BOT_POOL_ENABLED=true) returns 200 standby when 0 bots active.
+	dynPool := newFakeDynamicPool()
+	workerCfg := &config.Config{
+		Port:           "0",
+		BotMode:        "worker",
+		BotPoolEnabled: true,
+		SecretKey:      secret,
+	}
+	workerSrv := NewServerWithStreamer(workerCfg, zap.NewNop(), signer, fakeMetaLookup{}, &fakeRangeStreamer{}, func() bool {
+		dynPool.mu.Lock()
+		defer dynPool.mu.Unlock()
+		return dynPool.healthy
+	})
+	workerSrv.AttachAdmin(state.NewStore("", nil), dynPool, nil, nil)
+
+	wts := httptest.NewServer(workerSrv.Handler())
+	defer wts.Close()
+
+	resp, err := wts.Client().Get(wts.URL + "/healthz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var hz map[string]any
+	_ = json.NewDecoder(resp.Body).Decode(&hz)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || hz["status"] != "standby" || hz["ready"] != false {
+		t.Fatalf("expected 200 standby with ready=false at 0 bots, got status=%d body=%+v", resp.StatusCode, hz)
+	}
+
+	// Unsigned /internal/worker/bots/assign must fail 401.
+	badReq, _ := http.NewRequest(http.MethodPost, wts.URL+"/internal/worker/bots/assign", strings.NewReader(`{"bots":[]}`))
+	badResp, err := wts.Client().Do(badReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = badResp.Body.Close()
+	if badResp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 on unsigned worker assign, got %d", badResp.StatusCode)
+	}
+
+	// Signed assign transitions worker /healthz to ready=true ("ok").
+	assignPayload := []byte(`{"bots":[{"id":"bot-5768391364","token":"5768391364:test"}]}`)
+	ts := time.Now().Unix()
+	aReq, _ := http.NewRequest(http.MethodPost, wts.URL+"/internal/worker/bots/assign", bytes.NewReader(assignPayload))
+	aReq.Header.Set("Content-Type", "application/json")
+	aReq.Header.Set("X-Aurora-TS", strconv.FormatInt(ts, 10))
+	aReq.Header.Set("X-Aurora-Sig", signer.SignClusterPayload(ts, assignPayload))
+	aResp, err := wts.Client().Do(aReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = aResp.Body.Close()
+	if aResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 on signed worker assign, got %d", aResp.StatusCode)
+	}
+
+	resp2, _ := wts.Client().Get(wts.URL + "/healthz")
+	var hz2 map[string]any
+	_ = json.NewDecoder(resp2.Body).Decode(&hz2)
+	_ = resp2.Body.Close()
+	if hz2["status"] != "ok" || hz2["ready"] != true {
+		t.Fatalf("expected ok ready=true after AssignBotToken, got %+v", hz2)
+	}
+
+	// Signed release returns worker to 200 standby (0 bots).
+	relPayload := []byte(`{"bot_ids":["bot-5768391364"]}`)
+	ts2 := time.Now().Unix()
+	rReq, _ := http.NewRequest(http.MethodPost, wts.URL+"/internal/worker/bots/release", bytes.NewReader(relPayload))
+	rReq.Header.Set("Content-Type", "application/json")
+	rReq.Header.Set("X-Aurora-TS", strconv.FormatInt(ts2, 10))
+	rReq.Header.Set("X-Aurora-Sig", signer.SignClusterPayload(ts2, relPayload))
+	rResp, _ := wts.Client().Do(rReq)
+	_ = rResp.Body.Close()
+	if rResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 on signed worker release, got %d", rResp.StatusCode)
+	}
+	resp3, _ := wts.Client().Get(wts.URL + "/healthz")
+	var hz3 map[string]any
+	_ = json.NewDecoder(resp3.Body).Decode(&hz3)
+	_ = resp3.Body.Close()
+	if hz3["status"] != "standby" || hz3["ready"] != false {
+		t.Fatalf("expected standby ready=false after release, got %+v", hz3)
+	}
+
+	// 2. Main Bootstrap endpoint returns decrypted leased bots cleanly via FetchBootstrapBots.
+	nodeURL := "https://node6.example"
+	mainCfg := &config.Config{
+		Port:              "0",
+		SecretKey:         secret,
+		BotPoolEnabled:    true,
+		HybridWorkerNodes: []string{nodeURL},
+	}
+	nodes := state.NewElasticNodePool(func() string { return "https://oracle.example" }, nil, []string{nodeURL}, nil, true, 15*time.Second, 75, 85)
+	botStore := &memServerBotStore{}
+	ctrl := state.NewBotPoolController(botStore, mainCfg, signer, nodes, zap.NewNop())
+	if _, err := ctrl.UpsertPlaintextToken(context.Background(), "5768391364:tokA", "", "", "", true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ctrl.UpsertPlaintextToken(context.Background(), "5880980265:tokB", "", "", "", true); err != nil {
+		t.Fatal(err)
+	}
+	mainSrv := NewServerWithStreamer(mainCfg, zap.NewNop(), signer, fakeMetaLookup{}, &fakeRangeStreamer{}, func() bool { return true })
+	mainSrv.AttachAdmin(state.NewStore("", nil), &fakeAdminPool{}, nil, nodes)
+	mainSrv.AttachBotPoolController(ctrl)
+	mts := httptest.NewServer(mainSrv.Handler())
+	defer mts.Close()
+
+	pullCfg := &config.Config{
+		BaseURL:        nodeURL,
+		BotMode:        "worker",
+		BotPoolEnabled: true,
+		MainBaseURL:    mts.URL,
+		MinAnchorBots:  2,
+		SecretKey:      secret,
+	}
+	pulled, err := FetchBootstrapBots(context.Background(), pullCfg, signer)
+	if err != nil {
+		t.Fatalf("FetchBootstrapBots failed: %v", err)
+	}
+	if len(pulled) != 2 {
+		t.Fatalf("expected 2 bootstrapped bots, got %+v", pulled)
+	}
+}
+
+func TestThreeCounterTrackingAndElasticDispatch(t *testing.T) {
+	node3 := "https://node3.example"
+	node6 := "https://node6.example"
+	nodes := state.NewElasticNodePool(
+		func() string { return "https://oracle.example" },
+		[]string{node3},
+		[]string{node6},
+		nil,
+		true,
+		15*time.Second,
+		75,
+		85,
+	)
+	nodes.ApplyHeartbeat(state.HeartbeatPayload{
+		URL: node3, Ready: true, Mode: "worker", NodeRole: "stream_app", BotTotal: 5, BotReady: 5, MaxConcurrentStreams: 48,
+	})
+	nodes.ApplyHeartbeat(state.HeartbeatPayload{
+		URL: node6, Ready: true, Mode: "worker", BotTotal: 3, BotReady: 3, MaxConcurrentStreams: 32,
+	})
+
+	cfg := &config.Config{
+		Port:                 "0",
+		MaxConcurrentStreams: 20,
+		MaxStreamsPerIP:      10,
+	}
+	srv := NewServerWithStreamer(cfg, zap.NewNop(), tgcrypto.NewSigner([]byte("sec")), fakeMetaLookup{}, &fakeRangeStreamer{}, func() bool { return true })
+	srv.AttachAdmin(state.NewStore("", nil), &fakeAdminPool{}, nil, nodes)
+
+	relApp, ok1 := srv.acquireStreamSlot("1.1.1.1", state.TrafficClassApp)
+	relWatch, ok2 := srv.acquireStreamSlot("1.1.1.1", state.TrafficClassWatch)
+	relDL, ok3 := srv.acquireStreamSlot("1.1.1.1", state.TrafficClassDownload)
+	if !ok1 || !ok2 || !ok3 {
+		t.Fatalf("expected all 3 traffic class slots acquired: %v %v %v", ok1, ok2, ok3)
+	}
+
+	hb := srv.BuildHeartbeatPayload()
+	if hb.ActiveStreams != 3 || hb.ActiveAppStreams != 1 || hb.ActiveWatchStreams != 1 || hb.ActiveDownloads != 1 || hb.ActiveInline != 2 {
+		t.Fatalf("unexpected 3-counter heartbeat telemetry: %+v", hb)
+	}
+
+	relApp()
+	relWatch()
+	relDL()
+	hb2 := srv.BuildHeartbeatPayload()
+	if hb2.ActiveStreams != 0 || hb2.ActiveAppStreams != 0 || hb2.ActiveWatchStreams != 0 || hb2.ActiveDownloads != 0 || hb2.ActiveInline != 0 {
+		t.Fatalf("expected all 3 counters released to 0, got %+v", hb2)
 	}
 }
 

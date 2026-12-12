@@ -385,14 +385,23 @@ func (s *Server) handleAdminOverview(w http.ResponseWriter, r *http.Request) {
 			"mode":       s.cfg.GetBootSummary().DatabaseMode,
 		},
 		"stats": map[string]any{
-			"active_streams": s.activeStreams.Load(),
-			"bytes_served":   s.bytesServed.Load(),
-			"total_requests": s.totalRequests.Load(),
+			"active_streams":       s.activeStreams.Load(),
+			"active_app_streams":   s.activeAppStreams.Load(),
+			"active_watch_streams": s.activeWatchStreams.Load(),
+			"active_downloads":     s.activeDownloads.Load(),
+			"bytes_served":         s.bytesServed.Load(),
+			"total_requests":       s.totalRequests.Load(),
 		},
 		"live_bps":         liveBPS,
 		"bandwidth_series": bwSeries,
 		"workers":          workers,
 		"remote_workers":   remoteNodes,
+		"bot_pool": func() any {
+			if s.botCtrl == nil {
+				return nil
+			}
+			return s.botCtrl.Summary(r.Context())
+		}(),
 		"keepalive":        kaSnap,
 		"active_ips":       activeIPs,
 		"cache": map[string]any{
@@ -486,7 +495,13 @@ func (s *Server) syncRuntimeDeps(updated config.RuntimeSettings, immediate bool)
 		s.cacheCtrl.ResizeCache(updated.ChunkCacheMB)
 	}
 	if s.nodes != nil {
-		s.nodes.SetTieredNodes(updated.StreamWorkerNodes, updated.WorkerNodes)
+		borrowIdle, dlQuiet, _, prearmPct, spillPct := s.cfg.GetElasticPolicy()
+		s.nodes.ConfigureElasticPolicy(borrowIdle, dlQuiet, prearmPct, spillPct)
+		s.nodes.SetElasticNodes(
+			s.cfg.GetStreamWorkerNodes(),
+			s.cfg.GetEffectiveHybridWorkerNodes(),
+			s.cfg.GetStandbyWorkerNodes(),
+		)
 		if immediate {
 			go func() {
 				pCtx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
@@ -494,6 +509,9 @@ func (s *Server) syncRuntimeDeps(updated config.RuntimeSettings, immediate bool)
 				s.nodes.ProbeAll(pCtx)
 			}()
 		}
+	}
+	if s.botCtrl != nil {
+		s.botCtrl.Notify()
 	}
 	if immediate && updated.TMDBAPIKey != "" && s.catalog != nil {
 		if wake, ok := s.catalog.(interface{ TriggerTMDBEnricher() }); ok {
@@ -552,14 +570,17 @@ func (s *Server) handleAdminRemoteWorkerSSO(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	allowed := false
-	for _, configured := range append(s.cfg.GetWorkerNodes(), s.cfg.GetStreamWorkerNodes()...) {
+	for _, configured := range append(
+		append(s.cfg.GetEffectiveHybridWorkerNodes(), s.cfg.GetStreamWorkerNodes()...),
+		s.cfg.GetStandbyWorkerNodes()...,
+	) {
 		if strings.EqualFold(configured, target) {
 			allowed = true
 			break
 		}
 	}
 	if !allowed {
-		http.Error(w, "Target URL is not in configured WORKER_NODES", http.StatusForbidden)
+		http.Error(w, "Target URL is not in configured cluster nodes", http.StatusForbidden)
 		return
 	}
 

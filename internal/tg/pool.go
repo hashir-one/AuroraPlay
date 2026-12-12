@@ -48,12 +48,18 @@ type Worker struct {
 	cooldownUntil atomic.Int64
 	floodUntil    atomic.Int64
 	healthy       atomic.Bool
+	draining      atomic.Bool
 	username      atomic.Value // string
+
+	isPrimary bool
+	managed   bool
+	cancel    context.CancelFunc
+	doneCh    chan struct{}
 }
 
-// IsHealthy reports whether the worker is connected and not currently in FLOOD_WAIT cooldown.
+// IsHealthy reports whether the worker is connected, not draining, and not currently in FLOOD_WAIT cooldown.
 func (w *Worker) IsHealthy(now time.Time) bool {
-	if w == nil || !w.healthy.Load() {
+	if w == nil || !w.healthy.Load() || w.draining.Load() {
 		return false
 	}
 	return now.UnixNano() >= w.cooldownUntil.Load()
@@ -218,6 +224,7 @@ type Pool struct {
 	mu         sync.RWMutex
 	primary    *Worker
 	botWorkers []*Worker
+	pending    map[string]struct{}
 
 	rrCursor atomic.Uint64
 	ready    atomic.Bool
@@ -225,6 +232,9 @@ type Pool struct {
 	poolCtx context.Context
 	cancel  context.CancelFunc
 	wg      sync.WaitGroup
+
+	// startWorkerFn allows offline tests to stub MTProto worker startup cleanly.
+	startWorkerFn func(ctx context.Context, id, token string) (*Worker, error)
 }
 
 // NewPool creates a Pool ready to be started with Start.
@@ -233,6 +243,7 @@ func NewPool(cfg *config.Config, log *zap.Logger, dispatcher tg.UpdateDispatcher
 		cfg:        cfg,
 		log:        log.Named("tgpool"),
 		dispatcher: dispatcher,
+		pending:    make(map[string]struct{}),
 	}
 }
 
@@ -250,6 +261,22 @@ func (p *Pool) Start(ctx context.Context) error {
 	p.poolCtx = poolCtx
 	p.cancel = cancel
 	p.mu.Unlock()
+
+	if strings.TrimSpace(p.cfg.BotToken) == "" {
+		if p.cfg.IsWorkerMode() && p.cfg.IsBotPoolEnabled() {
+			p.ready.Store(false)
+			p.log.Info("Telegram pool started in dynamic bot-pool mode (0 initial bots)",
+				zap.Int("file_pool_size", p.cfg.TGFilePoolSize),
+			)
+			if len(p.cfg.MultiTokens) > 0 {
+				p.startMultiTokensAsync(poolCtx, p.cfg.MultiTokens)
+			}
+			return nil
+		}
+		cancel()
+		p.wg.Wait()
+		return errors.New("BOT_TOKEN is empty")
+	}
 
 	primaryWorker, err := p.startPrimaryBot(poolCtx)
 	if err != nil {
@@ -330,9 +357,18 @@ func (p *Pool) Stop() {
 	p.wg.Wait()
 }
 
-// Ready reports whether the primary bot and LOG_CHANNEL are initialized and connected.
+// Ready reports whether the primary bot (or >= 1 pooled worker bot) is initialized and connected.
 func (p *Pool) Ready() bool {
-	return p.ready.Load() && p.primary != nil && p.primary.healthy.Load()
+	if p == nil || !p.ready.Load() {
+		return false
+	}
+	p.mu.RLock()
+	primary := p.primary
+	p.mu.RUnlock()
+	if primary != nil {
+		return primary.healthy.Load() && !primary.draining.Load()
+	}
+	return p.HealthyBotCount() > 0
 }
 
 // Primary returns the primary bot worker.
@@ -351,7 +387,7 @@ func (p *Pool) MetaCandidates() []*Worker {
 	seen := make(map[string]struct{}, len(bots)+1)
 	out := make([]*Worker, 0, len(bots)+1)
 	add := func(w *Worker) {
-		if w == nil || !w.healthy.Load() {
+		if w == nil || !w.healthy.Load() || w.draining.Load() {
 			return
 		}
 		if _, ok := seen[w.ID]; ok {
@@ -379,14 +415,14 @@ func (p *Pool) WorkerByID(id string) (*Worker, bool) {
 	return nil, false
 }
 
-// HealthyBotCount returns the number of healthy connected bot workers.
+// HealthyBotCount returns the number of healthy non-draining connected bot workers.
 func (p *Pool) HealthyBotCount() int {
 	p.mu.RLock()
 	bots := append([]*Worker(nil), p.botWorkers...)
 	p.mu.RUnlock()
 	count := 0
 	for _, w := range bots {
-		if w.healthy.Load() {
+		if w != nil && w.healthy.Load() && !w.draining.Load() {
 			count++
 		}
 	}
@@ -458,7 +494,7 @@ func (p *Pool) MetaClient(_ int64) *tg.Client {
 	primary := p.primary
 	p.mu.RUnlock()
 
-	if primary != nil && primary.healthy.Load() {
+	if primary != nil && primary.healthy.Load() && !primary.draining.Load() {
 		return primary.API
 	}
 	if w, err := p.pickBest(bots, nil); err == nil {
@@ -541,7 +577,7 @@ func (p *Pool) BotHealthSummary() (total, ready, cooldown int) {
 
 	now := time.Now().UnixNano()
 	for _, w := range bots {
-		if w == nil || !w.healthy.Load() {
+		if w == nil || !w.healthy.Load() || w.draining.Load() {
 			continue
 		}
 		total++
@@ -552,6 +588,257 @@ func (p *Pool) BotHealthSummary() (total, ready, cooldown int) {
 		}
 	}
 	return total, ready, cooldown
+}
+
+// AssignBotToken dynamically connects a leased Telegram bot token and joins it into the live pool.
+// Calling AssignBotToken with an ID that is already connected and not draining is an idempotent no-op.
+func (p *Pool) AssignBotToken(ctx context.Context, id, token string) error {
+	id = sanitizeBotSessionID(id)
+	token = strings.TrimSpace(token)
+	if id == "" || token == "" {
+		return errors.New("bot id and token are required")
+	}
+	if p == nil {
+		return errors.New("tg pool is nil")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	var drainWaitCh chan struct{}
+	for {
+		p.mu.Lock()
+		if p.poolCtx == nil {
+			p.mu.Unlock()
+			return errors.New("tg pool not started")
+		}
+		if p.poolCtx.Err() != nil {
+			p.mu.Unlock()
+			return p.poolCtx.Err()
+		}
+
+		var existing *Worker
+		for _, w := range p.botWorkers {
+			if w != nil && w.ID == id {
+				existing = w
+				break
+			}
+		}
+		if existing != nil {
+			if !existing.draining.Load() {
+				p.mu.Unlock()
+				return nil
+			}
+			drainWaitCh = existing.doneCh
+			p.mu.Unlock()
+		} else {
+			if p.pending == nil {
+				p.pending = make(map[string]struct{})
+			}
+			if _, busy := p.pending[id]; busy {
+				p.mu.Unlock()
+				select {
+				case <-ctx.Done():
+					return ctx.Err()
+				case <-time.After(25 * time.Millisecond):
+					continue
+				}
+			}
+			p.pending[id] = struct{}{}
+			poolCtx := p.poolCtx
+			startFn := p.startWorkerFn
+			p.mu.Unlock()
+
+			clearPending := func() {
+				p.mu.Lock()
+				delete(p.pending, id)
+				p.mu.Unlock()
+			}
+
+			workerCtx, workerCancel := context.WithCancel(poolCtx)
+			if startFn == nil {
+				startFn = p.startBotWorker
+			}
+
+			type startRes struct {
+				w   *Worker
+				err error
+			}
+			resCh := make(chan startRes, 1)
+			go func() {
+				w, err := startFn(workerCtx, id, token)
+				resCh <- startRes{w: w, err: err}
+			}()
+
+			var res startRes
+			select {
+			case res = <-resCh:
+			case <-ctx.Done():
+				workerCancel()
+				res = <-resCh
+				if res.w != nil && res.w.cancel != nil {
+					res.w.cancel()
+				}
+				clearPending()
+				return ctx.Err()
+			}
+
+			if res.err != nil {
+				workerCancel()
+				clearPending()
+				return res.err
+			}
+
+			w := res.w
+			innerCancel := w.cancel
+			w.cancel = func() {
+				if innerCancel != nil {
+					innerCancel()
+				}
+				workerCancel()
+			}
+			w.managed = true
+
+			p.mu.Lock()
+			delete(p.pending, id)
+			if p.poolCtx.Err() != nil {
+				p.mu.Unlock()
+				w.cancel()
+				return p.poolCtx.Err()
+			}
+			p.botWorkers = append(p.botWorkers, w)
+			total := len(p.botWorkers)
+			p.mu.Unlock()
+
+			p.ready.Store(true)
+			p.log.Info("Dynamic bot pool assigned worker", zap.String("worker", id), zap.Int("total_bots", total))
+			return nil
+		}
+
+		if drainWaitCh != nil {
+			select {
+			case <-drainWaitCh:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+			drainWaitCh = nil
+		} else {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(25 * time.Millisecond):
+			}
+		}
+	}
+}
+
+// ReleaseBot marks a dynamically leased worker bot as draining so new streams avoid it,
+// waits for ActiveStreams() == 0, closes its MTProto client, and removes it from the pool
+// while leaving any .session.json file intact on disk for fast re-login later.
+func (p *Pool) ReleaseBot(ctx context.Context, id string) error {
+	id = sanitizeBotSessionID(id)
+	if p == nil || id == "" {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	p.mu.Lock()
+	var target *Worker
+	for _, w := range p.botWorkers {
+		if w != nil && w.ID == id {
+			target = w
+			break
+		}
+	}
+	if target == nil {
+		p.mu.Unlock()
+		return nil
+	}
+	if target.isPrimary {
+		p.mu.Unlock()
+		return errors.New("cannot release pinned primary bot")
+	}
+	target.draining.Store(true)
+	doneCh := target.doneCh
+	cancelFn := target.cancel
+	p.mu.Unlock()
+
+	if target.ActiveStreams() > 0 {
+		ticker := time.NewTicker(25 * time.Millisecond)
+		defer ticker.Stop()
+		for target.ActiveStreams() > 0 {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-ticker.C:
+			}
+		}
+	}
+
+	if cancelFn != nil {
+		cancelFn()
+	}
+	if doneCh != nil {
+		select {
+		case <-doneCh:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+
+	p.mu.Lock()
+	filtered := p.botWorkers[:0]
+	for _, w := range p.botWorkers {
+		if w != target {
+			filtered = append(filtered, w)
+		}
+	}
+	p.botWorkers = filtered
+	remaining := len(p.botWorkers)
+	hasPrimary := p.primary != nil
+	p.mu.Unlock()
+
+	if !hasPrimary && remaining == 0 {
+		p.ready.Store(false)
+	}
+	p.log.Info("Dynamic bot pool released worker", zap.String("worker", id), zap.Int("remaining_bots", remaining))
+	return nil
+}
+
+// ManagedBotIDs returns IDs of currently connected, non-draining dynamically leased bots.
+func (p *Pool) ManagedBotIDs() []string {
+	if p == nil {
+		return nil
+	}
+	p.mu.RLock()
+	bots := append([]*Worker(nil), p.botWorkers...)
+	p.mu.RUnlock()
+
+	out := make([]string, 0, len(bots))
+	for _, w := range bots {
+		if w != nil && w.managed && !w.draining.Load() && w.healthy.Load() {
+			out = append(out, w.ID)
+		}
+	}
+	return out
+}
+
+func sanitizeBotSessionID(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' {
+			b.WriteByte(c)
+		}
+	}
+	return b.String()
 }
 
 func (p *Pool) pickBest(candidates []*Worker, exclude map[string]bool) (*Worker, error) {
@@ -586,7 +873,7 @@ func (p *Pool) pickBest(candidates []*Worker, exclude map[string]bool) (*Worker,
 	var soonest *Worker
 	var soonestUntil int64 = 1<<62 - 1
 	for _, w := range candidates {
-		if exclude != nil && exclude[w.ID] || !w.healthy.Load() {
+		if exclude != nil && exclude[w.ID] || !w.healthy.Load() || w.draining.Load() {
 			continue
 		}
 		until := w.cooldownUntil.Load()
@@ -633,7 +920,7 @@ func (p *Pool) Snapshots() []WorkerSnapshot {
 		out = append(out, WorkerSnapshot{
 			ID:            w.ID,
 			Kind:          string(w.Kind),
-			Healthy:       w.healthy.Load(),
+			Healthy:       w.healthy.Load() && !w.draining.Load(),
 			ActiveStreams: w.ActiveStreams(),
 			CooldownSec:   cd,
 		})
@@ -699,8 +986,12 @@ func (p *Pool) sessionStorage(name string) telegram.SessionStorage {
 	if p.cfg.SessionDir == "" {
 		return &session.StorageMemory{}
 	}
+	safe := sanitizeBotSessionID(name)
+	if safe == "" {
+		safe = "session"
+	}
 	return &session.FileStorage{
-		Path: filepath.Join(p.cfg.SessionDir, name+".session.json"),
+		Path: filepath.Join(p.cfg.SessionDir, safe+".session.json"),
 	}
 }
 
@@ -719,10 +1010,15 @@ func (p *Pool) startPrimaryBot(ctx context.Context) (*Worker, error) {
 		})
 	}
 
+	primaryCtx, primaryCancel := context.WithCancel(ctx)
+	primaryDone := make(chan struct{})
 	w := &Worker{
 		ID:          "bot-primary",
 		Kind:        WorkerBot,
 		InflightSem: semaphore.NewWeighted(p.cfg.MaxInflightChunksPerWorker),
+		isPrimary:   true,
+		cancel:      primaryCancel,
+		doneCh:      primaryDone,
 	}
 
 	opts := telegram.Options{
@@ -746,9 +1042,10 @@ func (p *Pool) startPrimaryBot(ctx context.Context) (*Worker, error) {
 	p.wg.Add(1)
 	go func() {
 		defer p.wg.Done()
+		defer close(primaryDone)
 		defer w.healthy.Store(false)
 
-		runErr := waiter.Run(ctx, func(ctx context.Context) error {
+		runErr := waiter.Run(primaryCtx, func(ctx context.Context) error {
 			return client.Run(ctx, func(ctx context.Context) error {
 				self, err := authenticateBot(ctx, client, p.cfg.BotToken)
 				if err != nil {
@@ -795,11 +1092,13 @@ func (p *Pool) startPrimaryBot(ctx context.Context) (*Worker, error) {
 	select {
 	case err := <-readyCh:
 		if err != nil {
+			primaryCancel()
 			return nil, err
 		}
 		return w, nil
-	case <-ctx.Done():
-		return nil, ctx.Err()
+	case <-primaryCtx.Done():
+		primaryCancel()
+		return nil, primaryCtx.Err()
 	}
 }
 
@@ -809,10 +1108,14 @@ func (p *Pool) startBotWorker(ctx context.Context, id, token string) (*Worker, e
 		WithServerErrorRetries(2).
 		WithExempt(tg.UploadGetFileRequestTypeID)
 
+	workerCtx, workerCancel := context.WithCancel(ctx)
+	doneCh := make(chan struct{})
 	w := &Worker{
 		ID:          id,
 		Kind:        WorkerBot,
 		InflightSem: semaphore.NewWeighted(p.cfg.MaxInflightChunksPerWorker),
+		cancel:      workerCancel,
+		doneCh:      doneCh,
 	}
 
 	opts := telegram.Options{
@@ -833,9 +1136,10 @@ func (p *Pool) startBotWorker(ctx context.Context, id, token string) (*Worker, e
 	p.wg.Add(1)
 	go func() {
 		defer p.wg.Done()
+		defer close(doneCh)
 		defer w.healthy.Store(false)
 
-		runErr := waiter.Run(ctx, func(ctx context.Context) error {
+		runErr := waiter.Run(workerCtx, func(ctx context.Context) error {
 			return client.Run(ctx, func(ctx context.Context) error {
 				self, err := authenticateBot(ctx, client, token)
 				if err != nil {
@@ -873,11 +1177,13 @@ func (p *Pool) startBotWorker(ctx context.Context, id, token string) (*Worker, e
 	select {
 	case err := <-readyCh:
 		if err != nil {
+			workerCancel()
 			return nil, err
 		}
 		return w, nil
-	case <-ctx.Done():
-		return nil, ctx.Err()
+	case <-workerCtx.Done():
+		workerCancel()
+		return nil, workerCtx.Err()
 	}
 }
 

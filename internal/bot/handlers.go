@@ -454,7 +454,11 @@ func (h *Handler) buildStatsStyled(ctx context.Context) []styling.StyledTextOpti
 					if rn.Healthy {
 						streamTxt := fmt.Sprintf("%d active", rn.ActiveStreams)
 						if rn.MaxConcurrentStreams > 0 {
-							streamTxt = fmt.Sprintf("%d/%d active (%dp/%dd)", rn.ActiveStreams, rn.MaxConcurrentStreams, rn.ActiveInline, rn.ActiveDownloads)
+							if rn.ActiveAppStreams > 0 || rn.ActiveWatchStreams > 0 {
+								streamTxt = fmt.Sprintf("%d/%d active (%da/%dw/%dd)", rn.ActiveStreams, rn.MaxConcurrentStreams, rn.ActiveAppStreams, rn.ActiveWatchStreams, rn.ActiveDownloads)
+							} else {
+								streamTxt = fmt.Sprintf("%d/%d active (%dp/%dd)", rn.ActiveStreams, rn.MaxConcurrentStreams, rn.ActiveInline, rn.ActiveDownloads)
+							}
 						}
 						botReady := rn.BotReady
 						botTotal := rn.BotTotal
@@ -474,11 +478,21 @@ func (h *Handler) buildStatsStyled(ctx context.Context) []styling.StyledTextOpti
 						if rn.SyncSource == "push" {
 							syncTxt = "push"
 						}
+						stateTxt := ""
+						if rn.ElasticState != "" {
+							stateTxt = " [" + rn.ElasticState + "]"
+						}
 						opts = append(opts,
 							styling.Plain("\n• 🟢 "),
 							styling.Code(shortURL),
-							styling.Plain(fmt.Sprintf(" — %s • %d/%d %s • %s%s%s • score %.1f",
-								syncTxt, botReady, botTotal, pluralWord(botTotal, "bot", "bots"), streamTxt, speedTxt, memTxt, rn.LoadScore)),
+							styling.Plain(fmt.Sprintf(" — %s%s • %d/%d %s • %s%s%s • score %.1f",
+								syncTxt, stateTxt, botReady, botTotal, pluralWord(botTotal, "bot", "bots"), streamTxt, speedTxt, memTxt, rn.LoadScore)),
+						)
+					} else if rn.Tier == state.NodeTierStandby && rn.Error == "" {
+						opts = append(opts,
+							styling.Plain("\n• ⏸ "),
+							styling.Code(shortURL),
+							styling.Plain(" — standby idle (0 bots, 0 requests)"),
 						)
 					} else {
 						opts = append(opts,
@@ -489,16 +503,20 @@ func (h *Handler) buildStatsStyled(ctx context.Context) []styling.StyledTextOpti
 					}
 				}
 			}
-			var tier1, tier2 []state.RemoteNodeStatus
+			var tier1, tier2, tier3 []state.RemoteNodeStatus
 			for _, rn := range remotes {
-				if rn.Tier == state.NodeTierStreamApp {
+				switch rn.Tier {
+				case state.NodeTierStreamApp:
 					tier1 = append(tier1, rn)
-				} else {
+				case state.NodeTierStandby:
+					tier3 = append(tier3, rn)
+				default:
 					tier2 = append(tier2, rn)
 				}
 			}
 			appendRemoteGroup(fmt.Sprintf("🎬 Tier-1 App Stream Nodes (overflow @ %d%%)", h.cfg.GetStreamOverflowPct()), tier1)
-			appendRemoteGroup(fmt.Sprintf("🛰 Tier-2 Download & Overflow Nodes (%s)", ci.RoutingMode), tier2)
+			appendRemoteGroup(fmt.Sprintf("🛰 Tier-2 Hybrid Download & Overflow Nodes (%s)", ci.RoutingMode), tier2)
+			appendRemoteGroup("🧊 Tier-3 Cold Standby Failover Nodes", tier3)
 		}
 	}
 	return opts

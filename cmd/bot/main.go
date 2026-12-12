@@ -173,7 +173,17 @@ func runServer(envPath string) error {
 	if pgStore != nil {
 		st.AttachDatabase(ctx, pgStore)
 	}
-	nodePool := state.NewTieredNodePool(cfg.GetBaseURL, cfg.GetStreamWorkerNodes(), cfg.GetWorkerNodes())
+	borrowIdle, dlQuiet, _, prearmPct, spillPct := cfg.GetElasticPolicy()
+	nodePool := state.NewElasticNodePool(
+		cfg.GetBaseURL,
+		cfg.GetStreamWorkerNodes(),
+		cfg.GetEffectiveHybridWorkerNodes(),
+		cfg.GetStandbyWorkerNodes(),
+		borrowIdle,
+		dlQuiet,
+		prearmPct,
+		spillPct,
+	)
 	kaEnabled, kaInterval, _, _ := cfg.GetKeepAliveConfig()
 	keepAlive := state.NewKeepAlivePinger(kaEnabled, kaInterval, cfg.GetKeepAliveTargets(), log)
 	signer := tgcrypto.NewSigner(cfg.SecretKey)
@@ -189,8 +199,9 @@ func runServer(envPath string) error {
 	httpSrv.AttachBotUsernameFn(pool.PrimaryUsername)
 	httpSrv.AttachKeepAlive(keepAlive)
 	keepAlive.Start(ctx)
+	var hbPusher *state.HeartbeatPusher
 	if mainURL := cfg.GetMainBaseURL(); mainURL != "" {
-		hbPusher := state.NewHeartbeatPusher(mainURL, cfg.GetBaseURL(), signer, httpSrv.BuildHeartbeatPayload, log)
+		hbPusher = state.NewHeartbeatPusher(mainURL, cfg.GetBaseURL(), signer, httpSrv.BuildHeartbeatPayload, log)
 		if hbPusher != nil {
 			streamer.SetEventHook(hbPusher.NotifyEvent)
 			httpSrv.AttachHeartbeatNotifier(hbPusher.NotifyEvent)
@@ -202,6 +213,12 @@ func runServer(envPath string) error {
 	if cfg.IsWorkerMode() {
 		log.Info("Starting in HTTP worker-only mode (Telegram command polling disabled; sharing SECRET_KEY and LOG_CHANNEL)")
 	} else {
+		if pgStore != nil && cfg.IsBotPoolEnabled() {
+			botCtrl := state.NewBotPoolController(pgStore, cfg, signer, nodePool, log)
+			httpSrv.AttachBotPoolController(botCtrl)
+			botCtrl.Start(ctx)
+			log.Info("Central Dynamic Bot Pool Controller enabled")
+		}
 		nodePool.Start(ctx)
 		h := bot.NewHandler(cfg, log, pool, resolver, signer, httpSrv, st, nodePool, dispatcher)
 		httpSrv.AttachAPKPublisher(h)
@@ -229,6 +246,40 @@ func runServer(envPath string) error {
 		_ = st.Flush(shutdownCtx)
 		cancel()
 		return fmt.Errorf("start telegram pool: %w", err)
+	}
+
+	if cfg.IsWorkerMode() && cfg.IsBotPoolEnabled() && cfg.GetMainBaseURL() != "" {
+		go func() {
+			for attempt := 0; attempt < 6; attempt++ {
+				if ctx.Err() != nil {
+					return
+				}
+				bCtx, bCancel := context.WithTimeout(ctx, 10*time.Second)
+				bots, bErr := server.FetchBootstrapBots(bCtx, cfg, signer)
+				bCancel()
+				if bErr != nil {
+					log.Warn("Worker bot-pool bootstrap attempt failed", zap.Int("attempt", attempt+1), zap.Error(bErr))
+					select {
+					case <-ctx.Done():
+						return
+					case <-time.After(5 * time.Second):
+						continue
+					}
+				}
+				for _, b := range bots {
+					aCtx, aCancel := context.WithTimeout(ctx, 20*time.Second)
+					if aErr := pool.AssignBotToken(aCtx, b.ID, b.Token); aErr != nil {
+						log.Warn("Assign bootstrap bot failed", zap.String("bot", b.ID), zap.Error(aErr))
+					}
+					aCancel()
+				}
+				if hbPusher != nil {
+					hbPusher.NotifyEvent()
+				}
+				log.Info("Worker bot-pool bootstrap completed", zap.Int("assigned_bots", len(bots)))
+				return
+			}
+		}()
 	}
 
 	if catSvc != nil {

@@ -31,7 +31,10 @@ type Config struct {
 	BotMode         string // "full" (default) or "worker"
 	StreamAppOnly   bool   // Dedicated app-stream worker: rejects /dl/, metalink, and non-AuroraPlay UA
 	NodeID          string
-	MainBaseURL     string // Optional Main server URL for real-time worker push heartbeats
+	MainBaseURL     string // Optional Main server URL for real-time worker push heartbeats & dynamic bot pool
+	BotPoolEnabled  bool   // When true on worker, allows 0-bot boot + dynamic Main bot leasing
+	MinAnchorBots   int    // Minimum warm Anchor bots requested by this node from Central Bot Pool
+	minAnchorSet    bool
 	DatabaseURL     string
 	SessionDir      string
 	DataDir         string
@@ -87,8 +90,15 @@ type Config struct {
 	EnableBatchLinks           bool
 	MaintenanceMode            bool
 	WorkerNodes                []string
+	HybridWorkerNodes          []string
+	StandbyWorkerNodes         []string
 	StreamWorkerNodes          []string
 	StreamOverflowPct          int
+	EnableIdleStreamBorrow     bool
+	DLQuietHoldSec             int
+	BotReleaseHoldSec          int
+	StandbyPrearmPct           int
+	StandbySpillPct            int
 	WorkerRoutingMode          string // "mirror" (default), "redirect", "split", or "off"
 	WorkerIncludeSelf          bool
 	KeepAliveEnabled           bool
@@ -155,6 +165,7 @@ func Load(envFile string) (*Config, error) {
 		StreamAppOnly:              getEnvBool("STREAM_APP_ONLY", false),
 		NodeID:                     strings.TrimSpace(os.Getenv("NODE_ID")),
 		MainBaseURL:                normalizeSingleURL(os.Getenv("MAIN_BASE_URL")),
+		BotPoolEnabled:             getEnvBool("BOT_POOL_ENABLED", false),
 		DatabaseURL:                strings.TrimSpace(os.Getenv("DATABASE_URL")),
 		SessionDir:                 strings.TrimSpace(os.Getenv("SESSION_DIR")),
 		DataDir:                    strings.TrimSpace(os.Getenv("DATA_DIR")),
@@ -186,8 +197,15 @@ func Load(envFile string) (*Config, error) {
 		EnableBatchLinks:           getEnvBool("ENABLE_BATCH_LINKS", true),
 		MaintenanceMode:            getEnvBool("MAINTENANCE_MODE", false),
 		WorkerNodes:                NormalizeWorkerNodes(splitList(os.Getenv("WORKER_NODES"))),
+		HybridWorkerNodes:          NormalizeWorkerNodes(splitList(os.Getenv("HYBRID_WORKER_NODES"))),
+		StandbyWorkerNodes:         NormalizeWorkerNodes(splitList(os.Getenv("STANDBY_WORKER_NODES"))),
 		StreamWorkerNodes:          NormalizeWorkerNodes(splitList(os.Getenv("STREAM_WORKER_NODES"))),
 		StreamOverflowPct:          clampInt(getEnvInt("STREAM_OVERFLOW_PCT", 85), 10, 100),
+		EnableIdleStreamBorrow:     getEnvBool("ENABLE_IDLE_STREAM_BORROW", true),
+		DLQuietHoldSec:             clampInt(getEnvInt("DL_QUIET_HOLD_SEC", 15), 0, 300),
+		BotReleaseHoldSec:          clampInt(getEnvInt("BOT_RELEASE_HOLD_SEC", 300), 15, 3600),
+		StandbyPrearmPct:           clampInt(getEnvInt("STANDBY_PREARM_PCT", 75), 20, 99),
+		StandbySpillPct:            clampInt(getEnvInt("STANDBY_SPILL_PCT", 85), 25, 100),
 		WorkerRoutingMode:          strings.ToLower(getEnvDefault("WORKER_ROUTING_MODE", "mirror")),
 		WorkerIncludeSelf:          getEnvBool("WORKER_INCLUDE_SELF", false),
 		KeepAliveIntervalSec:       getEnvInt("KEEPALIVE_INTERVAL_SEC", 240),
@@ -195,6 +213,14 @@ func Load(envFile string) (*Config, error) {
 		KeepAliveURLs:              NormalizeWorkerNodes(splitList(os.Getenv("KEEPALIVE_URLS"))),
 	}
 	cfg.KeepAliveEnabled = getEnvBool("KEEPALIVE_ENABLED", !strings.EqualFold(cfg.BotMode, "worker"))
+
+	if cfg.StandbySpillPct < cfg.StandbyPrearmPct {
+		cfg.StandbySpillPct = cfg.StandbyPrearmPct
+	}
+	if _, hasAnchorEnv := os.LookupEnv("MIN_ANCHOR_BOTS"); hasAnchorEnv {
+		cfg.MinAnchorBots = clampInt(getEnvInt("MIN_ANCHOR_BOTS", 0), 0, 20)
+		cfg.minAnchorSet = true
+	}
 
 	if rawID := strings.TrimSpace(os.Getenv("API_ID")); rawID != "" {
 		id, err := strconv.Atoi(rawID)
@@ -309,8 +335,8 @@ func (c *Config) ValidateServer() error {
 	if c.APIHash == "" {
 		return errors.New("API_HASH is required")
 	}
-	if c.BotToken == "" {
-		return errors.New("BOT_TOKEN is required")
+	if c.BotToken == "" && !(c.IsWorkerMode() && c.MainBaseURL != "" && c.BotPoolEnabled) {
+		return errors.New("BOT_TOKEN is required (or enable BOT_POOL_ENABLED=true with MAIN_BASE_URL in worker mode)")
 	}
 	if c.LogChannel == "" {
 		return errors.New("LOG_CHANNEL is required")

@@ -1,6 +1,8 @@
 package crypto
 
 import (
+	"crypto/aes"
+	"crypto/cipher"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
@@ -416,4 +418,80 @@ func (s *Signer) VerifyClusterPayload(ts int64, payload []byte, sigHex string, m
 	expectedHex := s.SignClusterPayload(ts, payload)
 	expected, _ := hex.DecodeString(expectedHex)
 	return hmac.Equal(got, expected)
+}
+
+func deriveTokenCipherKey(secretKey []byte) []byte {
+	h := sha256.New()
+	_, _ = h.Write([]byte("tg-dirl-bot-token-enc-v1:"))
+	_, _ = h.Write(secretKey)
+	return h.Sum(nil)
+}
+
+// EncryptSecretAESGCM encrypts plaintext with an AES-256-GCM subkey derived from secretKey.
+func EncryptSecretAESGCM(secretKey []byte, plaintext string) (string, error) {
+	if len(secretKey) == 0 {
+		return "", errors.New("secret key is empty")
+	}
+	block, err := aes.NewCipher(deriveTokenCipherKey(secretKey))
+	if err != nil {
+		return "", err
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		return "", err
+	}
+	nonce := make([]byte, gcm.NonceSize())
+	if _, err := rand.Read(nonce); err != nil {
+		return "", err
+	}
+	sealed := gcm.Seal(nonce, nonce, []byte(plaintext), nil)
+	return "v1:" + base64.RawStdEncoding.EncodeToString(sealed), nil
+}
+
+// DecryptSecretAESGCM decrypts a ciphertext produced by EncryptSecretAESGCM.
+func DecryptSecretAESGCM(secretKey []byte, encoded string) (string, error) {
+	if len(secretKey) == 0 {
+		return "", errors.New("secret key is empty")
+	}
+	trimmed := strings.TrimSpace(encoded)
+	if !strings.HasPrefix(trimmed, "v1:") {
+		return "", errors.New("unsupported ciphertext version")
+	}
+	raw, err := base64.RawStdEncoding.DecodeString(strings.TrimPrefix(trimmed, "v1:"))
+	if err != nil {
+		return "", fmt.Errorf("decode ciphertext: %w", err)
+	}
+	block, err := aes.NewCipher(deriveTokenCipherKey(secretKey))
+	if err != nil {
+		return "", err
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		return "", err
+	}
+	if len(raw) < gcm.NonceSize()+gcm.Overhead() {
+		return "", errors.New("ciphertext too short")
+	}
+	plain, err := gcm.Open(nil, raw[:gcm.NonceSize()], raw[gcm.NonceSize():], nil)
+	if err != nil {
+		return "", fmt.Errorf("decrypt ciphertext: %w", err)
+	}
+	return string(plain), nil
+}
+
+// ParseBotIDFromToken extracts a deterministic stable pool bot identifier ("bot-<numericID>")
+// from a Telegram bot token ("<id>:<secret>").
+func ParseBotIDFromToken(token string) (string, bool) {
+	trimmed := strings.TrimSpace(token)
+	colon := strings.IndexByte(trimmed, ':')
+	if colon <= 0 || colon >= len(trimmed)-1 {
+		return "", false
+	}
+	numPart := trimmed[:colon]
+	for i := 0; i < len(numPart); i++ {
+		if numPart[i] < '0' || numPart[i] > '9' {
+			return "", false
+		}
+	}
+	return "bot-" + numPart, true
 }

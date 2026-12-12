@@ -352,3 +352,43 @@ func TestMainBaseURLAndStreamStripeBotsConfig(t *testing.T) {
 		t.Fatalf("expected auto stripe=3 on 2GB profile, got %d", vpsCfg.GetEffectiveStreamStripeBots())
 	}
 }
+
+func TestElasticAndBotPoolStandbyConfig(t *testing.T) {
+	tmpDir := t.TempDir()
+	t.Setenv("DATA_DIR", tmpDir)
+	t.Setenv("API_ID", "123456")
+	t.Setenv("API_HASH", "test-api-hash")
+	t.Setenv("BOT_TOKEN", "")
+	t.Setenv("LOG_CHANNEL", "-1006006405126")
+	t.Setenv("BOT_MODE", "worker")
+	t.Setenv("BOT_POOL_ENABLED", "true")
+	t.Setenv("MAIN_BASE_URL", "https://oracle.hxdev.in")
+	t.Setenv("MIN_ANCHOR_BOTS", "0")
+	t.Setenv("HYBRID_WORKER_NODES", "https://node6.hxdev.in, https://node5.hxdev.in, https://node4.hxdev.in")
+	t.Setenv("STANDBY_WORKER_NODES", "https://wa.hxdev.in")
+	t.Setenv("KEEPALIVE_INCLUDE_WORKERS", "true")
+
+	cfg, err := Load("")
+	if err != nil {
+		t.Fatalf("Load failed: %v", err)
+	}
+	if err := cfg.ValidateServer(); err != nil {
+		t.Fatalf("expected 0-token BOT_POOL_ENABLED worker to validate cleanly: %v", err)
+	}
+	if cfg.GetEffectiveMinAnchorBots() != 0 {
+		t.Fatalf("expected 0 anchor bots for standby, got %d", cfg.GetEffectiveMinAnchorBots())
+	}
+	borrow, qHold, relHold, prearm, spill := cfg.GetElasticPolicy()
+	if !borrow || qHold.Seconds() != 15 || relHold.Seconds() != 300 || prearm != 75 || spill != 85 {
+		t.Fatalf("unexpected elastic defaults: borrow=%v qHold=%v relHold=%v prearm=%d spill=%d", borrow, qHold, relHold, prearm, spill)
+	}
+	targets := cfg.GetKeepAliveTargets()
+	for _, u := range targets {
+		if u == "https://wa.hxdev.in" {
+			t.Fatalf("expected STANDBY_WORKER_NODES omitted from automatic KeepAlive targets: %v", targets)
+		}
+	}
+	if len(cfg.GetEffectiveHybridWorkerNodes()) != 3 {
+		t.Fatalf("expected 3 hybrid nodes, got %v", cfg.GetEffectiveHybridWorkerNodes())
+	}
+}

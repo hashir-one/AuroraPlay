@@ -21,16 +21,24 @@ const (
 
 	NodeTierWorker    = "worker"
 	NodeTierStreamApp = "stream_app"
+	NodeTierHybrid    = "hybrid"
+	NodeTierStandby   = "standby"
 
 	TrafficClassDownload = "download"
 	TrafficClassWatch    = "watch"
 	TrafficClassApp      = "app"
+
+	defaultDLQuietHold         = 15 * time.Second
+	defaultStandbyPrearmPct    = 75
+	defaultStandbySpillPct     = 85
+	defaultStandbyRecoveryHold = 20 * time.Second
 )
 
 // RemoteNodeStatus represents the latest health probe or heartbeat snapshot of a remote worker URL.
 type RemoteNodeStatus struct {
 	URL                  string    `json:"url"`
 	Tier                 string    `json:"tier,omitempty"`
+	ElasticState         string    `json:"elastic_state,omitempty"`
 	NodeID               string    `json:"node_id,omitempty"`
 	NodeRole             string    `json:"node_role,omitempty"`
 	Healthy              bool      `json:"healthy"`
@@ -44,8 +52,12 @@ type RemoteNodeStatus struct {
 	BotTotal             int       `json:"bot_total,omitempty"`
 	BotReady             int       `json:"bot_ready,omitempty"`
 	BotCooldown          int       `json:"bot_cooldown,omitempty"`
+	AnchorBots           int       `json:"anchor_bots,omitempty"`
+	LeasedBotIDs         []string  `json:"leased_bot_ids,omitempty"`
 	ActiveStreams        int64     `json:"active_streams"`
 	ActiveInline         int64     `json:"active_inline,omitempty"`
+	ActiveAppStreams     int64     `json:"active_app_streams,omitempty"`
+	ActiveWatchStreams   int64     `json:"active_watch_streams,omitempty"`
 	ActiveDownloads      int64     `json:"active_downloads,omitempty"`
 	MaxConcurrentStreams int       `json:"max_concurrent_streams,omitempty"`
 	InflightChunks       int64     `json:"inflight_chunks,omitempty"`
@@ -70,11 +82,21 @@ type NodePool struct {
 	selfBaseURLFn func() string
 	client        *http.Client
 
-	mu          sync.RWMutex
-	streamOrder []string // Tier-1 AuroraPlay app stream nodes
-	order       []string // Tier-2 download + overflow nodes
-	statuses    map[string]RemoteNodeStatus
-	rrCursor    atomic.Uint64
+	mu                  sync.RWMutex
+	streamOrder         []string // Tier-1 AuroraPlay app stream nodes
+	order               []string // Tier-2 Hybrid / download + overflow nodes
+	standbyOrder        []string // Tier-3 cold/standby burst nodes (e.g. Koyeb)
+	statuses            map[string]RemoteNodeStatus
+	lastNonAppBusy      map[string]time.Time
+	enableIdleBorrow    bool
+	dlQuietHold         time.Duration
+	standbyPrearmPct    int
+	standbySpillPct     int
+	standbyRecoveryHold time.Duration
+	lastStandbyHighAt   time.Time
+	standbyActive       bool
+	nowFn               func() time.Time
+	rrCursor            atomic.Uint64
 
 	dispMu     sync.Mutex
 	dispatches map[string][]time.Time
@@ -87,19 +109,66 @@ func NewNodePool(selfBaseURLFn func() string, initialURLs []string) *NodePool {
 
 // NewTieredNodePool initializes a NodePool separating Tier-1 app stream nodes from Tier-2 download/overflow nodes.
 func NewTieredNodePool(selfBaseURLFn func() string, streamURLs, workerURLs []string) *NodePool {
+	return NewElasticNodePool(selfBaseURLFn, streamURLs, workerURLs, nil, false, defaultDLQuietHold, defaultStandbyPrearmPct, defaultStandbySpillPct)
+}
+
+// NewElasticNodePool initializes a 3-tier elastic NodePool with configurable idle borrowing and standby hysteresis.
+func NewElasticNodePool(
+	selfBaseURLFn func() string,
+	streamURLs, hybridURLs, standbyURLs []string,
+	enableIdleBorrow bool,
+	dlQuietHold time.Duration,
+	prearmPct, spillPct int,
+) *NodePool {
 	tr := &http.Transport{
 		MaxIdleConns:        32,
 		MaxIdleConnsPerHost: 4,
 		IdleConnTimeout:     90 * time.Second,
 	}
 	np := &NodePool{
-		selfBaseURLFn: selfBaseURLFn,
-		client:        &http.Client{Timeout: workerProbeTimeout, Transport: tr},
-		statuses:      make(map[string]RemoteNodeStatus),
-		dispatches:    make(map[string][]time.Time),
+		selfBaseURLFn:       selfBaseURLFn,
+		client:              &http.Client{Timeout: workerProbeTimeout, Transport: tr},
+		statuses:            make(map[string]RemoteNodeStatus),
+		lastNonAppBusy:      make(map[string]time.Time),
+		dispatches:          make(map[string][]time.Time),
+		enableIdleBorrow:    enableIdleBorrow,
+		dlQuietHold:         defaultDLQuietHold,
+		standbyPrearmPct:    defaultStandbyPrearmPct,
+		standbySpillPct:     defaultStandbySpillPct,
+		standbyRecoveryHold: defaultStandbyRecoveryHold,
+		nowFn:               time.Now,
 	}
-	np.SetTieredNodes(streamURLs, workerURLs)
+	np.ConfigureElasticPolicy(enableIdleBorrow, dlQuietHold, prearmPct, spillPct)
+	np.SetElasticNodes(streamURLs, hybridURLs, standbyURLs)
 	return np
+}
+
+// ConfigureElasticPolicy updates dynamic idle borrowing and standby hysteresis parameters cleanly at runtime.
+func (np *NodePool) ConfigureElasticPolicy(enableIdleBorrow bool, dlQuietHold time.Duration, prearmPct, spillPct int) {
+	if np == nil {
+		return
+	}
+	if dlQuietHold <= 0 {
+		dlQuietHold = defaultDLQuietHold
+	}
+	if prearmPct < 10 || prearmPct > 99 {
+		prearmPct = defaultStandbyPrearmPct
+	}
+	if spillPct < prearmPct || spillPct > 100 {
+		spillPct = defaultStandbySpillPct
+		if spillPct < prearmPct {
+			spillPct = prearmPct
+		}
+	}
+	np.mu.Lock()
+	np.enableIdleBorrow = enableIdleBorrow
+	np.dlQuietHold = dlQuietHold
+	np.standbyPrearmPct = prearmPct
+	np.standbySpillPct = spillPct
+	if np.standbyRecoveryHold <= 0 {
+		np.standbyRecoveryHold = defaultStandbyRecoveryHold
+	}
+	np.mu.Unlock()
 }
 
 // SetNodes replaces Tier-2 worker URLs and clears any separate Tier-1 list.
@@ -109,17 +178,30 @@ func (np *NodePool) SetNodes(rawURLs []string) {
 
 // SetTieredNodes replaces both Tier-1 app stream URLs and Tier-2 worker URLs cleanly.
 func (np *NodePool) SetTieredNodes(streamURLs, workerURLs []string) {
+	np.setNodesInternal(streamURLs, workerURLs, NodeTierWorker, nil)
+}
+
+// SetElasticNodes replaces Tier-1 app stream URLs, Tier-2 hybrid URLs, and Tier-3 standby URLs cleanly.
+func (np *NodePool) SetElasticNodes(streamURLs, hybridURLs, standbyURLs []string) {
+	np.setNodesInternal(streamURLs, hybridURLs, NodeTierHybrid, standbyURLs)
+}
+
+func (np *NodePool) setNodesInternal(streamURLs, tier2URLs []string, tier2Kind string, standbyURLs []string) {
 	self := ""
 	if np.selfBaseURLFn != nil {
 		self = strings.TrimRight(strings.TrimSpace(np.selfBaseURLFn()), "/")
 	}
+	if tier2Kind == "" {
+		tier2Kind = NodeTierWorker
+	}
 
-	seen := make(map[string]struct{}, len(streamURLs)+len(workerURLs))
+	seen := make(map[string]struct{}, len(streamURLs)+len(tier2URLs)+len(standbyURLs))
 	nextStream := normalizeUniqueNodeURLs(streamURLs, self, seen)
-	nextWorker := normalizeUniqueNodeURLs(workerURLs, self, seen)
+	nextStandby := normalizeUniqueNodeURLs(standbyURLs, self, seen)
+	nextTier2 := normalizeUniqueNodeURLs(tier2URLs, self, seen)
 
 	np.mu.Lock()
-	nextMap := make(map[string]RemoteNodeStatus, len(nextStream)+len(nextWorker))
+	nextMap := make(map[string]RemoteNodeStatus, len(nextStream)+len(nextTier2)+len(nextStandby))
 	assignTier := func(urls []string, tier string) {
 		for _, u := range urls {
 			if existing, ok := np.statuses[u]; ok {
@@ -131,11 +213,25 @@ func (np *NodePool) SetTieredNodes(streamURLs, workerURLs []string) {
 		}
 	}
 	assignTier(nextStream, NodeTierStreamApp)
-	assignTier(nextWorker, NodeTierWorker)
+	assignTier(nextTier2, tier2Kind)
+	assignTier(nextStandby, NodeTierStandby)
+	for u := range np.lastNonAppBusy {
+		if _, ok := nextMap[u]; !ok {
+			delete(np.lastNonAppBusy, u)
+		}
+	}
 	np.streamOrder = nextStream
-	np.order = nextWorker
+	np.order = nextTier2
+	np.standbyOrder = nextStandby
 	np.statuses = nextMap
 	np.mu.Unlock()
+}
+
+func (np *NodePool) now() time.Time {
+	if np != nil && np.nowFn != nil {
+		return np.nowFn()
+	}
+	return time.Now()
 }
 
 func normalizeUniqueNodeURLs(raw []string, self string, seen map[string]struct{}) []string {
@@ -213,6 +309,28 @@ func pruneTimestampsLocked(list []time.Time, cutoff time.Time) []time.Time {
 
 // ApplyHeartbeat ingests an authenticated worker telemetry push for a configured remote node.
 // Unconfigured URLs are ignored to protect against spoofed topology injection.
+// NoteTrafficDispatch records an optimistic dispatch and updates Hybrid non-app preemption timers
+// immediately (0ms preemption latency) whenever /dl/ or /watch is routed to targetURL.
+func (np *NodePool) NoteTrafficDispatch(targetURL, trafficClass string) {
+	if np == nil {
+		return
+	}
+	u := strings.TrimRight(strings.TrimSpace(targetURL), "/")
+	if u == "" {
+		return
+	}
+	np.RecordDispatch(u)
+	if trafficClass == TrafficClassDownload || trafficClass == TrafficClassWatch {
+		now := np.now().UTC()
+		np.mu.Lock()
+		if np.lastNonAppBusy == nil {
+			np.lastNonAppBusy = make(map[string]time.Time)
+		}
+		np.lastNonAppBusy[u] = now
+		np.mu.Unlock()
+	}
+}
+
 func (np *NodePool) ApplyHeartbeat(hb HeartbeatPayload) bool {
 	if np == nil {
 		return false
@@ -221,7 +339,7 @@ func (np *NodePool) ApplyHeartbeat(hb HeartbeatPayload) bool {
 	if u == "" {
 		return false
 	}
-	now := time.Now().UTC()
+	now := np.now().UTC()
 
 	np.mu.Lock()
 	defer np.mu.Unlock()
@@ -256,8 +374,12 @@ func (np *NodePool) ApplyHeartbeat(hb HeartbeatPayload) bool {
 	next.BotTotal = hb.BotTotal
 	next.BotReady = hb.BotReady
 	next.BotCooldown = hb.BotCooldown
+	next.AnchorBots = hb.AnchorBots
+	next.LeasedBotIDs = append([]string(nil), hb.LeasedBotIDs...)
 	next.ActiveStreams = hb.ActiveStreams
 	next.ActiveInline = hb.ActiveInline
+	next.ActiveAppStreams = hb.ActiveAppStreams
+	next.ActiveWatchStreams = hb.ActiveWatchStreams
 	next.ActiveDownloads = hb.ActiveDownloads
 	next.MaxConcurrentStreams = hb.MaxConcurrentStreams
 	next.InflightChunks = hb.InflightChunks
@@ -277,15 +399,26 @@ func (np *NodePool) ApplyHeartbeat(hb HeartbeatPayload) bool {
 		next.BotReady = next.BotTotal
 	}
 	if !next.Healthy {
-		next.Error = "worker not ready"
+		if next.Tier == NodeTierStandby && next.BotTotal == 0 {
+			next.Error = ""
+		} else {
+			next.Error = "worker not ready"
+		}
 	} else {
 		next.Error = ""
+	}
+	if next.ActiveDownloads > 0 || next.ActiveWatchStreams > 0 || existing.ActiveDownloads > 0 || existing.ActiveWatchStreams > 0 {
+		if np.lastNonAppBusy == nil {
+			np.lastNonAppBusy = make(map[string]time.Time)
+		}
+		np.lastNonAppBusy[matchedKey] = now
 	}
 	next.SyncSource = "push"
 	next.LastChecked = now
 	next.LastHeartbeat = now
 	next.LoadScore = ComputeNodeScore(next, 0, TrafficClassWatch)
 	np.statuses[matchedKey] = next
+	_, _, _ = np.refreshStandbyGateLocked(now)
 	return true
 }
 
@@ -309,33 +442,59 @@ func (np *NodePool) Start(ctx context.Context) {
 }
 
 func (np *NodePool) orderSnapshot() []string {
-	np.mu.RLock()
-	out := make([]string, 0, len(np.streamOrder)+len(np.order))
+	now := np.now().UTC()
+	np.mu.Lock()
+	prearm, _, _ := np.refreshStandbyGateLocked(now)
+	capLen := len(np.streamOrder) + len(np.order)
+	if prearm {
+		capLen += len(np.standbyOrder)
+	}
+	out := make([]string, 0, capLen)
 	out = append(out, np.streamOrder...)
 	out = append(out, np.order...)
-	np.mu.RUnlock()
+	if prearm {
+		out = append(out, np.standbyOrder...)
+	}
+	np.mu.Unlock()
 	return out
 }
 
 func (np *NodePool) probeStale(ctx context.Context) {
-	now := time.Now().UTC()
+	now := np.now().UTC()
 	var toProbe []string
 
-	np.mu.RLock()
-	for _, u := range append(append([]string(nil), np.streamOrder...), np.order...) {
+	np.mu.Lock()
+	prearm, _, _ := np.refreshStandbyGateLocked(now)
+	targets := append(append([]string(nil), np.streamOrder...), np.order...)
+	if prearm {
+		targets = append(targets, np.standbyOrder...)
+	}
+	for _, u := range targets {
 		st, ok := np.statuses[u]
 		if !ok || st.LastHeartbeat.IsZero() || now.Sub(st.LastHeartbeat) >= pushFreshnessTTL {
 			toProbe = append(toProbe, u)
 		}
 	}
-	np.mu.RUnlock()
+	np.mu.Unlock()
 
 	if len(toProbe) > 0 {
 		np.probeURLs(ctx, toProbe)
 	}
 }
 
-// ProbeAll concurrently queries GET <node>/healthz for every configured remote worker.
+// ProbeStandby explicitly probes STANDBY_WORKER_NODES regardless of cluster load threshold.
+func (np *NodePool) ProbeStandby(ctx context.Context) []RemoteNodeStatus {
+	np.mu.RLock()
+	urls := append([]string(nil), np.standbyOrder...)
+	np.mu.RUnlock()
+	if len(urls) == 0 {
+		return nil
+	}
+	return np.probeURLs(ctx, urls)
+}
+
+// ProbeAll concurrently queries GET <node>/healthz for configured VPS workers
+// (and standby nodes only when standby pre-arming or failover is active).
 func (np *NodePool) ProbeAll(ctx context.Context) []RemoteNodeStatus {
 	urls := np.orderSnapshot()
 	if len(urls) == 0 {
@@ -356,17 +515,28 @@ func (np *NodePool) probeURLs(ctx context.Context, urls []string) []RemoteNodeSt
 	}
 	wg.Wait()
 
+	now := np.now().UTC()
 	np.mu.Lock()
 	for i, st := range results {
 		if existing, stillPresent := np.statuses[st.URL]; stillPresent {
 			st.Tier = existing.Tier
 			st.LastHeartbeat = existing.LastHeartbeat
 			st.SyncSource = "pull"
+			if st.Tier == NodeTierStandby && st.BotTotal == 0 && !st.Healthy && strings.HasPrefix(st.Error, "status ") {
+				st.Error = ""
+			}
+			if st.ActiveDownloads > 0 || st.ActiveWatchStreams > 0 || existing.ActiveDownloads > 0 || existing.ActiveWatchStreams > 0 {
+				if np.lastNonAppBusy == nil {
+					np.lastNonAppBusy = make(map[string]time.Time)
+				}
+				np.lastNonAppBusy[st.URL] = now
+			}
 			st.LoadScore = ComputeNodeScore(st, 0, TrafficClassWatch)
 			np.statuses[st.URL] = st
 			results[i] = st
 		}
 	}
+	_, _, _ = np.refreshStandbyGateLocked(now)
 	np.mu.Unlock()
 	return results
 }
@@ -396,31 +566,35 @@ func (np *NodePool) probeOne(ctx context.Context, baseURL string) RemoteNodeStat
 
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 16*1024))
 	var payload struct {
-		Status               string  `json:"status"`
-		Ready                *bool   `json:"ready"`
-		Mode                 string  `json:"mode"`
-		NodeID               string  `json:"node_id"`
-		NodeRole             string  `json:"node_role"`
-		Version              string  `json:"version"`
-		Commit               string  `json:"commit"`
-		VersionLabel         string  `json:"version_label"`
-		BuildTime            string  `json:"build_time"`
-		BotWorkers           int     `json:"bot_workers"`
-		BotTotal             int     `json:"bot_total"`
-		BotReady             int     `json:"bot_ready"`
-		BotCooldown          int     `json:"bot_cooldown"`
-		ActiveStreams        int64   `json:"active_streams"`
-		ActiveInline         int64   `json:"active_inline"`
-		ActiveDownloads      int64   `json:"active_downloads"`
-		MaxConcurrentStreams int     `json:"max_concurrent_streams"`
-		InflightChunks       int64   `json:"inflight_chunks"`
-		MaxInflight          int64   `json:"max_inflight"`
-		EWMAChunkBPS         int64   `json:"ewma_chunk_bps"`
-		EWMATTFBMS           int64   `json:"ewma_ttfb_ms"`
-		FloodWaits1m         int     `json:"flood_waits_1m"`
-		ErrorRate1m          float64 `json:"error_rate_1m"`
-		RSSMB                int64   `json:"rss_mb"`
-		MemLimitMB           int64   `json:"mem_limit_mb"`
+		Status               string   `json:"status"`
+		Ready                *bool    `json:"ready"`
+		Mode                 string   `json:"mode"`
+		NodeID               string   `json:"node_id"`
+		NodeRole             string   `json:"node_role"`
+		Version              string   `json:"version"`
+		Commit               string   `json:"commit"`
+		VersionLabel         string   `json:"version_label"`
+		BuildTime            string   `json:"build_time"`
+		BotWorkers           int      `json:"bot_workers"`
+		BotTotal             int      `json:"bot_total"`
+		BotReady             int      `json:"bot_ready"`
+		BotCooldown          int      `json:"bot_cooldown"`
+		AnchorBots           int      `json:"anchor_bots"`
+		LeasedBotIDs         []string `json:"leased_bot_ids"`
+		ActiveStreams        int64    `json:"active_streams"`
+		ActiveInline         int64    `json:"active_inline"`
+		ActiveAppStreams     int64    `json:"active_app_streams"`
+		ActiveWatchStreams   int64    `json:"active_watch_streams"`
+		ActiveDownloads      int64    `json:"active_downloads"`
+		MaxConcurrentStreams int      `json:"max_concurrent_streams"`
+		InflightChunks       int64    `json:"inflight_chunks"`
+		MaxInflight          int64    `json:"max_inflight"`
+		EWMAChunkBPS         int64    `json:"ewma_chunk_bps"`
+		EWMATTFBMS           int64    `json:"ewma_ttfb_ms"`
+		FloodWaits1m         int      `json:"flood_waits_1m"`
+		ErrorRate1m          float64  `json:"error_rate_1m"`
+		RSSMB                int64    `json:"rss_mb"`
+		MemLimitMB           int64    `json:"mem_limit_mb"`
 	}
 	if jErr := json.Unmarshal(body, &payload); jErr == nil {
 		st.Mode = payload.Mode
@@ -434,8 +608,12 @@ func (np *NodePool) probeOne(ctx context.Context, baseURL string) RemoteNodeStat
 		st.BotTotal = payload.BotTotal
 		st.BotReady = payload.BotReady
 		st.BotCooldown = payload.BotCooldown
+		st.AnchorBots = payload.AnchorBots
+		st.LeasedBotIDs = append([]string(nil), payload.LeasedBotIDs...)
 		st.ActiveStreams = payload.ActiveStreams
 		st.ActiveInline = payload.ActiveInline
+		st.ActiveAppStreams = payload.ActiveAppStreams
+		st.ActiveWatchStreams = payload.ActiveWatchStreams
 		st.ActiveDownloads = payload.ActiveDownloads
 		st.MaxConcurrentStreams = payload.MaxConcurrentStreams
 		st.InflightChunks = payload.InflightChunks
@@ -455,6 +633,10 @@ func (np *NodePool) probeOne(ctx context.Context, baseURL string) RemoteNodeStat
 	if resp.StatusCode == http.StatusOK && (st.Ready || payload.Status == "ok") {
 		st.Healthy = true
 		st.Ready = true
+	} else if payload.Status == "standby" && resp.StatusCode == http.StatusOK {
+		st.Healthy = false
+		st.Ready = false
+		st.Error = ""
 	} else if st.Error == "" {
 		st.Error = "status " + http.StatusText(resp.StatusCode)
 	}
@@ -470,19 +652,21 @@ func (np *NodePool) probeOne(ctx context.Context, baseURL string) RemoteNodeStat
 	return st
 }
 
-// Statuses returns current health snapshots for all configured remote workers (Tier-1 then Tier-2)
-// with up-to-date composite load scores factoring in pending recent dispatches.
+// Statuses returns current health snapshots for all configured remote workers (Tier-1, Tier-2, Tier-3 Standby)
+// with up-to-date composite load scores factoring in pending recent dispatches and elastic states.
 func (np *NodePool) Statuses() []RemoteNodeStatus {
 	if np == nil {
 		return []RemoteNodeStatus{}
 	}
-	now := time.Now()
-	np.mu.RLock()
-	out := make([]RemoteNodeStatus, 0, len(np.streamOrder)+len(np.order))
+	now := np.now().UTC()
+	np.mu.Lock()
+	prearm, spill, _ := np.refreshStandbyGateLocked(now)
+	out := make([]RemoteNodeStatus, 0, len(np.streamOrder)+len(np.order)+len(np.standbyOrder))
 	for _, u := range np.streamOrder {
 		if st, ok := np.statuses[u]; ok {
 			p := np.pendingCount(u, now)
 			st.LoadScore = ComputeNodeScore(st, p, TrafficClassApp)
+			st.ElasticState = np.elasticStateLocked(st, p, now, prearm, spill)
 			out = append(out, st)
 		}
 	}
@@ -490,11 +674,223 @@ func (np *NodePool) Statuses() []RemoteNodeStatus {
 		if st, ok := np.statuses[u]; ok {
 			p := np.pendingCount(u, now)
 			st.LoadScore = ComputeNodeScore(st, p, TrafficClassWatch)
+			st.ElasticState = np.elasticStateLocked(st, p, now, prearm, spill)
 			out = append(out, st)
 		}
 	}
-	np.mu.RUnlock()
+	for _, u := range np.standbyOrder {
+		if st, ok := np.statuses[u]; ok {
+			p := np.pendingCount(u, now)
+			st.LoadScore = ComputeNodeScore(st, p, TrafficClassWatch)
+			st.ElasticState = np.elasticStateLocked(st, p, now, prearm, spill)
+			out = append(out, st)
+		}
+	}
+	np.mu.Unlock()
 	return out
+}
+
+// VPSLoadPct returns current aggregate VPS (Tier-1 + Tier-2) load percentage (0-100).
+func (np *NodePool) VPSLoadPct() int {
+	if np == nil {
+		return 0
+	}
+	now := np.now().UTC()
+	np.mu.Lock()
+	_, _, pct := np.refreshStandbyGateLocked(now)
+	np.mu.Unlock()
+	return pct
+}
+
+// NeedStandbyPrearm reports whether Standby nodes should be probed and warmed with >= 1 leased bot.
+func (np *NodePool) NeedStandbyPrearm() bool {
+	if np == nil {
+		return false
+	}
+	now := np.now().UTC()
+	np.mu.Lock()
+	prearm, _, _ := np.refreshStandbyGateLocked(now)
+	np.mu.Unlock()
+	return prearm
+}
+
+// StandbySpillActive reports whether VPS cluster saturation allows spillover routing to Standby nodes.
+func (np *NodePool) StandbySpillActive() bool {
+	if np == nil {
+		return false
+	}
+	now := np.now().UTC()
+	np.mu.Lock()
+	_, spill, _ := np.refreshStandbyGateLocked(now)
+	np.mu.Unlock()
+	return spill
+}
+
+// TierOf reports the configured tier ("stream_app", "hybrid", "worker", or "standby") for nodeURL,
+// plus true if nodeURL is registered in this pool.
+func (np *NodePool) TierOf(nodeURL string) (string, bool) {
+	if np == nil {
+		return "", false
+	}
+	norm := strings.TrimRight(strings.TrimSpace(nodeURL), "/")
+	if norm == "" {
+		return "", false
+	}
+	np.mu.RLock()
+	defer np.mu.RUnlock()
+	if st, ok := np.statuses[norm]; ok {
+		return st.Tier, true
+	}
+	for k, st := range np.statuses {
+		if strings.EqualFold(k, norm) {
+			return st.Tier, true
+		}
+	}
+	return "", false
+}
+
+func (np *NodePool) refreshStandbyGateLocked(now time.Time) (prearm bool, spill bool, loadPct int) {
+	if np.dlQuietHold <= 0 {
+		np.dlQuietHold = defaultDLQuietHold
+	}
+	if np.standbyPrearmPct <= 0 {
+		np.standbyPrearmPct = defaultStandbyPrearmPct
+	}
+	if np.standbySpillPct <= 0 {
+		np.standbySpillPct = defaultStandbySpillPct
+	}
+	if np.standbyRecoveryHold <= 0 {
+		np.standbyRecoveryHold = defaultStandbyRecoveryHold
+	}
+
+	configuredVPS := len(np.streamOrder) + len(np.order)
+	var healthyVPS int
+	var seenCheck bool
+	var totalCap int64
+	var totalActive int64
+
+	addVPS := func(urls []string, defaultCap int) {
+		for _, u := range urls {
+			st, ok := np.statuses[u]
+			if !ok {
+				continue
+			}
+			if !st.LastChecked.IsZero() || !st.LastHeartbeat.IsZero() || st.Error != "" || st.Healthy {
+				seenCheck = true
+			}
+			if !st.Healthy {
+				continue
+			}
+			healthyVPS++
+			capVal := st.MaxConcurrentStreams
+			if capVal <= 0 {
+				capVal = defaultCap
+			}
+			totalCap += int64(capVal)
+			totalActive += effectiveStreams(st, np.pendingCount(u, now))
+		}
+	}
+	addVPS(np.streamOrder, 48)
+	addVPS(np.order, 32)
+
+	allVPSDown := configuredVPS > 0 && seenCheck && healthyVPS == 0
+	if allVPSDown {
+		loadPct = 100
+	} else if totalCap > 0 {
+		loadPct = int((totalActive * 100) / totalCap)
+		if loadPct > 100 {
+			loadPct = 100
+		}
+	}
+
+	if len(np.standbyOrder) == 0 {
+		np.standbyActive = false
+		return false, false, loadPct
+	}
+	if configuredVPS == 0 {
+		np.standbyActive = true
+		return true, true, loadPct
+	}
+
+	if allVPSDown || loadPct >= np.standbyPrearmPct {
+		np.lastStandbyHighAt = now
+	}
+	if allVPSDown || loadPct >= np.standbySpillPct {
+		np.standbyActive = true
+		np.lastStandbyHighAt = now
+	} else if np.standbyActive {
+		inHold := !np.lastStandbyHighAt.IsZero() && now.Sub(np.lastStandbyHighAt) < np.standbyRecoveryHold
+		if loadPct < np.standbyPrearmPct && !inHold {
+			np.standbyActive = false
+		}
+	}
+	inRecovery := !np.lastStandbyHighAt.IsZero() && now.Sub(np.lastStandbyHighAt) < np.standbyRecoveryHold
+	prearm = allVPSDown || loadPct >= np.standbyPrearmPct || np.standbyActive || inRecovery
+	return prearm, np.standbyActive, loadPct
+}
+
+func (np *NodePool) isHybridBorrowableLocked(st RemoteNodeStatus, pending int, now time.Time) bool {
+	if !np.enableIdleBorrow {
+		return false
+	}
+	if st.Tier != NodeTierHybrid && st.Tier != NodeTierWorker {
+		return false
+	}
+	if st.ActiveDownloads > 0 || st.ActiveWatchStreams > 0 {
+		return false
+	}
+	if busyAt, ok := np.lastNonAppBusy[st.URL]; ok && now.Sub(busyAt) < np.dlQuietHold {
+		return false
+	}
+	if !isUnderSoftCap(st, pending, 80) {
+		return false
+	}
+	return ComputeNodeScore(st, pending, TrafficClassApp) > 0
+}
+
+func (np *NodePool) elasticStateLocked(st RemoteNodeStatus, pending int, now time.Time, prearm, spill bool) string {
+	switch st.Tier {
+	case NodeTierStreamApp:
+		if !st.Healthy {
+			return "offline"
+		}
+		if !isUnderSoftCap(st, pending, 85) {
+			return "saturated"
+		}
+		return "tier1"
+	case NodeTierHybrid, NodeTierWorker:
+		if !st.Healthy {
+			return "offline"
+		}
+		if np.enableIdleBorrow {
+			if st.ActiveDownloads > 0 || st.ActiveWatchStreams > 0 {
+				return "preempted"
+			}
+			if busyAt, ok := np.lastNonAppBusy[st.URL]; ok && now.Sub(busyAt) < np.dlQuietHold {
+				return "preempted"
+			}
+			if np.isHybridBorrowableLocked(st, pending, now) {
+				return "app_borrowed"
+			}
+			if !isUnderSoftCap(st, pending, 80) {
+				return "saturated"
+			}
+		}
+		if st.ActiveDownloads > 0 || st.ActiveWatchStreams > 0 {
+			return "hybrid_dl"
+		}
+		return "tier2"
+	case NodeTierStandby:
+		if spill && st.Healthy {
+			return "standby_active"
+		}
+		if prearm {
+			return "standby_prearmed"
+		}
+		return "standby_idle"
+	default:
+		return "worker"
+	}
 }
 
 // HealthyMirrors returns healthy Tier-2 worker URLs ordered best-first (for /dl/ and Metalink).
@@ -507,7 +903,7 @@ func (np *NodePool) HealthyDownloadMirrors() []string {
 	if np == nil {
 		return nil
 	}
-	eligible := np.eligibleTierSorted(NodeTierWorker, 100, false, TrafficClassDownload)
+	eligible := np.eligibleTier2Sorted(TrafficClassDownload)
 	if len(eligible) == 0 {
 		return nil
 	}
@@ -519,32 +915,32 @@ func (np *NodePool) HealthyWatchMirrors() []string {
 	if np == nil {
 		return nil
 	}
-	eligible := np.eligibleTierSorted(NodeTierWorker, 100, false, TrafficClassWatch)
+	eligible := np.eligibleTier2Sorted(TrafficClassWatch)
 	if len(eligible) == 0 {
 		return nil
 	}
 	return urlsFromStatuses(eligible)
 }
 
-// HealthyTier1Mirrors returns healthy Tier-1 app stream URLs under the configured overflow soft cap.
+// HealthyTier1Mirrors returns healthy Tier-1 app stream URLs (plus idle borrowed Hybrid VPS) under soft cap.
 func (np *NodePool) HealthyTier1Mirrors(overflowPct int) []string {
 	if np == nil {
 		return nil
 	}
-	eligible := np.eligibleTierSorted(NodeTierStreamApp, overflowPct, true, TrafficClassApp)
-	if len(eligible) == 0 {
+	tier1, _ := np.eligibleAppStreamTiers(overflowPct)
+	if len(tier1) == 0 {
 		return nil
 	}
-	return urlsFromStatuses(eligible)
+	return urlsFromStatuses(tier1)
 }
 
-// AppStreamMirrorTiers returns ordered Tier-1 app stream origins (under soft cap) and Tier-2 overflow origins.
+// AppStreamMirrorTiers returns ordered Tier-1 app stream origins (including eligible borrowed Hybrid VPS)
+// and Tier-2 overflow origins (plus Standby ONLY when spillover is active).
 func (np *NodePool) AppStreamMirrorTiers(overflowPct int) (tier1 []string, tier2 []string) {
 	if np == nil {
 		return nil, nil
 	}
-	t1 := np.eligibleTierSorted(NodeTierStreamApp, overflowPct, true, TrafficClassApp)
-	t2 := np.eligibleTierSorted(NodeTierWorker, 100, false, TrafficClassWatch)
+	t1, t2 := np.eligibleAppStreamTiers(overflowPct)
 	return urlsFromStatuses(t1), urlsFromStatuses(t2)
 }
 
@@ -564,7 +960,7 @@ func (np *NodePool) PickRedirectTarget(includeSelf bool, selfActive int64) (stri
 	if np == nil {
 		return "", false
 	}
-	return np.pickRedirectFrom(np.eligibleTierSorted(NodeTierWorker, 100, false, TrafficClassDownload), includeSelf, selfActive)
+	return np.pickRedirectFrom(np.eligibleTier2Sorted(TrafficClassDownload), includeSelf, selfActive)
 }
 
 // PickSplitTarget distributes individual HTTP Range segment requests across healthy Tier-2 workers.
@@ -572,7 +968,7 @@ func (np *NodePool) PickSplitTarget(includeSelf bool) (string, bool) {
 	if np == nil {
 		return "", false
 	}
-	return np.pickSplitFrom(np.eligibleTierSorted(NodeTierWorker, 100, false, TrafficClassDownload), includeSelf)
+	return np.pickSplitFrom(np.eligibleTier2Sorted(TrafficClassDownload), includeSelf)
 }
 
 // HealthyMirrorURLs returns healthy Tier-2 worker base URLs ordered best-first.
@@ -585,7 +981,7 @@ func (np *NodePool) PickWeightedTarget(includeSelf bool, selfActive int64) (stri
 	if np == nil {
 		return "", false
 	}
-	return np.pickWeightedFrom(np.eligibleTierSorted(NodeTierWorker, 100, false, TrafficClassDownload), includeSelf, selfActive)
+	return np.pickWeightedFrom(np.eligibleTier2Sorted(TrafficClassDownload), includeSelf, selfActive)
 }
 
 // PickDownloadTarget selects a Tier-2 worker target for /dl/ or Web /watch according to routing mode.
@@ -598,25 +994,31 @@ func (np *NodePool) PickTier2TargetForClass(mode, trafficClass string, includeSe
 	if np == nil {
 		return "", false
 	}
-	eligible := np.eligibleTierSorted(NodeTierWorker, 100, false, trafficClass)
+	eligible := np.eligibleTier2Sorted(trafficClass)
+	if np.isElasticAntiDisturb() {
+		if appFree := np.filterAppFreeUnderCap(eligible, 85); len(appFree) > 0 {
+			eligible = appFree
+		}
+	}
 	return np.pickByMode(eligible, mode, includeSelf, selfActive)
 }
 
-// PickAppStreamTarget prioritizes healthy Tier-1 nodes below overflowPct before overflowing to Tier-2.
+// PickAppStreamTarget prioritizes healthy Tier-1 nodes (and idle borrowed Hybrid VPS) below overflowPct
+// before overflowing to remaining Tier-2 VPS and Standby.
 func (np *NodePool) PickAppStreamTarget(mode string, includeSelf bool, selfActive int64, overflowPct int) (string, bool) {
 	if np == nil {
 		return "", false
 	}
-	if tier1 := np.eligibleTierSorted(NodeTierStreamApp, overflowPct, true, TrafficClassApp); len(tier1) > 0 {
+	tier1, tier2 := np.eligibleAppStreamTiers(overflowPct)
+	if len(tier1) > 0 {
 		return np.pickByMode(tier1, mode, false, selfActive)
 	}
-	tier2 := np.eligibleTierSorted(NodeTierWorker, 100, false, TrafficClassWatch)
 	return np.pickByMode(tier2, mode, includeSelf, selfActive)
 }
 
 // PickAffinityTarget uses weighted Rendezvous Hashing so open-ended VLC / browser streams
-// consistently stick to the same warm Tier-2 node across startup probes and seeks while healthy
-// and under saturation (< 80% capacity and < 85% RAM). Falls back automatically when overloaded.
+// consistently stick to the same warm Tier-2 (or AppStream when TrafficClassApp) node across
+// startup probes and seeks while healthy and under saturation (< 80% capacity and < 85% RAM).
 func (np *NodePool) PickAffinityTarget(mode, trafficClass, affinityKey string, includeSelf bool, selfActive int64) (string, bool) {
 	if np == nil {
 		return "", false
@@ -624,7 +1026,21 @@ func (np *NodePool) PickAffinityTarget(mode, trafficClass, affinityKey string, i
 	if mode != "redirect" && mode != "split" {
 		return "", false
 	}
-	eligible := np.eligibleTierSorted(NodeTierWorker, 100, false, trafficClass)
+	var eligible []RemoteNodeStatus
+	if trafficClass == TrafficClassApp {
+		t1, t2 := np.eligibleAppStreamTiers(85)
+		eligible = t1
+		if len(eligible) == 0 {
+			eligible = t2
+		}
+	} else {
+		eligible = np.eligibleTier2Sorted(trafficClass)
+		if np.isElasticAntiDisturb() {
+			if appFree := np.filterAppFreeUnderCap(eligible, 85); len(appFree) > 0 {
+				eligible = appFree
+			}
+		}
+	}
 	if len(eligible) == 0 {
 		return "", false
 	}
@@ -820,12 +1236,172 @@ func isUnderSoftCap(st RemoteNodeStatus, pending int, overflowPct int) bool {
 	return effectiveStreams(st, pending) < int64(softCap)
 }
 
+func (np *NodePool) isElasticAntiDisturb() bool {
+	if np == nil {
+		return false
+	}
+	np.mu.RLock()
+	on := np.enableIdleBorrow
+	np.mu.RUnlock()
+	return on
+}
+
+func (np *NodePool) filterAppFreeUnderCap(list []RemoteNodeStatus, capPct int) []RemoteNodeStatus {
+	now := np.now().UTC()
+	out := make([]RemoteNodeStatus, 0, len(list))
+	for _, st := range list {
+		if st.Tier == NodeTierStandby {
+			continue
+		}
+		if st.ActiveAppStreams == 0 && isUnderSoftCap(st, np.pendingCount(st.URL, now), capPct) {
+			out = append(out, st)
+		}
+	}
+	return out
+}
+
+func sortNodesBestFirst(list []RemoteNodeStatus) {
+	for i := 1; i < len(list); i++ {
+		for j := i; j > 0 && betterNode(list[j], list[j-1]); j-- {
+			list[j], list[j-1] = list[j-1], list[j]
+		}
+	}
+}
+
+func (np *NodePool) eligibleTier2Sorted(trafficClass string) []RemoteNodeStatus {
+	now := np.now().UTC()
+	np.mu.Lock()
+	_, spill, _ := np.refreshStandbyGateLocked(now)
+	antiDisturb := np.enableIdleBorrow
+	var underCapFree []RemoteNodeStatus
+	var underCapBusy []RemoteNodeStatus
+	var saturatedVPS []RemoteNodeStatus
+	for _, u := range np.order {
+		st, ok := np.statuses[u]
+		if !ok || !st.Healthy {
+			continue
+		}
+		pending := np.pendingCount(u, now)
+		score := ComputeNodeScore(st, pending, trafficClass)
+		if score <= 0 {
+			continue
+		}
+		st.LoadScore = score
+		underCap := !spill || isUnderSoftCap(st, pending, 85)
+		if !underCap {
+			saturatedVPS = append(saturatedVPS, st)
+		} else if antiDisturb && st.ActiveAppStreams > 0 {
+			underCapBusy = append(underCapBusy, st)
+		} else {
+			underCapFree = append(underCapFree, st)
+		}
+	}
+
+	var standbyOut []RemoteNodeStatus
+	if spill || (len(underCapFree) == 0 && len(underCapBusy) == 0 && len(saturatedVPS) == 0 && len(np.standbyOrder) > 0) {
+		for _, u := range np.standbyOrder {
+			st, ok := np.statuses[u]
+			if !ok || !st.Healthy {
+				continue
+			}
+			pending := np.pendingCount(u, now)
+			score := ComputeNodeScore(st, pending, trafficClass)
+			if score <= 0 {
+				continue
+			}
+			st.LoadScore = score
+			standbyOut = append(standbyOut, st)
+		}
+	}
+	np.mu.Unlock()
+
+	sortNodesBestFirst(underCapFree)
+	sortNodesBestFirst(underCapBusy)
+	sortNodesBestFirst(standbyOut)
+	sortNodesBestFirst(saturatedVPS)
+
+	out := make([]RemoteNodeStatus, 0, len(underCapFree)+len(underCapBusy)+len(standbyOut)+len(saturatedVPS))
+	out = append(out, underCapFree...)
+	out = append(out, underCapBusy...)
+	out = append(out, standbyOut...)
+	out = append(out, saturatedVPS...)
+	return out
+}
+
+func (np *NodePool) eligibleAppStreamTiers(overflowPct int) (tier1 []RemoteNodeStatus, tier2 []RemoteNodeStatus) {
+	now := np.now().UTC()
+	np.mu.Lock()
+	_, spill, _ := np.refreshStandbyGateLocked(now)
+	for _, u := range np.streamOrder {
+		st, ok := np.statuses[u]
+		if !ok || !st.Healthy {
+			continue
+		}
+		pending := np.pendingCount(u, now)
+		if !isUnderSoftCap(st, pending, overflowPct) {
+			continue
+		}
+		score := ComputeNodeScore(st, pending, TrafficClassApp)
+		if score <= 0 {
+			continue
+		}
+		st.LoadScore = score
+		tier1 = append(tier1, st)
+	}
+	for _, u := range np.order {
+		st, ok := np.statuses[u]
+		if !ok || !st.Healthy {
+			continue
+		}
+		pending := np.pendingCount(u, now)
+		if np.enableIdleBorrow && np.isHybridBorrowableLocked(st, pending, now) {
+			score := ComputeNodeScore(st, pending, TrafficClassApp)
+			if score > 0 {
+				st.LoadScore = score
+				tier1 = append(tier1, st)
+				continue
+			}
+		}
+		score := ComputeNodeScore(st, pending, TrafficClassWatch)
+		if score <= 0 {
+			continue
+		}
+		st.LoadScore = score
+		tier2 = append(tier2, st)
+	}
+	var standbyOut []RemoteNodeStatus
+	if spill || (len(tier1) == 0 && len(tier2) == 0 && len(np.standbyOrder) > 0) {
+		for _, u := range np.standbyOrder {
+			st, ok := np.statuses[u]
+			if !ok || !st.Healthy {
+				continue
+			}
+			pending := np.pendingCount(u, now)
+			score := ComputeNodeScore(st, pending, TrafficClassApp)
+			if score <= 0 {
+				continue
+			}
+			st.LoadScore = score
+			standbyOut = append(standbyOut, st)
+		}
+	}
+	np.mu.Unlock()
+
+	sortNodesBestFirst(tier1)
+	sortNodesBestFirst(tier2)
+	sortNodesBestFirst(standbyOut)
+	tier2 = append(tier2, standbyOut...)
+	return tier1, tier2
+}
+
 func (np *NodePool) eligibleTierSorted(wantTier string, overflowPct int, enforceCap bool, trafficClass string) []RemoteNodeStatus {
-	now := time.Now()
+	now := np.now().UTC()
 	np.mu.RLock()
 	urls := np.order
 	if wantTier == NodeTierStreamApp {
 		urls = np.streamOrder
+	} else if wantTier == NodeTierStandby {
+		urls = np.standbyOrder
 	}
 	out := make([]RemoteNodeStatus, 0, len(urls))
 	for _, u := range urls {
@@ -834,7 +1410,9 @@ func (np *NodePool) eligibleTierSorted(wantTier string, overflowPct int, enforce
 			continue
 		}
 		if wantTier != "" && st.Tier != "" && st.Tier != wantTier {
-			continue
+			if !(wantTier == NodeTierWorker && st.Tier == NodeTierHybrid) {
+				continue
+			}
 		}
 		pending := np.pendingCount(u, now)
 		if enforceCap && !isUnderSoftCap(st, pending, overflowPct) {
@@ -849,11 +1427,7 @@ func (np *NodePool) eligibleTierSorted(wantTier string, overflowPct int, enforce
 	}
 	np.mu.RUnlock()
 
-	for i := 1; i < len(out); i++ {
-		for j := i; j > 0 && betterNode(out[j], out[j-1]); j-- {
-			out[j], out[j-1] = out[j-1], out[j]
-		}
-	}
+	sortNodesBestFirst(out)
 	return out
 }
 

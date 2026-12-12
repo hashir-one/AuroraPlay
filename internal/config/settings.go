@@ -22,7 +22,7 @@ import (
 
 const (
 	settingsFileName       = "settings.json"
-	currentSettingsVersion = 3
+	currentSettingsVersion = 4
 	// DefaultAdminPath relocates the Admin Panel away from the legacy /admin endpoint.
 	DefaultAdminPath = "/ops"
 )
@@ -52,10 +52,17 @@ type RuntimeSettings struct {
 	EnableWatchPlayer    bool     `json:"enable_watch_player"`
 	EnableBatchLinks     bool     `json:"enable_batch_links"`
 	MaintenanceMode      bool     `json:"maintenance_mode"`
-	WorkerNodes          []string `json:"worker_nodes"`
-	StreamWorkerNodes    []string `json:"stream_worker_nodes"`
-	StreamOverflowPct    int      `json:"stream_overflow_pct"`
-	WorkerRoutingMode    string   `json:"worker_routing_mode"`
+	WorkerNodes             []string `json:"worker_nodes"`
+	HybridWorkerNodes       []string `json:"hybrid_worker_nodes"`
+	StandbyWorkerNodes      []string `json:"standby_worker_nodes"`
+	StreamWorkerNodes       []string `json:"stream_worker_nodes"`
+	StreamOverflowPct       int      `json:"stream_overflow_pct"`
+	EnableIdleStreamBorrow  bool     `json:"enable_idle_stream_borrow"`
+	DLQuietHoldSec          int      `json:"dl_quiet_hold_sec"`
+	BotReleaseHoldSec       int      `json:"bot_release_hold_sec"`
+	StandbyPrearmPct        int      `json:"standby_prearm_pct"`
+	StandbySpillPct         int      `json:"standby_spill_pct"`
+	WorkerRoutingMode       string   `json:"worker_routing_mode"`
 	WorkerIncludeSelf    bool     `json:"worker_include_self"`
 	KeepAliveEnabled        bool     `json:"keepalive_enabled"`
 	KeepAliveIntervalSec    int      `json:"keepalive_interval_sec"`
@@ -97,8 +104,15 @@ type RuntimePatch struct {
 	EnableBatchLinks     *bool     `json:"enable_batch_links,omitempty"`
 	MaintenanceMode      *bool     `json:"maintenance_mode,omitempty"`
 	WorkerNodes             *[]string `json:"worker_nodes,omitempty"`
+	HybridWorkerNodes       *[]string `json:"hybrid_worker_nodes,omitempty"`
+	StandbyWorkerNodes      *[]string `json:"standby_worker_nodes,omitempty"`
 	StreamWorkerNodes       *[]string `json:"stream_worker_nodes,omitempty"`
 	StreamOverflowPct       *int      `json:"stream_overflow_pct,omitempty"`
+	EnableIdleStreamBorrow  *bool     `json:"enable_idle_stream_borrow,omitempty"`
+	DLQuietHoldSec          *int      `json:"dl_quiet_hold_sec,omitempty"`
+	BotReleaseHoldSec       *int      `json:"bot_release_hold_sec,omitempty"`
+	StandbyPrearmPct        *int      `json:"standby_prearm_pct,omitempty"`
+	StandbySpillPct         *int      `json:"standby_spill_pct,omitempty"`
 	WorkerRoutingMode       *string   `json:"worker_routing_mode,omitempty"`
 	WorkerIncludeSelf       *bool     `json:"worker_include_self,omitempty"`
 	KeepAliveEnabled        *bool     `json:"keepalive_enabled,omitempty"`
@@ -136,6 +150,8 @@ type BootSummary struct {
 	StreamAppOnly       bool   `json:"stream_app_only"`
 	NodeKey             string `json:"node_key"`
 	MainBaseURL         string `json:"main_base_url,omitempty"`
+	BotPoolEnabled      bool   `json:"bot_pool_enabled"`
+	MinAnchorBots       int    `json:"min_anchor_bots"`
 	DatabaseMode        string `json:"database_mode"`
 	SessionDir          string `json:"session_dir"`
 	DataDir             string `json:"data_dir"`
@@ -342,11 +358,35 @@ func (c *Config) applyRuntimeWithVersionLocked(rt *RuntimeSettings, version int)
 	if rt.WorkerNodes != nil {
 		c.WorkerNodes = NormalizeWorkerNodes(rt.WorkerNodes)
 	}
+	if rt.HybridWorkerNodes != nil {
+		c.HybridWorkerNodes = NormalizeWorkerNodes(rt.HybridWorkerNodes)
+	}
+	if rt.StandbyWorkerNodes != nil {
+		c.StandbyWorkerNodes = NormalizeWorkerNodes(rt.StandbyWorkerNodes)
+	}
 	if rt.StreamWorkerNodes != nil {
 		c.StreamWorkerNodes = NormalizeWorkerNodes(rt.StreamWorkerNodes)
 	}
 	if rt.StreamOverflowPct >= 10 && rt.StreamOverflowPct <= 100 {
 		c.StreamOverflowPct = rt.StreamOverflowPct
+	}
+	if version >= 4 {
+		c.EnableIdleStreamBorrow = rt.EnableIdleStreamBorrow
+		if rt.DLQuietHoldSec >= 0 && rt.DLQuietHoldSec <= 300 {
+			c.DLQuietHoldSec = rt.DLQuietHoldSec
+		}
+		if rt.BotReleaseHoldSec >= 15 && rt.BotReleaseHoldSec <= 3600 {
+			c.BotReleaseHoldSec = rt.BotReleaseHoldSec
+		}
+		if rt.StandbyPrearmPct >= 20 && rt.StandbyPrearmPct <= 99 {
+			c.StandbyPrearmPct = rt.StandbyPrearmPct
+		}
+		if rt.StandbySpillPct >= 25 && rt.StandbySpillPct <= 100 {
+			c.StandbySpillPct = rt.StandbySpillPct
+		}
+		if c.StandbySpillPct < c.StandbyPrearmPct {
+			c.StandbySpillPct = c.StandbyPrearmPct
+		}
 	}
 	wMode := strings.ToLower(strings.TrimSpace(rt.WorkerRoutingMode))
 	if wMode == "mirror" || wMode == "redirect" || wMode == "split" || wMode == "off" {
@@ -439,8 +479,15 @@ func (c *Config) snapshotRuntimeLocked() RuntimeSettings {
 		EnableBatchLinks:     c.EnableBatchLinks,
 		MaintenanceMode:      c.MaintenanceMode,
 		WorkerNodes:             cloneStringSlice(c.WorkerNodes),
+		HybridWorkerNodes:       cloneStringSlice(c.HybridWorkerNodes),
+		StandbyWorkerNodes:      cloneStringSlice(c.StandbyWorkerNodes),
 		StreamWorkerNodes:       cloneStringSlice(c.StreamWorkerNodes),
 		StreamOverflowPct:       c.effectiveStreamOverflowPctLocked(),
+		EnableIdleStreamBorrow:  c.EnableIdleStreamBorrow,
+		DLQuietHoldSec:          c.effectiveDLQuietHoldSecLocked(),
+		BotReleaseHoldSec:       c.effectiveBotReleaseHoldSecLocked(),
+		StandbyPrearmPct:        c.effectiveStandbyPrearmPctLocked(),
+		StandbySpillPct:         c.effectiveStandbySpillPctLocked(),
 		WorkerRoutingMode:       c.effectiveWorkerRoutingLocked(),
 		WorkerIncludeSelf:       c.WorkerIncludeSelf,
 		KeepAliveEnabled:        c.KeepAliveEnabled,
@@ -509,6 +556,44 @@ func (c *Config) effectiveStreamOverflowPctLocked() int {
 		return 85
 	}
 	return c.StreamOverflowPct
+}
+
+func (c *Config) effectiveDLQuietHoldSecLocked() int {
+	if c.DLQuietHoldSec < 0 {
+		return 15
+	}
+	if c.DLQuietHoldSec > 300 {
+		return 300
+	}
+	return c.DLQuietHoldSec
+}
+
+func (c *Config) effectiveBotReleaseHoldSecLocked() int {
+	if c.BotReleaseHoldSec < 15 {
+		return 300
+	}
+	if c.BotReleaseHoldSec > 3600 {
+		return 3600
+	}
+	return c.BotReleaseHoldSec
+}
+
+func (c *Config) effectiveStandbyPrearmPctLocked() int {
+	if c.StandbyPrearmPct < 20 || c.StandbyPrearmPct > 99 {
+		return 75
+	}
+	return c.StandbyPrearmPct
+}
+
+func (c *Config) effectiveStandbySpillPctLocked() int {
+	pre := c.effectiveStandbyPrearmPctLocked()
+	if c.StandbySpillPct < pre || c.StandbySpillPct > 100 {
+		if pre > 85 {
+			return pre
+		}
+		return 85
+	}
+	return c.StandbySpillPct
 }
 
 func (c *Config) effectiveWorkerRoutingLocked() string {
@@ -631,6 +716,12 @@ func (c *Config) ApplyRuntimePatch(p RuntimePatch) (RuntimeSettings, error) {
 	if p.WorkerNodes != nil {
 		next.WorkerNodes = NormalizeWorkerNodes(*p.WorkerNodes)
 	}
+	if p.HybridWorkerNodes != nil {
+		next.HybridWorkerNodes = NormalizeWorkerNodes(*p.HybridWorkerNodes)
+	}
+	if p.StandbyWorkerNodes != nil {
+		next.StandbyWorkerNodes = NormalizeWorkerNodes(*p.StandbyWorkerNodes)
+	}
 	if p.StreamWorkerNodes != nil {
 		next.StreamWorkerNodes = NormalizeWorkerNodes(*p.StreamWorkerNodes)
 	}
@@ -639,6 +730,36 @@ func (c *Config) ApplyRuntimePatch(p RuntimePatch) (RuntimeSettings, error) {
 			return next, errors.New("stream_overflow_pct must be between 10 and 100")
 		}
 		next.StreamOverflowPct = *p.StreamOverflowPct
+	}
+	if p.EnableIdleStreamBorrow != nil {
+		next.EnableIdleStreamBorrow = *p.EnableIdleStreamBorrow
+	}
+	if p.DLQuietHoldSec != nil {
+		if *p.DLQuietHoldSec < 0 || *p.DLQuietHoldSec > 300 {
+			return next, errors.New("dl_quiet_hold_sec must be between 0 and 300")
+		}
+		next.DLQuietHoldSec = *p.DLQuietHoldSec
+	}
+	if p.BotReleaseHoldSec != nil {
+		if *p.BotReleaseHoldSec < 15 || *p.BotReleaseHoldSec > 3600 {
+			return next, errors.New("bot_release_hold_sec must be between 15 and 3600")
+		}
+		next.BotReleaseHoldSec = *p.BotReleaseHoldSec
+	}
+	if p.StandbyPrearmPct != nil {
+		if *p.StandbyPrearmPct < 20 || *p.StandbyPrearmPct > 99 {
+			return next, errors.New("standby_prearm_pct must be between 20 and 99")
+		}
+		next.StandbyPrearmPct = *p.StandbyPrearmPct
+	}
+	if p.StandbySpillPct != nil {
+		if *p.StandbySpillPct < 25 || *p.StandbySpillPct > 100 {
+			return next, errors.New("standby_spill_pct must be between 25 and 100")
+		}
+		next.StandbySpillPct = *p.StandbySpillPct
+	}
+	if next.StandbySpillPct < next.StandbyPrearmPct {
+		next.StandbySpillPct = next.StandbyPrearmPct
 	}
 	if p.WorkerRoutingMode != nil {
 		rm := strings.ToLower(strings.TrimSpace(*p.WorkerRoutingMode))
@@ -1213,6 +1334,28 @@ func (c *Config) GetWorkerNodes() []string {
 	return cloneStringSlice(c.WorkerNodes)
 }
 
+func (c *Config) GetHybridWorkerNodes() []string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return cloneStringSlice(c.HybridWorkerNodes)
+}
+
+// GetEffectiveHybridWorkerNodes merges HYBRID_WORKER_NODES and legacy WORKER_NODES cleanly.
+func (c *Config) GetEffectiveHybridWorkerNodes() []string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	raw := make([]string, 0, len(c.HybridWorkerNodes)+len(c.WorkerNodes))
+	raw = append(raw, c.HybridWorkerNodes...)
+	raw = append(raw, c.WorkerNodes...)
+	return NormalizeWorkerNodes(raw)
+}
+
+func (c *Config) GetStandbyWorkerNodes() []string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return cloneStringSlice(c.StandbyWorkerNodes)
+}
+
 func (c *Config) GetStreamWorkerNodes() []string {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
@@ -1223,6 +1366,47 @@ func (c *Config) GetStreamOverflowPct() int {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	return c.effectiveStreamOverflowPctLocked()
+}
+
+func (c *Config) GetElasticPolicy() (borrowIdle bool, dlQuietHold time.Duration, botReleaseHold time.Duration, prearmPct, spillPct int) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.EnableIdleStreamBorrow,
+		time.Duration(c.effectiveDLQuietHoldSecLocked()) * time.Second,
+		time.Duration(c.effectiveBotReleaseHoldSecLocked()) * time.Second,
+		c.effectiveStandbyPrearmPctLocked(),
+		c.effectiveStandbySpillPctLocked()
+}
+
+func (c *Config) IsBotPoolEnabled() bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.BotPoolEnabled
+}
+
+func (c *Config) GetEffectiveMinAnchorBots() int {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.effectiveMinAnchorBotsLocked()
+}
+
+func (c *Config) effectiveMinAnchorBotsLocked() int {
+	if c.MinAnchorBots > 0 {
+		return c.MinAnchorBots
+	}
+	if c.minAnchorSet {
+		return 0
+	}
+	if !c.BotPoolEnabled || !strings.EqualFold(c.BotMode, "worker") {
+		return 0
+	}
+	if c.StreamAppOnly {
+		return 5
+	}
+	if c.BotToken == "" {
+		return 0
+	}
+	return 3
 }
 
 func (c *Config) GetWorkerRoutingMode() string {
@@ -1243,14 +1427,15 @@ func (c *Config) GetKeepAliveConfig() (enabled bool, intervalSec int, includeWor
 	return c.KeepAliveEnabled, c.effectiveKeepAliveIntervalLocked(), c.KeepAliveIncludeWorkers, cloneStringSlice(c.KeepAliveURLs)
 }
 
-// GetKeepAliveTargets returns the effective, deduplicated list of external URLs
-// the keep-alive pinger should ping on schedule.
+// GetKeepAliveTargets returns external active VPS URLs to ping cleanly, omitting Tier-3 STANDBY_WORKER_NODES
+// unless explicitly configured in KEEPALIVE_URLS so idle Koyeb standby stays asleep at 0 requests.
 func (c *Config) GetKeepAliveTargets() []string {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	self := strings.TrimRight(strings.TrimSpace(c.BaseURL), "/")
-	raw := make([]string, 0, len(c.KeepAliveURLs)+len(c.WorkerNodes)+len(c.StreamWorkerNodes))
+	raw := make([]string, 0, len(c.KeepAliveURLs)+len(c.HybridWorkerNodes)+len(c.WorkerNodes)+len(c.StreamWorkerNodes))
 	if c.KeepAliveIncludeWorkers {
+		raw = append(raw, c.HybridWorkerNodes...)
 		raw = append(raw, c.WorkerNodes...)
 		raw = append(raw, c.StreamWorkerNodes...)
 	}
@@ -1370,6 +1555,8 @@ func (c *Config) GetBootSummary() BootSummary {
 		StreamAppOnly:       c.StreamAppOnly,
 		NodeKey:             c.nodeKeyLocked(),
 		MainBaseURL:         c.MainBaseURL,
+		BotPoolEnabled:      c.BotPoolEnabled,
+		MinAnchorBots:       c.effectiveMinAnchorBotsLocked(),
 		DatabaseMode:        dbMode,
 		SessionDir:          c.SessionDir,
 		DataDir:             c.DataDir,
@@ -1404,8 +1591,15 @@ func (c *Config) RenderEnvExport() string {
 	fmt.Fprintf(&sb, "ENABLE_BATCH_LINKS=%t\n", rt.EnableBatchLinks)
 	fmt.Fprintf(&sb, "MAINTENANCE_MODE=%t\n", rt.MaintenanceMode)
 	fmt.Fprintf(&sb, "WORKER_NODES=%s\n", strings.Join(rt.WorkerNodes, ","))
+	fmt.Fprintf(&sb, "HYBRID_WORKER_NODES=%s\n", strings.Join(rt.HybridWorkerNodes, ","))
+	fmt.Fprintf(&sb, "STANDBY_WORKER_NODES=%s\n", strings.Join(rt.StandbyWorkerNodes, ","))
 	fmt.Fprintf(&sb, "STREAM_WORKER_NODES=%s\n", strings.Join(rt.StreamWorkerNodes, ","))
 	fmt.Fprintf(&sb, "STREAM_OVERFLOW_PCT=%d\n", rt.StreamOverflowPct)
+	fmt.Fprintf(&sb, "ENABLE_IDLE_STREAM_BORROW=%t\n", rt.EnableIdleStreamBorrow)
+	fmt.Fprintf(&sb, "DL_QUIET_HOLD_SEC=%d\n", rt.DLQuietHoldSec)
+	fmt.Fprintf(&sb, "BOT_RELEASE_HOLD_SEC=%d\n", rt.BotReleaseHoldSec)
+	fmt.Fprintf(&sb, "STANDBY_PREARM_PCT=%d\n", rt.StandbyPrearmPct)
+	fmt.Fprintf(&sb, "STANDBY_SPILL_PCT=%d\n", rt.StandbySpillPct)
 	fmt.Fprintf(&sb, "WORKER_ROUTING_MODE=%s\n", rt.WorkerRoutingMode)
 	fmt.Fprintf(&sb, "WORKER_INCLUDE_SELF=%t\n", rt.WorkerIncludeSelf)
 	fmt.Fprintf(&sb, "KEEPALIVE_ENABLED=%t\n", rt.KeepAliveEnabled)

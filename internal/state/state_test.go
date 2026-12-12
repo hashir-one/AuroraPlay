@@ -505,3 +505,204 @@ func TestClusterHeartbeatTelemetryScoringAndAffinity(t *testing.T) {
 	}
 }
 
+func TestElasticHybridBorrowPreemptAndAntiDisturbance(t *testing.T) {
+	clockMu := sync.Mutex{}
+	fakeNow := time.Unix(1_700_100_000, 0).UTC()
+	now := func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return fakeNow
+	}
+	advance := func(d time.Duration) {
+		clockMu.Lock()
+		fakeNow = fakeNow.Add(d)
+		clockMu.Unlock()
+	}
+
+	node3 := "https://node3.example"
+	node6 := "https://node6.example"
+	node5 := "https://node5.example"
+	standby := "https://files.example"
+
+	np := NewElasticNodePool(
+		func() string { return "https://oracle.example" },
+		[]string{node3},
+		[]string{node6, node5},
+		[]string{standby},
+		true,
+		15*time.Second,
+		75,
+		85,
+	)
+	np.mu.Lock()
+	np.nowFn = now
+	np.mu.Unlock()
+
+	for _, hb := range []HeartbeatPayload{
+		{URL: node3, Ready: true, Mode: "worker", NodeRole: "stream-app", BotTotal: 5, BotReady: 5, ActiveStreams: 2, ActiveAppStreams: 2, EWMAChunkBPS: 25_000_000, EWMATTFBMS: 120, MaxConcurrentStreams: 48},
+		{URL: node6, Ready: true, Mode: "worker", BotTotal: 3, BotReady: 3, ActiveStreams: 0, EWMAChunkBPS: 50_000_000, EWMATTFBMS: 60, MaxConcurrentStreams: 32},
+		{URL: node5, Ready: true, Mode: "worker", BotTotal: 3, BotReady: 3, ActiveStreams: 0, EWMAChunkBPS: 35_000_000, EWMATTFBMS: 100, MaxConcurrentStreams: 32},
+	} {
+		if !np.ApplyHeartbeat(hb) {
+			t.Fatalf("ApplyHeartbeat failed for %s", hb.URL)
+		}
+	}
+
+	// Scenario 1: 0 downloads/watch on node6 & node5 -> both Hybrid VPS are borrowed into Tier-1 AppStream.
+	t1, _ := np.AppStreamMirrorTiers(85)
+	if len(t1) != 3 {
+		t.Fatalf("expected node3 + idle node6 + idle node5 in AppStream tier1, got %v", t1)
+	}
+
+	// Anti-disturbance: if node6 starts serving an AuroraPlay stream (ActiveAppStreams=1),
+	// /dl/ prefers completely idle node5 (ActiveAppStreams=0) first rather than disturbing node6!
+	np.ApplyHeartbeat(HeartbeatPayload{
+		URL: node6, Ready: true, Mode: "worker", BotTotal: 3, BotReady: 3,
+		ActiveStreams: 1, ActiveAppStreams: 1, EWMAChunkBPS: 50_000_000, EWMATTFBMS: 60, MaxConcurrentStreams: 32,
+	})
+	dlPick, ok := np.PickDownloadTarget("redirect", false, 0)
+	if !ok || dlPick != node5 {
+		t.Fatalf("expected /dl/ to prefer app-free node5 over app-busy node6, got %q ok=%v", dlPick, ok)
+	}
+
+	// Scenario 2: Dispatching /dl/ to node5 immediately (0ms) preempts node5 out of AppStream borrowing.
+	np.NoteTrafficDispatch(node5, TrafficClassDownload)
+	t1AfterDL, _ := np.AppStreamMirrorTiers(85)
+	for _, u := range t1AfterDL {
+		if u == node5 {
+			t.Fatalf("expected node5 immediately preempted from AppStream tier1 after /dl/ dispatch, got %v", t1AfterDL)
+		}
+	}
+	if len(t1AfterDL) != 2 {
+		t.Fatalf("expected node3 + node6 remaining in AppStream tier1, got %v", t1AfterDL)
+	}
+
+	// Download heartbeat keeps node5 preempted; clearing download starts the 15s DL_QUIET_HOLD_SEC cooldown.
+	np.ApplyHeartbeat(HeartbeatPayload{
+		URL: node5, Ready: true, Mode: "worker", BotTotal: 3, BotReady: 3,
+		ActiveStreams: 1, ActiveDownloads: 1, EWMAChunkBPS: 35_000_000, EWMATTFBMS: 100, MaxConcurrentStreams: 32,
+	})
+	advance(10 * time.Second)
+	np.ApplyHeartbeat(HeartbeatPayload{
+		URL: node5, Ready: true, Mode: "worker", BotTotal: 3, BotReady: 3,
+		ActiveStreams: 0, ActiveDownloads: 0, EWMAChunkBPS: 35_000_000, EWMATTFBMS: 100, MaxConcurrentStreams: 32,
+	})
+	advance(10 * time.Second) // Only 10s quiet < 15s hold -> still preempted.
+	t1BeforeHold, _ := np.AppStreamMirrorTiers(85)
+	for _, u := range t1BeforeHold {
+		if u == node5 {
+			t.Fatalf("expected node5 still in 15s cooldown at +10s, got %v", t1BeforeHold)
+		}
+	}
+	advance(6 * time.Second) // +16s >= 15s -> node5 cleanly rejoins AppStream borrowing!
+	t1AfterHold, _ := np.AppStreamMirrorTiers(85)
+	rejoined := false
+	for _, u := range t1AfterHold {
+		if u == node5 {
+			rejoined = true
+		}
+	}
+	if !rejoined {
+		t.Fatalf("expected node5 to rejoin AppStream borrowing after 15s quiet hold, got %v", t1AfterHold)
+	}
+}
+
+func TestNodePoolStandbyZeroRequestsUntil85Pct(t *testing.T) {
+	clockMu := sync.Mutex{}
+	fakeNow := time.Unix(1_700_200_000, 0).UTC()
+	now := func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return fakeNow
+	}
+	advance := func(d time.Duration) {
+		clockMu.Lock()
+		fakeNow = fakeNow.Add(d)
+		clockMu.Unlock()
+	}
+
+	var standbyHits atomic.Int32
+	standbySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		standbyHits.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"status":"ok","ready":true,"mode":"worker","bot_total":2,"bot_ready":2,"active_streams":0,"max_concurrent_streams":24}`))
+	}))
+	defer standbySrv.Close()
+
+	node3Srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"status":"ok","ready":true,"mode":"worker","node_role":"stream_app","bot_total":5,"bot_ready":5,"active_streams":10,"max_concurrent_streams":48}`))
+	}))
+	defer node3Srv.Close()
+
+	node6Srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"status":"ok","ready":true,"mode":"worker","bot_total":3,"bot_ready":3,"active_streams":5,"max_concurrent_streams":32}`))
+	}))
+	defer node6Srv.Close()
+
+	np := NewElasticNodePool(
+		func() string { return "https://oracle.example" },
+		[]string{node3Srv.URL},
+		[]string{node6Srv.URL},
+		[]string{standbySrv.URL},
+		true,
+		15*time.Second,
+		75,
+		85,
+	)
+	np.mu.Lock()
+	np.nowFn = now
+	np.mu.Unlock()
+
+	// Normal load (<75%): ProbeAll and probeStale must send 0 HTTP requests to Standby.
+	np.ProbeAll(context.Background())
+	advance(10 * time.Second)
+	np.probeStale(context.Background())
+	if standbyHits.Load() != 0 {
+		t.Fatalf("expected 0 HTTP requests to standby below 75%% VPS load, got %d", standbyHits.Load())
+	}
+	if np.NeedStandbyPrearm() || np.StandbySpillActive() {
+		t.Fatalf("expected standby idle below 75%%, prearm=%v spill=%v", np.NeedStandbyPrearm(), np.StandbySpillActive())
+	}
+
+	// Push VPS load to 78% (63/80): NeedStandbyPrearm=true, probeStale wakes probe, but traffic stays off standby until >= 85%.
+	np.ApplyHeartbeat(HeartbeatPayload{URL: node3Srv.URL, Ready: true, Mode: "worker", BotTotal: 5, BotReady: 5, ActiveStreams: 38, MaxConcurrentStreams: 48})
+	np.ApplyHeartbeat(HeartbeatPayload{URL: node6Srv.URL, Ready: true, Mode: "worker", BotTotal: 3, BotReady: 3, ActiveStreams: 25, MaxConcurrentStreams: 32})
+	if !np.NeedStandbyPrearm() || np.StandbySpillActive() {
+		t.Fatalf("expected prearm=true spill=false at 78%% load, got prearm=%v spill=%v pct=%d", np.NeedStandbyPrearm(), np.StandbySpillActive(), np.VPSLoadPct())
+	}
+	np.probeStale(context.Background())
+	if standbyHits.Load() == 0 {
+		t.Fatalf("expected standby probed when >= 75%% prearm triggered")
+	}
+	for _, u := range np.HealthyDownloadMirrors() {
+		if u == standbySrv.URL {
+			t.Fatalf("expected standby excluded from routing at 78%% (< 85%% spill threshold)")
+		}
+	}
+
+	// Push VPS load to 87% (70/80): StandbySpillActive=true and spillover includes standbySrv.
+	np.ApplyHeartbeat(HeartbeatPayload{URL: node3Srv.URL, Ready: true, Mode: "worker", BotTotal: 5, BotReady: 5, ActiveStreams: 42, MaxConcurrentStreams: 48})
+	np.ApplyHeartbeat(HeartbeatPayload{URL: node6Srv.URL, Ready: true, Mode: "worker", BotTotal: 3, BotReady: 3, ActiveStreams: 28, MaxConcurrentStreams: 32})
+	if !np.StandbySpillActive() {
+		t.Fatalf("expected StandbySpillActive=true at 87%% load (pct=%d)", np.VPSLoadPct())
+	}
+	dlPick, ok := np.PickDownloadTarget("redirect", false, 0)
+	if !ok || dlPick != standbySrv.URL {
+		t.Fatalf("expected saturated VPS (>=85%%) to spill /dl/ to standby, got %q ok=%v", dlPick, ok)
+	}
+
+	// Hysteresis: drop load immediately to 40% (32/80) -> stays active during 20s recovery hold, then clears.
+	np.ApplyHeartbeat(HeartbeatPayload{URL: node3Srv.URL, Ready: true, Mode: "worker", BotTotal: 5, BotReady: 5, ActiveStreams: 20, MaxConcurrentStreams: 48})
+	np.ApplyHeartbeat(HeartbeatPayload{URL: node6Srv.URL, Ready: true, Mode: "worker", BotTotal: 3, BotReady: 3, ActiveStreams: 12, MaxConcurrentStreams: 32})
+	advance(10 * time.Second)
+	if !np.StandbySpillActive() {
+		t.Fatalf("expected hysteresis to keep standby active during 20s hold")
+	}
+	advance(15 * time.Second) // total 25s >= 20s
+	if np.StandbySpillActive() || np.NeedStandbyPrearm() {
+		t.Fatalf("expected standby to deactivate after 20s recovery hold below 75%%, prearm=%v spill=%v", np.NeedStandbyPrearm(), np.StandbySpillActive())
+	}
+}
+

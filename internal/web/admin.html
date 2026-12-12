@@ -520,17 +520,53 @@
               <div class="field">
                 <label for="sStreamWorkerNodes">Tier-1 App Stream Nodes (AuroraPlay Only, STREAM_WORKER_NODES)</label>
                 <textarea id="sStreamWorkerNodes" class="input mono" rows="2" placeholder="https://node3.hxdev.in"></textarea>
-                <div class="hint">Receives AuroraPlay Android app playback first until full, never /dl/ downloads or Web /watch.</div>
+                <div class="hint">Dedicated AuroraPlay app playback nodes first until full, never /dl/ downloads or Web /watch.</div>
               </div>
               <div class="field">
                 <label for="sStreamOverflowPct">Tier-1 Soft Overflow Threshold (%)</label>
                 <input id="sStreamOverflowPct" class="input" type="number" min="10" max="100" required>
-                <div class="hint">Overflow app streams to Tier-2 nodes once a Tier-1 node reaches this % of its max_concurrent_streams (default 85%).</div>
+                <div class="hint">Overflow app streams to Tier-2 nodes once Tier-1 + borrowed nodes reach this % (default 85%).</div>
               </div>
               <div class="field">
-                <label for="sWorkerNodes">Tier-2 Download &amp; Overflow Worker URLs (WORKER_NODES)</label>
+                <label for="sHybridWorkerNodes">Tier-2 Hybrid VPS Nodes (Downloads + Idle Borrow, HYBRID_WORKER_NODES)</label>
+                <textarea id="sHybridWorkerNodes" class="input mono" rows="2" placeholder="https://node6.hxdev.in&#10;https://node5.hxdev.in&#10;https://node4.hxdev.in"></textarea>
+                <div class="hint">Handles /dl/ &amp; Web /watch priority, plus lends idle capacity to AuroraPlay while downloads are quiet.</div>
+              </div>
+              <div class="field">
+                <label for="sStandbyWorkerNodes">Tier-3 Cold Standby Nodes (Koyeb 0-Bot Burst, STANDBY_WORKER_NODES)</label>
+                <textarea id="sStandbyWorkerNodes" class="input mono" rows="2" placeholder="https://files.hxdev.in&#10;https://wa.hxdev.in"></textarea>
+                <div class="hint">Kept at 0 bots &amp; 0 probes below Standby Pre-Arm %; wakes on traffic spikes or VPS outage.</div>
+              </div>
+              <div class="field">
+                <label class="toggle-row" style="margin-top:4px;">
+                  <span>Enable Hybrid Idle Borrowing to AuroraPlay (ENABLE_IDLE_STREAM_BORROW)</span>
+                  <input id="sEnableIdleBorrow" type="checkbox">
+                </label>
+                <div class="row-2" style="margin-top:8px;">
+                  <div class="field">
+                    <label for="sDLQuietHold">DL Preemption Quiet Hold (sec)</label>
+                    <input id="sDLQuietHold" class="input" type="number" min="1" max="300" required>
+                  </div>
+                  <div class="field">
+                    <label for="sBotReleaseHold">Idle Bot Release Hold (sec)</label>
+                    <input id="sBotReleaseHold" class="input" type="number" min="10" max="3600" required>
+                  </div>
+                </div>
+                <div class="row-2" style="margin-top:8px;">
+                  <div class="field">
+                    <label for="sStandbyPrearmPct">Standby Pre-Arm Load (%)</label>
+                    <input id="sStandbyPrearmPct" class="input" type="number" min="10" max="99" required>
+                  </div>
+                  <div class="field">
+                    <label for="sStandbySpillPct">Standby Active Spillover (%)</label>
+                    <input id="sStandbySpillPct" class="input" type="number" min="10" max="100" required>
+                  </div>
+                </div>
+              </div>
+              <div class="field">
+                <label for="sWorkerNodes">Legacy WORKER_NODES (Optional fallback merged with Hybrid)</label>
                 <textarea id="sWorkerNodes" class="input mono" rows="2" placeholder="https://worker1.koyeb.app, https://worker2.koyeb.app"></textarea>
-                <div class="hint">Handles /dl/, Web /watch, and Tier-1 overflow. Workers must share SECRET_KEY and LOG_CHANNEL with BOT_MODE=worker.</div>
+                <div class="hint">Legacy Tier-2 list. Workers share SECRET_KEY and LOG_CHANNEL with BOT_MODE=worker.</div>
               </div>
               <div class="field">
                 <label for="sWorkerRouting">Worker Routing Mode</label>
@@ -708,15 +744,49 @@
 
         <div class="card" style="margin-bottom:14px;">
           <div class="card-title">
-            <span>Remote Worker Nodes (Koyeb / External HTTP)</span>
+            <span>Remote Worker Nodes (5-VPS + Cold Standby Elastic Cluster)</span>
             <button type="button" class="btn btn-sm" id="probeRemoteBtn">Probe Remote Nodes</button>
           </div>
           <div class="table-wrap">
             <table>
               <thead>
-                <tr><th>Node URL</th><th>Tier</th><th>Status</th><th>Mode</th><th>Version</th><th>Bots (Ready)</th><th>Streams (Play/DL)</th><th>Speed / TTFB</th><th>RSS / Score</th><th>Sync / Latency</th><th>Admin</th></tr>
+                <tr><th>Node URL</th><th>Tier / Elastic</th><th>Status</th><th>Mode</th><th>Version</th><th>Bots (Ready)</th><th>Streams (App/Watch/DL)</th><th>Speed / TTFB</th><th>RSS / Score</th><th>Sync / Latency</th><th>Admin</th></tr>
               </thead>
               <tbody id="remoteWorkersTable"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="card" style="margin-bottom:14px;">
+          <div class="card-title">
+            <span>Central Bot Pool Manager (Encrypted PostgreSQL Leases)</span>
+            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+              <span id="botPoolVpsLoadBadge" class="badge badge-info">VPS Load: 0%</span>
+              <span id="botPoolCountsBadge" class="badge">Free: 0 / Total: 0</span>
+              <button type="button" class="btn btn-sm" id="reconcileBotPoolBtn">Reconcile Pool</button>
+            </div>
+          </div>
+          <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end;margin-bottom:12px;">
+            <div style="flex:2;min-width:240px;">
+              <label for="bpRawTokens" style="display:block;font-size:0.78rem;color:var(--muted);margin-bottom:4px;">Add Bot Token(s) (one per line, ID:SECRET)</label>
+              <textarea id="bpRawTokens" class="input mono" rows="2" placeholder="5768391364:AAF..."></textarea>
+            </div>
+            <div style="flex:1;min-width:180px;">
+              <label for="bpPinnedNode" style="display:block;font-size:0.78rem;color:var(--muted);margin-bottom:4px;">Optional Pinned Node URL</label>
+              <input id="bpPinnedNode" class="input mono" type="text" placeholder="https://node3.hxdev.in">
+            </div>
+            <div style="flex:1;min-width:140px;">
+              <label for="bpNotes" style="display:block;font-size:0.78rem;color:var(--muted);margin-bottom:4px;">Notes</label>
+              <input id="bpNotes" class="input" type="text" placeholder="VPS batch">
+            </div>
+            <button type="button" class="btn btn-primary btn-sm" id="addBotPoolBtn">Import Tokens</button>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr><th>Bot ID</th><th>Pinned Node</th><th>Leased To</th><th>Last Cache Node</th><th>Lease Expires</th><th>Status</th><th>Actions</th></tr>
+              </thead>
+              <tbody id="botPoolTable"></tbody>
             </table>
           </div>
         </div>
@@ -1058,13 +1128,14 @@
           });
 
           renderRemoteWorkers(d.remote_workers || [], primaryBuild);
+          renderBotPool(d.bot_pool || null);
           renderKeepAlive(d.keepalive || null);
         } catch (_) {}
       }
 
       function commitsMatch(a, b) {
-        const na = (a || '').trim().toLowerCase();
-        const nb = (b || '').trim().toLowerCase();
+        const na = (a || '').trim().replace(/\*+$/, '').toLowerCase();
+        const nb = (b || '').trim().replace(/\*+$/, '').toLowerCase();
         if (!na || !nb || na === 'unknown' || nb === 'unknown') return false;
         if (na.length >= 7 && nb.length >= 7) return na.startsWith(nb) || nb.startsWith(na);
         return na === nb;
@@ -1085,9 +1156,13 @@
         const verSame = !!ref.version && !!n.version && n.version.trim() === ref.version.trim();
         const refHasSha = !!(ref.commit || '').trim();
         const nodeHasSha = !!(n.commit || '').trim();
+        const isBranchNode = n.tier === 'stream_app' || n.node_role === 'stream_app';
         if (refHasSha && nodeHasSha) {
           if (verSame && commitsMatch(n.commit, ref.commit)) {
             return { label: lbl, badgeText: 'Latest', badgeClass: 'badge-ok' };
+          }
+          if (verSame && isBranchNode) {
+            return { label: lbl, badgeText: 'Synced', badgeClass: 'badge-ok' };
           }
           return { label: lbl, badgeText: 'Outdated', badgeClass: 'badge-warn' };
         }
@@ -1107,7 +1182,7 @@
         rBody.innerHTML = '';
         if (!nodes.length) {
           const tr = document.createElement('tr');
-          const td = el('td', 'No remote worker nodes configured. Add STREAM_WORKER_NODES or WORKER_NODES under Settings.');
+          const td = el('td', 'No remote worker nodes configured. Add STREAM_WORKER_NODES or HYBRID_WORKER_NODES under Settings.');
           td.colSpan = 11;
           td.style.color = 'var(--muted)';
           tr.appendChild(td);
@@ -1118,11 +1193,35 @@
           const tr = document.createElement('tr');
           tr.appendChild(el('td', n.url, 'mono'));
           const tierTd = document.createElement('td');
-          const isTier1 = n.tier === 'stream_app' || n.node_role === 'stream_app';
-          tierTd.appendChild(el('span', isTier1 ? 'Tier-1 App Stream' : 'Tier-2 DL + Overflow', 'badge ' + (isTier1 ? 'badge-info' : '')));
+          const tierVal = n.tier || (n.node_role === 'stream_app' ? 'stream_app' : 'worker');
+          let tierLabel = 'Tier-2 DL + Overflow';
+          let tierCls = '';
+          if (tierVal === 'stream_app') {
+            tierLabel = 'Tier-1 App Stream';
+            tierCls = 'badge-info';
+          } else if (tierVal === 'hybrid') {
+            tierLabel = 'Tier-2 Hybrid';
+            tierCls = 'badge-info';
+          } else if (tierVal === 'standby') {
+            tierLabel = 'Tier-3 Standby';
+            tierCls = 'badge-warn';
+          }
+          tierTd.appendChild(el('span', tierLabel, 'badge ' + tierCls));
+          if (n.elastic_state) {
+            const es = el('span', n.elastic_state, 'badge ' + (
+              n.elastic_state === 'app_borrowed' || n.elastic_state === 'standby_active' ? 'badge-ok' :
+              n.elastic_state === 'preempted' || n.elastic_state === 'standby_prearmed' ? 'badge-warn' : ''
+            ));
+            es.style.marginLeft = '6px';
+            tierTd.appendChild(es);
+          }
           tr.appendChild(tierTd);
           const stTd = document.createElement('td');
-          stTd.appendChild(el('span', n.healthy ? 'Online' : (n.error || 'Offline'), 'badge ' + (n.healthy ? 'badge-ok' : 'badge-err')));
+          if (tierVal === 'standby' && !n.healthy && !n.error) {
+            stTd.appendChild(el('span', 'Standby Idle', 'badge badge-info'));
+          } else {
+            stTd.appendChild(el('span', n.healthy ? 'Online' : (n.error || 'Offline'), 'badge ' + (n.healthy ? 'badge-ok' : 'badge-err')));
+          }
           tr.appendChild(stTd);
           tr.appendChild(el('td', n.node_role || n.mode || '-'));
           const verTd = document.createElement('td');
@@ -1147,12 +1246,15 @@
 
           const botTotal = n.bot_total || n.bot_workers || 0;
           const botReady = (typeof n.bot_ready === 'number' && botTotal > 0) ? n.bot_ready : (n.bot_workers || 0);
-          let botTxt = botTotal > 0 ? `${botReady}/${botTotal}` : '-';
+          let botTxt = botTotal > 0 ? `${botReady}/${botTotal}` : (tierVal === 'standby' ? '0 (standby)' : '-');
           if (n.bot_cooldown > 0) botTxt += ` (${n.bot_cooldown} cd)`;
           tr.appendChild(el('td', botTxt, 'mono'));
 
           const streamCap = n.max_concurrent_streams > 0 ? ` / ${n.max_concurrent_streams}` : '';
-          const streamVal = `${n.active_streams || 0}${streamCap} (${n.active_inline || 0}p/${n.active_downloads || 0}d)`;
+          const streamParts = (n.active_app_streams > 0 || n.active_watch_streams > 0)
+            ? `(${n.active_app_streams || 0}a/${n.active_watch_streams || 0}w/${n.active_downloads || 0}d)`
+            : `(${n.active_inline || 0}p/${n.active_downloads || 0}d)`;
+          const streamVal = `${n.active_streams || 0}${streamCap} ${streamParts}`;
           tr.appendChild(el('td', streamVal, 'mono'));
 
           const mbps = n.ewma_chunk_bps > 0 ? `${(n.ewma_chunk_bps * 8 / 1e6).toFixed(1)} Mbps` : '-';
@@ -1255,6 +1357,13 @@
           document.getElementById('sMaint').checked = !!rt.maintenance_mode;
           document.getElementById('sStreamWorkerNodes').value = (rt.stream_worker_nodes || []).join('\n');
           document.getElementById('sStreamOverflowPct').value = rt.stream_overflow_pct || 85;
+          document.getElementById('sHybridWorkerNodes').value = (rt.hybrid_worker_nodes || []).join('\n');
+          document.getElementById('sStandbyWorkerNodes').value = (rt.standby_worker_nodes || []).join('\n');
+          document.getElementById('sEnableIdleBorrow').checked = rt.enable_idle_stream_borrow !== false;
+          document.getElementById('sDLQuietHold').value = rt.dl_quiet_hold_sec || 15;
+          document.getElementById('sBotReleaseHold').value = rt.bot_release_hold_sec || 300;
+          document.getElementById('sStandbyPrearmPct').value = rt.standby_prearm_pct || 75;
+          document.getElementById('sStandbySpillPct').value = rt.standby_spill_pct || 85;
           document.getElementById('sWorkerNodes').value = (rt.worker_nodes || []).join('\n');
           document.getElementById('sWorkerRouting').value = rt.worker_routing_mode || 'mirror';
           document.getElementById('sWorkerSelf').checked = !!rt.worker_include_self;
@@ -1479,6 +1588,130 @@
         } catch (err) {
           showToast(err.message);
         }
+      });
+
+      function renderBotPool(bp) {
+        const tbody = document.getElementById('botPoolTable');
+        const vpsBadge = document.getElementById('botPoolVpsLoadBadge');
+        const cntBadge = document.getElementById('botPoolCountsBadge');
+        if (!tbody) return;
+        if (!bp) {
+          if (vpsBadge) vpsBadge.textContent = 'Bot Pool: Inactive';
+          if (cntBadge) cntBadge.textContent = 'PostgreSQL required';
+          tbody.innerHTML = '<tr><td colspan="7" style="color:var(--muted);">Central Bot Pool Controller not active on this node (enable BOT_POOL_ENABLED=true with PostgreSQL on Main).</td></tr>';
+          return;
+        }
+        if (vpsBadge) {
+          let txt = `VPS Load: ${bp.vps_load_pct || 0}%`;
+          if (bp.standby_spill) txt += ' • SPILLOVER';
+          else if (bp.standby_prearmed) txt += ' • PRE-ARM';
+          vpsBadge.textContent = txt;
+          vpsBadge.className = 'badge ' + (bp.standby_spill ? 'badge-err' : (bp.standby_prearmed ? 'badge-warn' : 'badge-info'));
+        }
+        if (cntBadge) {
+          cntBadge.textContent = `Free: ${bp.free_tokens || 0} • Leased: ${bp.leased_tokens || 0} • Total: ${bp.total_tokens || 0}`;
+          cntBadge.className = 'badge ' + ((bp.free_tokens || 0) > 0 ? 'badge-ok' : '');
+        }
+        tbody.innerHTML = '';
+        const tokens = bp.tokens || [];
+        if (!tokens.length) {
+          tbody.innerHTML = '<tr><td colspan="7" style="color:var(--muted);">No centrally pooled bot tokens imported yet. Paste tokens above to import &amp; encrypt.</td></tr>';
+          return;
+        }
+        tokens.forEach((t) => {
+          const tr = document.createElement('tr');
+          tr.appendChild(el('td', t.bot_id, 'mono'));
+          tr.appendChild(el('td', t.pinned_node || '-', 'mono'));
+          tr.appendChild(el('td', t.leased_node || '-', 'mono'));
+          tr.appendChild(el('td', t.last_node || '-', 'mono'));
+          tr.appendChild(el('td', t.lease_expires_at ? new Date(t.lease_expires_at).toLocaleTimeString() : '-', 'mono'));
+          const stTd = document.createElement('td');
+          let stText = 'Disabled';
+          let stCls = 'badge-err';
+          if (t.enabled) {
+            if (t.leased_node) { stText = 'Leased'; stCls = 'badge-ok'; }
+            else { stText = 'Free Warm'; stCls = 'badge-info'; }
+          }
+          stTd.appendChild(el('span', stText, 'badge ' + stCls));
+          tr.appendChild(stTd);
+
+          const actTd = document.createElement('td');
+          const togBtn = el('button', t.enabled ? 'Disable' : 'Enable', 'btn btn-sm');
+          togBtn.type = 'button';
+          togBtn.style.marginRight = '6px';
+          togBtn.addEventListener('click', async () => {
+            try {
+              const res = await api(`${ADMIN_BASE}/api/bot-pool/tokens/${encodeURIComponent(t.bot_id)}/toggle`, {
+                method: 'POST',
+                body: JSON.stringify({ enabled: !t.enabled }),
+              });
+              renderBotPool(res.summary || null);
+              showToast(`${t.bot_id} ${!t.enabled ? 'enabled' : 'disabled'}`);
+            } catch (err) { showToast(err.message); }
+          });
+          actTd.appendChild(togBtn);
+
+          const pinBtn = el('button', 'Pin', 'btn btn-sm');
+          pinBtn.type = 'button';
+          pinBtn.style.marginRight = '6px';
+          pinBtn.addEventListener('click', async () => {
+            const nextPin = window.prompt(`Pinned node URL for ${t.bot_id} (leave blank to unpin):`, t.pinned_node || '');
+            if (nextPin === null) return;
+            try {
+              const res = await api(`${ADMIN_BASE}/api/bot-pool/tokens/${encodeURIComponent(t.bot_id)}/toggle`, {
+                method: 'POST',
+                body: JSON.stringify({ pinned_node: nextPin.trim() }),
+              });
+              renderBotPool(res.summary || null);
+              showToast(`Updated pin for ${t.bot_id}`);
+            } catch (err) { showToast(err.message); }
+          });
+          actTd.appendChild(pinBtn);
+
+          const delBtn = el('button', 'Delete', 'btn btn-sm btn-danger');
+          delBtn.type = 'button';
+          delBtn.addEventListener('click', async () => {
+            if (!window.confirm(`Delete ${t.bot_id} from Central Bot Pool?`)) return;
+            try {
+              const res = await api(`${ADMIN_BASE}/api/bot-pool/tokens/${encodeURIComponent(t.bot_id)}`, { method: 'DELETE' });
+              renderBotPool(res.summary || null);
+              showToast(`Deleted ${t.bot_id}`);
+            } catch (err) { showToast(err.message); }
+          });
+          actTd.appendChild(delBtn);
+          tr.appendChild(actTd);
+          tbody.appendChild(tr);
+        });
+      }
+
+      document.getElementById('addBotPoolBtn')?.addEventListener('click', async () => {
+        const raw = document.getElementById('bpRawTokens').value.trim();
+        if (!raw) {
+          showToast('Paste at least one bot token first');
+          return;
+        }
+        try {
+          const res = await api(`${ADMIN_BASE}/api/bot-pool/tokens`, {
+            method: 'POST',
+            body: JSON.stringify({
+              raw,
+              pinned_node: document.getElementById('bpPinnedNode').value.trim(),
+              notes: document.getElementById('bpNotes').value.trim(),
+            }),
+          });
+          document.getElementById('bpRawTokens').value = '';
+          renderBotPool(res.summary || null);
+          showToast(`Imported ${(res.added || []).length} token(s) encrypted cleanly!`);
+        } catch (err) { showToast('Import error: ' + err.message); }
+      });
+
+      document.getElementById('reconcileBotPoolBtn')?.addEventListener('click', async () => {
+        try {
+          const res = await api(`${ADMIN_BASE}/api/bot-pool/reconcile`, { method: 'POST' });
+          renderBotPool(res.summary || null);
+          loadOverview();
+          showToast('Central Bot Pool reconciled');
+        } catch (err) { showToast(err.message); }
       });
 
       document.getElementById('pingKeepAliveBtn').addEventListener('click', async () => {

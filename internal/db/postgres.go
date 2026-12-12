@@ -289,6 +289,22 @@ CREATE TABLE IF NOT EXISTS tg_catalog_subtitles (
 
 CREATE INDEX IF NOT EXISTS idx_tg_catalog_subtitles_title ON tg_catalog_subtitles (title_id, season, episode);
 
+CREATE TABLE IF NOT EXISTS cluster_bot_tokens (
+	bot_id TEXT PRIMARY KEY,
+	username TEXT NOT NULL DEFAULT '',
+	encrypted_token TEXT NOT NULL,
+	pinned_node TEXT NOT NULL DEFAULT '',
+	leased_node TEXT NOT NULL DEFAULT '',
+	last_node TEXT NOT NULL DEFAULT '',
+	lease_expires_at TIMESTAMPTZ NULL,
+	enabled BOOLEAN NOT NULL DEFAULT TRUE,
+	notes TEXT NOT NULL DEFAULT '',
+	created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+	updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_cluster_bot_tokens_lease ON cluster_bot_tokens (enabled, leased_node, lease_expires_at);
+
 CREATE TABLE IF NOT EXISTS tg_catalog_sources (
 	source_id BIGSERIAL PRIMARY KEY,
 	channel_ref TEXT NOT NULL,

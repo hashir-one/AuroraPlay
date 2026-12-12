@@ -102,9 +102,12 @@ type Server struct {
 	httpServer *http.Server
 	startedAt  time.Time
 
-	activeStreams   atomic.Int64
-	activeInline    atomic.Int64
-	activeDownloads atomic.Int64
+	activeStreams      atomic.Int64
+	activeInline       atomic.Int64
+	activeAppStreams   atomic.Int64
+	activeWatchStreams atomic.Int64
+	activeDownloads    atomic.Int64
+	botCtrl            *state.BotPoolController
 	bytesServed     atomic.Int64
 	totalRequests   atomic.Int64
 
@@ -194,6 +197,7 @@ func NewServerWithStreamer(
 	adminMux.HandleFunc("DELETE /api/catalog/sources/{id}", s.requireAdmin(s.handleAdminDeleteCatalogSource))
 	adminMux.HandleFunc("GET /api/app-users", s.requireAdmin(s.handleAdminListAppUsers))
 	adminMux.HandleFunc("POST /api/app-users/{username}/toggle", s.requireAdmin(s.handleAdminToggleAppUser))
+	s.registerBotPoolRoutes(mux, adminMux)
 	s.adminMux = adminMux
 
 	// AuroraPlay native Android catalog & sync endpoints
@@ -530,8 +534,14 @@ func (s *Server) BuildHeartbeatPayload() state.HeartbeatPayload {
 	if maxInflight <= 0 && botTotal > 0 {
 		maxInflight = int64(botTotal * 4)
 	}
+	var leasedIDs []string
+	if dynPool := s.dynamicBotPool(); dynPool != nil {
+		leasedIDs = dynPool.ManagedBotIDs()
+	}
+
 	return state.HeartbeatPayload{
 		URL:                  strings.TrimRight(s.cfg.GetBaseURL(), "/"),
+		NodeID:               s.cfg.NodeKey(),
 		Ready:                s.isReady(),
 		Mode:                 mode,
 		NodeRole:             nodeRole,
@@ -543,8 +553,12 @@ func (s *Server) BuildHeartbeatPayload() state.HeartbeatPayload {
 		BotTotal:             botTotal,
 		BotReady:             botReady,
 		BotCooldown:          botCooldown,
+		AnchorBots:           s.cfg.GetEffectiveMinAnchorBots(),
+		LeasedBotIDs:         leasedIDs,
 		ActiveStreams:        s.activeStreams.Load(),
 		ActiveInline:         s.activeInline.Load(),
+		ActiveAppStreams:     s.activeAppStreams.Load(),
+		ActiveWatchStreams:   s.activeWatchStreams.Load(),
 		ActiveDownloads:      s.activeDownloads.Load(),
 		MaxConcurrentStreams: s.cfg.GetMaxConcurrentStreams(),
 		InflightChunks:       tt.InflightChunks,
@@ -581,6 +595,9 @@ func (s *Server) handleClusterHeartbeat(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	accepted := s.nodes != nil && s.nodes.ApplyHeartbeat(hb)
+	if accepted && s.botCtrl != nil {
+		s.botCtrl.NotifyHeartbeat(hb)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"accepted": accepted})
 }
 
@@ -588,15 +605,24 @@ func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
 	hb := s.BuildHeartbeatPayload()
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("X-Aurora-Version", hb.VersionLabel)
+	statusText := "ok"
 	if !hb.Ready {
-		w.WriteHeader(http.StatusServiceUnavailable)
+		if s.cfg.IsWorkerMode() && s.cfg.IsBotPoolEnabled() && strings.TrimSpace(s.cfg.BotToken) == "" {
+			statusText = "standby"
+			w.WriteHeader(http.StatusOK)
+		} else {
+			statusText = "starting"
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}
 	} else {
 		w.WriteHeader(http.StatusOK)
 	}
 	_ = json.NewEncoder(w).Encode(map[string]any{
-		"status":                 map[bool]string{true: "ok", false: "starting"}[hb.Ready],
+		"status":                 statusText,
+		"standby":                statusText == "standby",
 		"ready":                  hb.Ready,
 		"mode":                   hb.Mode,
+		"node_id":                hb.NodeID,
 		"node_role":              hb.NodeRole,
 		"version":                hb.Version,
 		"commit":                 hb.Commit,
@@ -606,8 +632,12 @@ func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
 		"bot_total":              hb.BotTotal,
 		"bot_ready":              hb.BotReady,
 		"bot_cooldown":           hb.BotCooldown,
+		"anchor_bots":            hb.AnchorBots,
+		"leased_bot_ids":         hb.LeasedBotIDs,
 		"active_streams":         hb.ActiveStreams,
 		"active_inline":          hb.ActiveInline,
+		"active_app_streams":     hb.ActiveAppStreams,
+		"active_watch_streams":   hb.ActiveWatchStreams,
 		"active_downloads":       hb.ActiveDownloads,
 		"max_concurrent_streams": hb.MaxConcurrentStreams,
 		"inflight_chunks":        hb.InflightChunks,
@@ -784,7 +814,13 @@ func (s *Server) handleDownload(disposition string) http.HandlerFunc {
 		}
 
 		clientIP := extractClientIP(r)
-		releaseSlot, ok := s.acquireStreamSlot(clientIP, disposition)
+		trafficClass := state.TrafficClassWatch
+		if disposition == "attachment" {
+			trafficClass = state.TrafficClassDownload
+		} else if isAppStream {
+			trafficClass = state.TrafficClassApp
+		}
+		releaseSlot, ok := s.acquireStreamSlot(clientIP, trafficClass)
 		if !ok {
 			h.Set("Retry-After", "5")
 			http.Error(w, "Too many concurrent streams. Reduce connection threads or retry shortly.", http.StatusTooManyRequests)
@@ -820,7 +856,7 @@ func (s *Server) handleDownload(disposition string) http.HandlerFunc {
 	}
 }
 
-func (s *Server) acquireStreamSlot(clientIP, disposition string) (func(), bool) {
+func (s *Server) acquireStreamSlot(clientIP, trafficClass string) (func(), bool) {
 	maxConcurrent := s.cfg.GetMaxConcurrentStreams()
 	maxPerIP := s.cfg.GetMaxStreamsPerIP()
 
@@ -835,10 +871,15 @@ func (s *Server) acquireStreamSlot(clientIP, disposition string) (func(), bool) 
 	}
 
 	s.activeStreams.Add(1)
-	if disposition == "inline" {
-		s.activeInline.Add(1)
-	} else {
+	switch trafficClass {
+	case state.TrafficClassDownload:
 		s.activeDownloads.Add(1)
+	case state.TrafficClassApp:
+		s.activeInline.Add(1)
+		s.activeAppStreams.Add(1)
+	default:
+		s.activeInline.Add(1)
+		s.activeWatchStreams.Add(1)
 	}
 	s.ipStreams[clientIP]++
 	s.ipMu.Unlock()
@@ -846,10 +887,15 @@ func (s *Server) acquireStreamSlot(clientIP, disposition string) (func(), bool) 
 
 	return func() {
 		s.activeStreams.Add(-1)
-		if disposition == "inline" {
-			s.activeInline.Add(-1)
-		} else {
+		switch trafficClass {
+		case state.TrafficClassDownload:
 			s.activeDownloads.Add(-1)
+		case state.TrafficClassApp:
+			s.activeInline.Add(-1)
+			s.activeAppStreams.Add(-1)
+		default:
+			s.activeInline.Add(-1)
+			s.activeWatchStreams.Add(-1)
 		}
 		s.ipMu.Lock()
 		if cur := s.ipStreams[clientIP]; cur <= 1 {
@@ -975,7 +1021,13 @@ func (s *Server) maybeRedirectWorkerWithClass(w http.ResponseWriter, r *http.Req
 		}
 		return false
 	}
-	s.nodes.RecordDispatch(target)
+	trafficClass := state.TrafficClassDownload
+	if isAppStream {
+		trafficClass = state.TrafficClassApp
+	} else if disposition == "inline" {
+		trafficClass = state.TrafficClassWatch
+	}
+	s.nodes.NoteTrafficDispatch(target, trafficClass)
 	dest := strings.TrimRight(target, "/") + r.URL.EscapedPath()
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-TgDirl-Routed", target)
