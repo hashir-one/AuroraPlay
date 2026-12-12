@@ -97,11 +97,12 @@ type BotPoolController struct {
 	leaseTTL  time.Duration
 	interval  time.Duration
 	notifyCh  chan struct{}
-	cancelMu  sync.Mutex
-	mu        sync.Mutex
-	lastBusy  map[string]time.Time // tracks last non-idle/cooldown timestamp per node for release hold
-	reconCnt  int64
-	lastRunAt time.Time
+	cancelMu   sync.Mutex
+	mu         sync.Mutex
+	lastBusy   map[string]time.Time // tracks last non-idle/cooldown timestamp per node for release hold
+	rpcBackoff map[string]time.Time // throttles retries after failed worker assign RPCs (e.g. stale 405)
+	reconCnt   int64
+	lastRunAt  time.Time
 }
 
 // NewBotPoolController creates a central bot pool controller on Main.
@@ -110,16 +111,17 @@ func NewBotPoolController(store BotTokenStore, cfg *config.Config, signer *crypt
 		log = zap.NewNop()
 	}
 	ctrl := &BotPoolController{
-		store:    store,
-		cfg:      cfg,
-		signer:   signer,
-		nodes:    nodes,
-		log:      log.Named("botpool"),
-		nowFn:    time.Now,
-		leaseTTL: defaultLeaseTTL,
-		interval: defaultReconcileTick,
-		notifyCh: make(chan struct{}, 1),
-		lastBusy: make(map[string]time.Time),
+		store:      store,
+		cfg:        cfg,
+		signer:     signer,
+		nodes:      nodes,
+		log:        log.Named("botpool"),
+		nowFn:      time.Now,
+		leaseTTL:   defaultLeaseTTL,
+		interval:   defaultReconcileTick,
+		notifyCh:   make(chan struct{}, 1),
+		lastBusy:   make(map[string]time.Time),
+		rpcBackoff: make(map[string]time.Time),
 	}
 	ctrl.rpc = &httpWorkerBotRPC{
 		signer: signer,
@@ -576,8 +578,19 @@ func (c *BotPoolController) ReconcileOnce(ctx context.Context) error {
 		desired := heldCount
 		urgency := 0
 
+		c.mu.Lock()
+		backoffUntil := c.rpcBackoff[st.URL]
+		c.mu.Unlock()
+		if !backoffUntil.IsZero() && now.Before(backoffUntil) {
+			continue
+		}
+
 		switch st.Tier {
 		case NodeTierStandby:
+			// Static non-pool standby containers (BOT_TOKEN hardcoded) already have >0 unmanaged bots -> don't push leases.
+			if st.BotTotal > 0 && len(st.LeasedBotIDs) == 0 {
+				continue
+			}
 			if !prearm {
 				desired = 0
 			} else {
@@ -594,7 +607,9 @@ func (c *BotPoolController) ReconcileOnce(ctx context.Context) error {
 				}
 			}
 		default:
-			if !st.Healthy {
+			// Allow reachable 0-bot worker VPS nodes ("standby" state, Error=="") to receive their anchor bots via push.
+			awaitingBootstrap := !st.Healthy && st.Error == "" && st.BotTotal == 0 && !st.LastChecked.IsZero()
+			if !st.Healthy && !awaitingBootstrap {
 				continue
 			}
 			anchor := c.desiredAnchorForTier(st.Tier, st.AnchorBots)
@@ -664,12 +679,21 @@ func (c *BotPoolController) ReconcileOnce(ctx context.Context) error {
 		}
 		if c.rpc != nil {
 			if pushErr := c.rpc.AssignBots(ctx, d.st.URL, bots); pushErr != nil {
+				c.mu.Lock()
+				if c.rpcBackoff == nil {
+					c.rpcBackoff = make(map[string]time.Time)
+				}
+				c.rpcBackoff[d.st.URL] = now.Add(30 * time.Second)
+				c.mu.Unlock()
 				c.log.Warn("AssignBots RPC failed; rolling back lease", zap.String("node", d.st.URL), zap.Error(pushErr))
 				for _, rec := range leased {
 					_ = c.store.ReleaseBotLease(ctx, d.st.URL, rec.BotID)
 				}
 				continue
 			}
+			c.mu.Lock()
+			delete(c.rpcBackoff, d.st.URL)
+			c.mu.Unlock()
 		}
 		c.log.Info("Assigned dynamic pool bots to node", zap.String("node", d.st.URL), zap.Int("count", len(bots)), zap.Int("free_remaining", freeCount))
 	}

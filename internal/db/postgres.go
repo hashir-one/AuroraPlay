@@ -67,10 +67,10 @@ func Open(ctx context.Context, dsn string, log *zap.Logger) (*Store, error) {
 	cfg.MaxConnIdleTime = 5 * time.Minute
 	cfg.HealthCheckPeriod = time.Minute
 	if cfg.ConnConfig.ConnectTimeout == 0 {
-		cfg.ConnConfig.ConnectTimeout = 4 * time.Second
+		cfg.ConnConfig.ConnectTimeout = 10 * time.Second
 	}
 
-	cCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	cCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
 	defer cancel()
 
 	pool, err := pgxpool.NewWithConfig(cCtx, cfg)
@@ -82,8 +82,10 @@ func Open(ctx context.Context, dsn string, log *zap.Logger) (*Store, error) {
 		return nil, fmt.Errorf("ping postgresql: %w", err)
 	}
 
+	mCtx, mCancel := context.WithTimeout(ctx, 25*time.Second)
+	defer mCancel()
 	s := &Store{pool: pool, log: log.Named("postgres")}
-	if err := s.migrate(cCtx); err != nil {
+	if err := s.migrate(mCtx); err != nil {
 		pool.Close()
 		return nil, fmt.Errorf("migrate postgresql schema: %w", err)
 	}

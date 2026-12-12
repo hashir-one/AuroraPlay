@@ -420,4 +420,37 @@ func TestBotPoolControllerSingleOwnerScalingHoldAndStandby(t *testing.T) {
 	if got := len(rpc.onNode[standby]); got != 0 {
 		t.Fatalf("expected standby bots released back to 0 after recovery hold, got %d", got)
 	}
+
+	// Verify 0-bot reachable Hybrid worker (Ready=false, Error=="") receives anchor bots via ReconcileOnce push.
+	hybridZero := "https://node6.example"
+	np2 := NewElasticNodePool(func() string { return "https://oracle.example" }, nil, []string{hybridZero}, nil, true, 15*time.Second, 75, 85)
+	np2.mu.Lock()
+	np2.nowFn = now
+	np2.statuses[hybridZero] = RemoteNodeStatus{
+		URL:         hybridZero,
+		Tier:        NodeTierHybrid,
+		Healthy:     false,
+		Ready:       false,
+		BotTotal:    0,
+		AnchorBots:  3,
+		LastChecked: now(),
+		Error:       "",
+	}
+	np2.mu.Unlock()
+	store2 := newMemBotTokenStore()
+	rpc2 := newFakeWorkerBotRPC()
+	ctrl2 := NewBotPoolController(store2, cfg, nil, np2, zap.NewNop())
+	ctrl2.nowFn = now
+	ctrl2.rpc = rpc2
+	for _, tok := range []string{"200001:aa", "200002:bb", "200003:cc"} {
+		if _, err := ctrl2.UpsertPlaintextToken(context.Background(), tok, "", "", "", true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := ctrl2.ReconcileOnce(context.Background()); err != nil {
+		t.Fatalf("ReconcileOnce standby hybrid bootstrap push failed: %v", err)
+	}
+	if got := len(rpc2.onNode[hybridZero]); got != 3 {
+		t.Fatalf("expected 3 anchor bots pushed to 0-bot reachable Hybrid node, got %d", got)
+	}
 }
