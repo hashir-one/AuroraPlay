@@ -820,9 +820,10 @@ func TestGzipCompressionAndPageSpeedHeaders(t *testing.T) {
 }
 
 type fakeDynamicPool struct {
-	mu      sync.Mutex
-	bots    map[string]string
-	healthy bool
+	mu          sync.Mutex
+	bots        map[string]string
+	healthy     bool
+	assignDelay time.Duration
 }
 
 func newFakeDynamicPool() *fakeDynamicPool {
@@ -848,6 +849,9 @@ func (f *fakeDynamicPool) BotHealthSummary() (int, int, int) {
 	return n, n, 0
 }
 func (f *fakeDynamicPool) AssignBotToken(_ context.Context, id, token string) error {
+	if f.assignDelay > 0 {
+		time.Sleep(f.assignDelay)
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.bots[id] = token
@@ -855,6 +859,9 @@ func (f *fakeDynamicPool) AssignBotToken(_ context.Context, id, token string) er
 	return nil
 }
 func (f *fakeDynamicPool) ReleaseBot(_ context.Context, id string) error {
+	if f.assignDelay > 0 {
+		time.Sleep(f.assignDelay)
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	delete(f.bots, id)
@@ -1174,6 +1181,62 @@ func TestThreeCounterTrackingAndElasticDispatch(t *testing.T) {
 	hb2 := srv.BuildHeartbeatPayload()
 	if hb2.ActiveStreams != 0 || hb2.ActiveAppStreams != 0 || hb2.ActiveWatchStreams != 0 || hb2.ActiveDownloads != 0 || hb2.ActiveInline != 0 {
 		t.Fatalf("expected all 3 counters released to 0, got %+v", hb2)
+	}
+}
+
+func TestWorkerAssignAndReleaseBotsRunConcurrently(t *testing.T) {
+	secret := []byte("shared-cluster-secret-key-32byte")
+	signer := tgcrypto.NewSigner(secret)
+
+	dynPool := newFakeDynamicPool()
+	dynPool.assignDelay = 80 * time.Millisecond
+	workerCfg := &config.Config{
+		Port:           "0",
+		BotMode:        "worker",
+		BotPoolEnabled: true,
+		SecretKey:      secret,
+	}
+	workerSrv := NewServerWithStreamer(workerCfg, zap.NewNop(), signer, fakeMetaLookup{}, &fakeRangeStreamer{}, func() bool {
+		dynPool.mu.Lock()
+		defer dynPool.mu.Unlock()
+		return dynPool.healthy
+	})
+	workerSrv.AttachAdmin(state.NewStore("", nil), dynPool, nil, nil)
+	wts := httptest.NewServer(workerSrv.Handler())
+	defer wts.Close()
+
+	postSigned := func(path string, payload []byte) {
+		ts := time.Now().Unix()
+		req, _ := http.NewRequest(http.MethodPost, wts.URL+path, bytes.NewReader(payload))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Aurora-TS", strconv.FormatInt(ts, 10))
+		req.Header.Set("X-Aurora-Sig", signer.SignClusterPayload(ts, payload))
+		resp, err := wts.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("%s returned %d", path, resp.StatusCode)
+		}
+	}
+
+	t0 := time.Now()
+	postSigned("/internal/worker/bots/assign", []byte(`{"bots":[{"id":"bot-1","token":"1:t1"},{"id":"bot-2","token":"2:t2"},{"id":"bot-3","token":"3:t3"},{"id":"bot-4","token":"4:t4"}]}`))
+	if elapsed := time.Since(t0); elapsed >= 250*time.Millisecond {
+		t.Fatalf("expected concurrent AssignBots across 4 bots (<250ms), took %v", elapsed)
+	}
+	if len(dynPool.ManagedBotIDs()) != 4 {
+		t.Fatalf("expected 4 assigned bots, got %d", len(dynPool.ManagedBotIDs()))
+	}
+
+	t1 := time.Now()
+	postSigned("/internal/worker/bots/release", []byte(`{"bot_ids":["bot-1","bot-2","bot-3","bot-4"]}`))
+	if elapsed := time.Since(t1); elapsed >= 250*time.Millisecond {
+		t.Fatalf("expected concurrent ReleaseBots across 4 bots (<250ms), took %v", elapsed)
+	}
+	if len(dynPool.ManagedBotIDs()) != 0 {
+		t.Fatalf("expected 0 remaining bots, got %d", len(dynPool.ManagedBotIDs()))
 	}
 }
 

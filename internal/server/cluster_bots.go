@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"go.uber.org/zap"
@@ -76,6 +77,50 @@ func (s *Server) verifyClusterSignature(r *http.Request, payload []byte) bool {
 	return s.signer.VerifyClusterPayload(ts, payload, sigRaw, 45*time.Second)
 }
 
+func runWorkerBotBatch[T any](items []T, concurrency int, fn func(T) (id string, err error)) ([]string, []string) {
+	if len(items) == 0 {
+		return nil, nil
+	}
+	if concurrency <= 0 {
+		concurrency = 1
+	}
+	if concurrency > len(items) {
+		concurrency = len(items)
+	}
+	type batchOutcome struct {
+		okID string
+		err  string
+	}
+	outcomes := make([]batchOutcome, len(items))
+	sem := make(chan struct{}, concurrency)
+	var wg sync.WaitGroup
+	for i, item := range items {
+		wg.Add(1)
+		go func(idx int, val T) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			id, err := fn(val)
+			if err != nil {
+				outcomes[idx].err = id + ": " + err.Error()
+			} else {
+				outcomes[idx].okID = id
+			}
+		}(i, item)
+	}
+	wg.Wait()
+
+	var okIDs, errs []string
+	for _, out := range outcomes {
+		if out.err != "" {
+			errs = append(errs, out.err)
+		} else if out.okID != "" {
+			okIDs = append(okIDs, out.okID)
+		}
+	}
+	return okIDs, errs
+}
+
 func (s *Server) handleWorkerAssignBots(w http.ResponseWriter, r *http.Request) {
 	if !s.cfg.IsWorkerMode() {
 		http.Error(w, "worker bot pool endpoint only available in worker mode", http.StatusBadRequest)
@@ -103,19 +148,15 @@ func (s *Server) handleWorkerAssignBots(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	var assigned []string
-	var errs []string
-	for _, b := range req.Bots {
-		assignCtx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
-		aErr := dynPool.AssignBotToken(assignCtx, b.ID, b.Token)
-		cancel()
-		if aErr != nil {
-			errs = append(errs, b.ID+": "+aErr.Error())
+	assigned, errs := runWorkerBotBatch(req.Bots, 5, func(b state.AssignedBotToken) (string, error) {
+		assignCtx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
+		defer cancel()
+		if aErr := dynPool.AssignBotToken(assignCtx, b.ID, b.Token); aErr != nil {
 			s.log.Warn("Worker AssignBotToken failed", zap.String("bot", b.ID), zap.Error(aErr))
-		} else {
-			assigned = append(assigned, b.ID)
+			return b.ID, aErr
 		}
-	}
+		return b.ID, nil
+	})
 	if len(req.Bots) > 0 && len(assigned) == 0 {
 		writeJSON(w, http.StatusBadGateway, map[string]any{
 			"ok":     false,
@@ -160,18 +201,11 @@ func (s *Server) handleWorkerReleaseBots(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	var released []string
-	var errs []string
-	for _, id := range req.BotIDs {
+	released, errs := runWorkerBotBatch(req.BotIDs, 5, func(id string) (string, error) {
 		relCtx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
-		rErr := dynPool.ReleaseBot(relCtx, id)
-		cancel()
-		if rErr != nil {
-			errs = append(errs, id+": "+rErr.Error())
-		} else {
-			released = append(released, id)
-		}
-	}
+		defer cancel()
+		return id, dynPool.ReleaseBot(relCtx, id)
+	})
 	if len(req.BotIDs) > 0 && len(released) == 0 && len(errs) > 0 {
 		writeJSON(w, http.StatusConflict, map[string]any{
 			"ok":     false,

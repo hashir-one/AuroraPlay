@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -266,13 +267,22 @@ func runServer(envPath string) error {
 						continue
 					}
 				}
+				var bootWG sync.WaitGroup
+				sem := make(chan struct{}, 5)
 				for _, b := range bots {
-					aCtx, aCancel := context.WithTimeout(ctx, 20*time.Second)
-					if aErr := pool.AssignBotToken(aCtx, b.ID, b.Token); aErr != nil {
-						log.Warn("Assign bootstrap bot failed", zap.String("bot", b.ID), zap.Error(aErr))
-					}
-					aCancel()
+					bootWG.Add(1)
+					go func(botTok state.AssignedBotToken) {
+						defer bootWG.Done()
+						sem <- struct{}{}
+						defer func() { <-sem }()
+						aCtx, aCancel := context.WithTimeout(ctx, 25*time.Second)
+						defer aCancel()
+						if aErr := pool.AssignBotToken(aCtx, botTok.ID, botTok.Token); aErr != nil {
+							log.Warn("Assign bootstrap bot failed", zap.String("bot", botTok.ID), zap.Error(aErr))
+						}
+					}(b)
 				}
+				bootWG.Wait()
 				if hbPusher != nil {
 					hbPusher.NotifyEvent()
 				}

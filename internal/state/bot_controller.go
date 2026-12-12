@@ -125,7 +125,7 @@ func NewBotPoolController(store BotTokenStore, cfg *config.Config, signer *crypt
 	}
 	ctrl.rpc = &httpWorkerBotRPC{
 		signer: signer,
-		client: &http.Client{Timeout: 12 * time.Second},
+		client: &http.Client{Timeout: 35 * time.Second},
 	}
 	return ctrl
 }
@@ -591,7 +591,9 @@ func (c *BotPoolController) ReconcileOnce(ctx context.Context) error {
 			releaseIDs = append(releaseIDs, held[i].BotID)
 		}
 		if len(releaseIDs) > 0 && c.rpc != nil {
-			if err := c.rpc.ReleaseBots(ctx, st.URL, releaseIDs); err == nil {
+			if err := c.rpc.ReleaseBots(ctx, st.URL, releaseIDs); err != nil {
+				c.log.Warn("Release idle surplus bots RPC failed", zap.String("node", st.URL), zap.Strings("bots", releaseIDs), zap.Error(err))
+			} else {
 				for _, id := range releaseIDs {
 					_ = c.store.ReleaseBotLease(ctx, st.URL, id)
 				}
