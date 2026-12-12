@@ -176,7 +176,9 @@ func (c *BotPoolController) NotifyHeartbeat(hb HeartbeatPayload) {
 	if c == nil {
 		return
 	}
-	if hb.BotCooldown > 0 || (hb.MaxConcurrentStreams > 0 && hb.ActiveStreams*100 >= int64(hb.MaxConcurrentStreams)*70) {
+	if hb.BotCooldown > 0 ||
+		(hb.BotReady > 0 && hb.ActiveStreams > int64(hb.BotReady)*2) ||
+		(hb.MaxConcurrentStreams > 0 && hb.ActiveStreams*100 >= int64(hb.MaxConcurrentStreams)*60) {
 		c.Notify()
 		return
 	}
@@ -314,6 +316,33 @@ func (c *BotPoolController) SetPinnedNode(ctx context.Context, botID, pinnedNode
 		c.Notify()
 	}
 	return ok, err
+}
+
+// DrainToken gracefully drains botID off its currently leased worker without disabling it,
+// returning it immediately to Free Warm availability in PostgreSQL.
+func (c *BotPoolController) DrainToken(ctx context.Context, botID string) (bool, error) {
+	if c == nil || c.store == nil {
+		return false, errors.New("bot pool controller unavailable")
+	}
+	rec, err := c.store.GetClusterBotToken(ctx, botID)
+	if err != nil {
+		return false, err
+	}
+	if rec == nil {
+		return false, nil
+	}
+	if rec.LeasedNode != "" {
+		if c.rpc != nil {
+			if rErr := c.rpc.ReleaseBots(ctx, rec.LeasedNode, []string{rec.BotID}); rErr != nil {
+				return false, rErr
+			}
+		}
+		if relErr := c.store.ReleaseBotLease(ctx, rec.LeasedNode, rec.BotID); relErr != nil {
+			return false, relErr
+		}
+		c.Notify()
+	}
+	return true, nil
 }
 
 // BootstrapNode leases (or returns existing live leases for) the initial anchor bots for nodeURL
@@ -526,7 +555,13 @@ func (c *BotPoolController) ReconcileOnce(ctx context.Context) error {
 		}
 
 		anchor := c.desiredAnchorForTier(st.Tier, st.AnchorBots)
-		isBusyOrHot := !st.Healthy || st.ActiveStreams > 0 || st.InflightChunks > 0 || st.BotCooldown > 0 || len(held) <= anchor
+		keepCount := anchor
+		if st.ActiveStreams > 0 {
+			if sk := int(st.ActiveStreams) + 1; sk > keepCount {
+				keepCount = sk
+			}
+		}
+		isBusyOrHot := !st.Healthy || st.InflightChunks > 0 || st.BotCooldown > 0 || len(held) <= keepCount
 		if isBusyOrHot {
 			c.mu.Lock()
 			c.lastBusy[st.URL] = now
@@ -547,9 +582,9 @@ func (c *BotPoolController) ReconcileOnce(ctx context.Context) error {
 			continue
 		}
 
-		// Eligible to release unpinned surplus above anchor cleanly.
+		// Eligible to release unpinned surplus above keepCount cleanly.
 		var releaseIDs []string
-		for i := len(held) - 1; i >= 0 && len(held)-len(releaseIDs) > anchor; i-- {
+		for i := len(held) - 1; i >= 0 && len(held)-len(releaseIDs) > keepCount; i-- {
 			if strings.EqualFold(held[i].PinnedNode, st.URL) {
 				continue
 			}
@@ -616,13 +651,18 @@ func (c *BotPoolController) ReconcileOnce(ctx context.Context) error {
 			desired = anchor
 			urgency = 2
 
-			highStreams := st.MaxConcurrentStreams > 0 && st.ActiveStreams*100 >= int64(st.MaxConcurrentStreams)*70
+			ratioTrigger := st.BotReady > 0 && st.ActiveStreams > int64(st.BotReady)*2
+			util60 := st.MaxConcurrentStreams > 0 && st.ActiveStreams*100 >= int64(st.MaxConcurrentStreams)*60
 			veryHighStreams := st.MaxConcurrentStreams > 0 && st.ActiveStreams*100 >= int64(st.MaxConcurrentStreams)*85
 			highChunks := st.BotReady > 0 && st.InflightChunks >= int64(st.BotReady)*4
 
-			if highStreams || highChunks {
-				if anchor+2 > desired {
-					desired = anchor + 2
+			if ratioTrigger || util60 || highChunks {
+				step := anchor + 2
+				if ratioTarget := int((st.ActiveStreams + 1) / 2); ratioTarget > step {
+					step = ratioTarget
+				}
+				if step > desired {
+					desired = step
 				}
 				urgency = 4
 			}
@@ -632,8 +672,13 @@ func (c *BotPoolController) ReconcileOnce(ctx context.Context) error {
 				}
 				urgency = 4
 			}
-			if st.BotCooldown > 0 && st.BotReady < anchor {
+			if st.BotCooldown > 0 && (st.BotReady < anchor || st.ActiveStreams > 0) {
 				cdNeed := anchor + st.BotCooldown + 1
+				if st.ActiveStreams > 0 {
+					if ratioCD := int((st.ActiveStreams+1)/2) + st.BotCooldown; ratioCD > cdNeed {
+						cdNeed = ratioCD
+					}
+				}
 				if cdNeed < anchor+2 {
 					cdNeed = anchor + 2
 				}

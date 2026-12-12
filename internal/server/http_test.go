@@ -1060,7 +1060,8 @@ func TestStandbyHealthAndWorkerBotAssignReleaseAndBootstrap(t *testing.T) {
 	}
 
 	// 2. Main Bootstrap endpoint returns decrypted leased bots cleanly via FetchBootstrapBots.
-	nodeURL := "https://node6.example"
+	// 2. Main Bootstrap endpoint returns decrypted leased bots cleanly via FetchBootstrapBots.
+	nodeURL := wts.URL
 	mainCfg := &config.Config{
 		Port:              "0",
 		SecretKey:         secret,
@@ -1096,6 +1097,34 @@ func TestStandbyHealthAndWorkerBotAssignReleaseAndBootstrap(t *testing.T) {
 	}
 	if len(pulled) != 2 {
 		t.Fatalf("expected 2 bootstrapped bots, got %+v", pulled)
+	}
+	for _, b := range pulled {
+		_ = dynPool.AssignBotToken(context.Background(), b.ID, b.Token)
+	}
+
+	// Verify /ops/api/bot-pool/tokens/{id}/drain sends signed release RPC to worker and returns lease cleanly to Free Warm.
+	drainedID := pulled[0].ID
+	sessTok, err := signer.SignAdminSession("cli:test", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	drainReq, _ := http.NewRequest(http.MethodPost, mts.URL+"/ops/api/bot-pool/tokens/"+drainedID+"/drain", nil)
+	drainReq.AddCookie(&http.Cookie{Name: adminCookieName, Value: sessTok})
+	drainResp, err := mts.Client().Do(drainReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var drainOut struct {
+		OK      bool                 `json:"ok"`
+		Summary state.BotPoolSummary `json:"summary"`
+	}
+	_ = json.NewDecoder(drainResp.Body).Decode(&drainOut)
+	_ = drainResp.Body.Close()
+	if drainResp.StatusCode != http.StatusOK || !drainOut.OK || drainOut.Summary.LeasedTokens != 1 || drainOut.Summary.FreeTokens != 1 {
+		t.Fatalf("expected drain endpoint 200 with 1 leased / 1 free, got status=%d body=%+v", drainResp.StatusCode, drainOut)
+	}
+	if got := len(dynPool.ManagedBotIDs()); got != 1 {
+		t.Fatalf("expected worker dynPool to release drained bot leaving 1 remaining, got %d", got)
 	}
 }
 

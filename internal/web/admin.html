@@ -1246,9 +1246,16 @@
 
           const botTotal = n.bot_total || n.bot_workers || 0;
           const botReady = (typeof n.bot_ready === 'number' && botTotal > 0) ? n.bot_ready : (n.bot_workers || 0);
+          const leasedCount = Array.isArray(n.leased_bot_ids) ? n.leased_bot_ids.length : 0;
           let botTxt = botTotal > 0 ? `${botReady}/${botTotal}` : (tierVal === 'standby' ? '0 (standby)' : '-');
           if (n.bot_cooldown > 0) botTxt += ` (${n.bot_cooldown} cd)`;
-          tr.appendChild(el('td', botTxt, 'mono'));
+          const botTd = el('td', botTxt, 'mono');
+          if (tierVal === 'standby' && botTotal > leasedCount) {
+            const warn = el('span', 'Static Bots (Clear Koyeb)', 'badge badge-warn');
+            warn.style.marginLeft = '6px';
+            botTd.appendChild(warn);
+          }
+          tr.appendChild(botTd);
 
           const streamCap = n.max_concurrent_streams > 0 ? ` / ${n.max_concurrent_streams}` : '';
           const streamParts = (n.active_app_streams > 0 || n.active_watch_streams > 0)
@@ -1650,6 +1657,20 @@
             } catch (err) { showToast(err.message); }
           });
           actTd.appendChild(togBtn);
+
+          if (t.leased_node) {
+            const drainBtn = el('button', 'Drain', 'btn btn-sm');
+            drainBtn.type = 'button';
+            drainBtn.style.marginRight = '6px';
+            drainBtn.addEventListener('click', async () => {
+              try {
+                const res = await api(`${ADMIN_BASE}/api/bot-pool/tokens/${encodeURIComponent(t.bot_id)}/drain`, { method: 'POST' });
+                renderBotPool(res.summary || null);
+                showToast(`Drained ${t.bot_id} back to Free Warm`);
+              } catch (err) { showToast(err.message); }
+            });
+            actTd.appendChild(drainBtn);
+          }
 
           const pinBtn = el('button', 'Pin', 'btn btn-sm');
           pinBtn.type = 'button';

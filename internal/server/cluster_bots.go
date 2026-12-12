@@ -52,6 +52,7 @@ func (s *Server) registerBotPoolRoutes(mux *http.ServeMux, adminMux *http.ServeM
 		adminMux.HandleFunc("POST /api/bot-pool/tokens", s.requireAdmin(s.handleAdminBotPoolAddTokens))
 		adminMux.HandleFunc("DELETE /api/bot-pool/tokens/{id}", s.requireAdmin(s.handleAdminBotPoolDeleteToken))
 		adminMux.HandleFunc("POST /api/bot-pool/tokens/{id}/toggle", s.requireAdmin(s.handleAdminBotPoolToggleToken))
+		adminMux.HandleFunc("POST /api/bot-pool/tokens/{id}/drain", s.requireAdmin(s.handleAdminBotPoolDrainToken))
 		adminMux.HandleFunc("POST /api/bot-pool/reconcile", s.requireAdmin(s.handleAdminBotPoolReconcile))
 	}
 }
@@ -411,6 +412,31 @@ func (s *Server) handleAdminBotPoolToggleToken(w http.ResponseWriter, r *http.Re
 			http.Error(w, "bot token not found", http.StatusNotFound)
 			return
 		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":      true,
+		"summary": s.botCtrl.Summary(r.Context()),
+	})
+}
+
+func (s *Server) handleAdminBotPoolDrainToken(w http.ResponseWriter, r *http.Request) {
+	if s.botCtrl == nil {
+		http.Error(w, "bot pool controller unavailable", http.StatusBadRequest)
+		return
+	}
+	id := strings.TrimSpace(r.PathValue("id"))
+	if id == "" {
+		http.Error(w, "bot id is required", http.StatusBadRequest)
+		return
+	}
+	ok, err := s.botCtrl.DrainToken(r.Context(), id)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	if !ok {
+		http.Error(w, "bot token not found", http.StatusNotFound)
+		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":      true,

@@ -453,4 +453,38 @@ func TestBotPoolControllerSingleOwnerScalingHoldAndStandby(t *testing.T) {
 	if got := len(rpc2.onNode[hybridZero]); got != 3 {
 		t.Fatalf("expected 3 anchor bots pushed to 0-bot reachable Hybrid node, got %d", got)
 	}
+
+	// Verify active_streams > ready_bots * 2 (7 streams on 3 bots, even at 22% of cap=32) triggers +2 scaling,
+	// and DrainToken gracefully returns a leased bot back to Free Warm without disabling it.
+	for _, tok := range []string{"200004:dd", "200005:ee"} {
+		if _, err := ctrl2.UpsertPlaintextToken(context.Background(), tok, "", "", "", true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	np2.ApplyHeartbeat(HeartbeatPayload{
+		URL:                  hybridZero,
+		Ready:                true,
+		Mode:                 "worker",
+		BotTotal:             3,
+		BotReady:             3,
+		AnchorBots:           3,
+		LeasedBotIDs:         []string{"bot-200001", "bot-200002", "bot-200003"},
+		ActiveStreams:        7,
+		MaxConcurrentStreams: 32,
+	})
+	if err := ctrl2.ReconcileOnce(context.Background()); err != nil {
+		t.Fatalf("ReconcileOnce ratioTrigger failed: %v", err)
+	}
+	if got := len(rpc2.onNode[hybridZero]); got != 5 {
+		t.Fatalf("expected active_streams=7 > 3*2 to scale hybridZero to 5 bots, got %d", got)
+	}
+
+	ok, err := ctrl2.DrainToken(context.Background(), "bot-200004")
+	if err != nil || !ok {
+		t.Fatalf("DrainToken failed: ok=%v err=%v", ok, err)
+	}
+	sum2 := ctrl2.Summary(context.Background())
+	if sum2.EnabledTokens != 5 || sum2.LeasedTokens != 4 || sum2.FreeTokens != 1 {
+		t.Fatalf("expected 5 enabled, 4 leased, 1 free warm after DrainToken, got %+v", sum2)
+	}
 }
