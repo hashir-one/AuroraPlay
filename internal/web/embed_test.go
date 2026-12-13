@@ -130,7 +130,7 @@ func TestRenderHomeHTMLStatsEscapingAndNoAdminLeak(t *testing.T) {
 			t.Fatalf("unreplaced admin template placeholder remained: %s", placeholder)
 		}
 	}
-	for _, anchor := range []string{`id="mobileDock"`, `id="moreSheet"`, `id="remoteWorkersMobile"`, `id="vpsFleetMobile"`, `id="botPoolMobile"`, `data-page="settings"`} {
+	for _, anchor := range []string{`id="mobileDock"`, `id="moreSheet"`, `id="remoteWorkersMobile"`, `id="vpsFleetMobile"`, `id="botPoolMobile"`, `data-page="settings"`, `id="obTestBtn"`, `id="obLiveLogWrap"`, `id="obLiveLogBox"`, `id="fleetJobLogBox"`} {
 		if !strings.Contains(adminStr, anchor) {
 			t.Fatalf("expected responsive Studio anchor %q in admin HTML", anchor)
 		}

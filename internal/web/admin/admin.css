@@ -441,6 +441,52 @@ th { color: var(--muted); font-size: 0.74rem; text-transform: uppercase; letter-
 .lvl-error { color: #f87171; font-weight: 700; }
 .lvl-debug { color: #a78bfa; font-weight: 700; }
 
+/* Live Compact VPS Setup Terminal & Preflight Strip */
+.preflight-box {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  font-size: 0.81rem;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.vps-term {
+  margin-bottom: 10px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  overflow: hidden;
+  background: #04070f;
+}
+.vps-term-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  background: rgba(15, 23, 42, 0.9);
+  border-bottom: 1px solid rgba(148, 163, 184, 0.16);
+  font-size: 0.76rem;
+  color: #cbd5e1;
+}
+.vps-term-body {
+  padding: 9px 11px;
+  max-height: 220px;
+  overflow-y: auto;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.75rem;
+  line-height: 1.5;
+  color: #cbd5e1;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.log-ok { color: #4ade80; }
+.log-warn { color: #fbbf24; }
+.log-err { color: #f87171; }
+.log-info { color: #7dd3fc; }
+
 /* Modals, Toast, Sticky Bars */
 .modal-bg {
   position: fixed;

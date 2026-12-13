@@ -1,6 +1,7 @@
 package provisioner
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/rand"
@@ -16,6 +17,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"go.uber.org/zap"
@@ -126,6 +128,24 @@ type ProvisionRequest struct {
 	SSHUser     string
 	SSHPassword string
 	Env         WorkerEnvParams
+	OnLog       func(stepKey, line string)
+}
+
+// VPSPreflightReport summarizes non-destructive DNS, SSH, OS, disk, and port checks before setup runs.
+type VPSPreflightReport struct {
+	NodeURL         string   `json:"node_url"`
+	Domain          string   `json:"domain"`
+	ResolvedIPs     []string `json:"resolved_ips"`
+	ConnectedUser   string   `json:"connected_user"`
+	Arch            string   `json:"arch"`
+	RAMMiB          int      `json:"ram_mib"`
+	DiskAvailMiB    int      `json:"disk_avail_mib"`
+	OSDistro        string   `json:"os_distro,omitempty"`
+	Port80Conflict  string   `json:"port_80_conflict,omitempty"`
+	Port443Conflict string   `json:"port_443_conflict,omitempty"`
+	CaddyInstalled  bool     `json:"caddy_installed"`
+	BinaryInstalled bool     `json:"binary_installed"`
+	Warnings        []string `json:"warnings,omitempty"`
 }
 
 // HealthzPayload mirrors the subset of /healthz verified during health gating and upgrades.
@@ -460,16 +480,36 @@ func dialSSHWithPassword(ctx context.Context, addr, user, password string) (*ssh
 	return ssh.NewClient(c, chans, reqs), nil
 }
 
+func scrubSecretLine(line, secret string) string {
+	clean := strings.TrimSpace(strings.ReplaceAll(line, "\r", ""))
+	if clean == "" {
+		return ""
+	}
+	if secret != "" && len(secret) >= 2 {
+		clean = strings.ReplaceAll(clean, secret, "***")
+	}
+	return clean
+}
+
 func runSSHCommand(ctx context.Context, cli *ssh.Client, needSudo bool, pass, script string) (string, error) {
+	return runSSHCommandStream(ctx, cli, needSudo, pass, script, nil)
+}
+
+func runSSHCommandStream(ctx context.Context, cli *ssh.Client, needSudo bool, pass, script string, onLine func(string)) (string, error) {
 	sess, err := cli.NewSession()
 	if err != nil {
 		return "", err
 	}
 	defer sess.Close()
 
-	var stdout, stderr bytes.Buffer
-	sess.Stdout = &stdout
-	sess.Stderr = &stderr
+	stdoutPipe, err := sess.StdoutPipe()
+	if err != nil {
+		return "", err
+	}
+	stderrPipe, err := sess.StderrPipe()
+	if err != nil {
+		return "", err
+	}
 
 	cmd := script
 	if needSudo {
@@ -478,27 +518,90 @@ func runSSHCommand(ctx context.Context, cli *ssh.Client, needSudo bool, pass, sc
 		sess.Stdin = strings.NewReader(pass + "\n")
 	}
 
-	done := make(chan error, 1)
+	if err := sess.Start(cmd); err != nil {
+		return "", err
+	}
+
+	var mu sync.Mutex
+	var outLines []string
+	var errLines []string
+
+	readPipe := func(r io.Reader, isErr bool) {
+		sc := bufio.NewScanner(r)
+		sc.Buffer(make([]byte, 0, 8192), 256*1024)
+		sc.Split(func(data []byte, atEOF bool) (advance int, token []byte, err error) {
+			if atEOF && len(data) == 0 {
+				return 0, nil, nil
+			}
+			if i := bytes.IndexAny(data, "\n\r"); i >= 0 {
+				return i + 1, data[:i], nil
+			}
+			if atEOF {
+				return len(data), data, nil
+			}
+			return 0, nil, nil
+		})
+		for sc.Scan() {
+			line := scrubSecretLine(sc.Text(), pass)
+			if line == "" {
+				continue
+			}
+			mu.Lock()
+			if isErr {
+				errLines = append(errLines, line)
+			} else {
+				outLines = append(outLines, line)
+			}
+			mu.Unlock()
+			if onLine != nil {
+				onLine(line)
+			}
+		}
+	}
+
+	var pipeWG sync.WaitGroup
+	pipeWG.Add(2)
 	go func() {
-		done <- sess.Run(cmd)
+		defer pipeWG.Done()
+		readPipe(stdoutPipe, false)
+	}()
+	go func() {
+		defer pipeWG.Done()
+		readPipe(stderrPipe, true)
+	}()
+
+	waitDone := make(chan error, 1)
+	go func() {
+		pipeWG.Wait()
+		waitDone <- sess.Wait()
 	}()
 
 	select {
 	case <-ctx.Done():
 		_ = sess.Signal(ssh.SIGKILL)
 		_ = sess.Close()
-		return stdout.String(), ctx.Err()
-	case runErr := <-done:
-		combined := strings.TrimSpace(stdout.String())
-		if errTxt := strings.TrimSpace(stderr.String()); errTxt != "" && combined == "" {
-			combined = errTxt
-		} else if errTxt != "" {
-			combined += "\n" + errTxt
+		<-waitDone
+		mu.Lock()
+		stdoutText := strings.Join(outLines, "\n")
+		mu.Unlock()
+		return stdoutText, ctx.Err()
+	case runErr := <-waitDone:
+		mu.Lock()
+		stdoutText := strings.Join(outLines, "\n")
+		stderrText := strings.Join(errLines, "\n")
+		mu.Unlock()
+		combined := stdoutText
+		if stderrText != "" {
+			if combined == "" {
+				combined = stderrText
+			} else {
+				combined += "\n" + stderrText
+			}
 		}
 		if runErr != nil {
 			return combined, fmt.Errorf("%w: %s", runErr, combined)
 		}
-		return stdout.String(), nil
+		return stdoutText, nil
 	}
 }
 
@@ -581,6 +684,90 @@ func detectRemoteServiceName(ctx context.Context, cli *ssh.Client, needSudo bool
 	return db.DefaultServiceNameForRole(fallbackRole)
 }
 
+// PreflightVPS performs non-destructive DNS, Cloudflare Grey-Cloud, SSH auth, disk, OS, and port 80/443 inspection.
+func (p *Provisioner) PreflightVPS(ctx context.Context, req ProvisionRequest) (VPSPreflightReport, error) {
+	var rep VPSPreflightReport
+	pf, err := p.PreflightDomain(ctx, req.NodeURL)
+	if err != nil {
+		return rep, err
+	}
+	rep.NodeURL = pf.NodeURL
+	rep.Domain = pf.Domain
+	rep.ResolvedIPs = pf.ResolvedIPs
+
+	port := req.SSHPort
+	if port <= 0 || port > 65535 {
+		port = 22
+	}
+	cli, connectedUser, err := p.connectSSH(ctx, req.SSHHost, port, req.SSHUser, req.SSHPassword)
+	if err != nil {
+		return rep, err
+	}
+	defer cli.Close()
+	rep.ConnectedUser = connectedUser
+
+	uidOut, _ := runSSHCommand(ctx, cli, false, "", "id -u")
+	needSudo := strings.TrimSpace(uidOut) != "0"
+
+	inspectScript := `
+ARCH=$(uname -m)
+RAM_MB=$(free -m | awk '/^Mem:/{print $2}')
+DISK_MB=$(df -Pm / | awk 'NR==2{print $4}')
+DISTRO=$(grep -E '^PRETTY_NAME=' /etc/os-release 2>/dev/null | head -n1 | cut -d= -f2- | tr -d '"' || echo "Linux")
+CADDY=$(command -v caddy >/dev/null 2>&1 && echo 1 || echo 0)
+BIN=$([ -x /usr/local/bin/tg-dirl ] && echo 1 || echo 0)
+P80=""
+P443=""
+for w in nginx apache2 httpd caddy; do
+  if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet "$w" 2>/dev/null; then
+    [ "$w" != "caddy" ] && P80="$w" && P443="$w"
+  fi
+done
+if [ -z "$P80" ] && command -v ss >/dev/null 2>&1; then
+  P80=$(ss -tlpn 2>/dev/null | awk '$4 ~ /:80$/ {print $6; exit}')
+  P443=$(ss -tlpn 2>/dev/null | awk '$4 ~ /:443$/ {print $6; exit}')
+fi
+printf '%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n' "$ARCH" "${RAM_MB:-0}" "${DISK_MB:-0}" "$DISTRO" "$CADDY" "$BIN" "$P80" "$P443"
+`
+	out, rErr := runSSHCommand(ctx, cli, needSudo, req.SSHPassword, inspectScript)
+	if rErr != nil {
+		return rep, rErr
+	}
+	lines := strings.Split(strings.ReplaceAll(out, "\r", ""), "\n")
+	val := func(i int) string {
+		if i < len(lines) {
+			return strings.TrimSpace(lines[i])
+		}
+		return ""
+	}
+	switch val(0) {
+	case "x86_64", "amd64":
+		rep.Arch = "amd64"
+	case "aarch64", "arm64":
+		rep.Arch = "arm64"
+	default:
+		rep.Arch = val(0)
+	}
+	rep.RAMMiB, _ = strconv.Atoi(val(1))
+	rep.DiskAvailMiB, _ = strconv.Atoi(val(2))
+	rep.OSDistro = val(3)
+	rep.CaddyInstalled = val(4) == "1"
+	rep.BinaryInstalled = val(5) == "1"
+	rep.Port80Conflict = val(6)
+	rep.Port443Conflict = val(7)
+
+	if rep.DiskAvailMiB > 0 && rep.DiskAvailMiB < 1536 {
+		rep.Warnings = append(rep.Warnings, fmt.Sprintf("Low root disk space (%d MiB free); swap creation will be skipped or trimmed.", rep.DiskAvailMiB))
+	}
+	if rep.Port80Conflict != "" && !strings.Contains(strings.ToLower(rep.Port80Conflict), "caddy") {
+		rep.Warnings = append(rep.Warnings, fmt.Sprintf("Port 80 in use (%s) — setup will stop conflicting nginx/apache2 automatically.", rep.Port80Conflict))
+	}
+	if rep.Port443Conflict != "" && !strings.Contains(strings.ToLower(rep.Port443Conflict), "caddy") {
+		rep.Warnings = append(rep.Warnings, fmt.Sprintf("Port 443 in use (%s) — setup will clear it before starting Caddy.", rep.Port443Conflict))
+	}
+	return rep, nil
+}
+
 func (p *Provisioner) installBinaryRemote(
 	ctx context.Context,
 	cli *ssh.Client,
@@ -588,6 +775,7 @@ func (p *Provisioner) installBinaryRemote(
 	pass string,
 	arch string,
 	svcName string,
+	onLine func(string),
 ) (method string, err error) {
 	if arch != "amd64" && arch != "arm64" {
 		return "", fmt.Errorf("unsupported CPU architecture %q (expected amd64 or arm64)", arch)
@@ -603,6 +791,7 @@ tmpdir="$(mktemp -d /tmp/tgdirl_rel.XXXXXX)"
 trap 'rm -rf "$tmpdir"' EXIT
 SUM_URL=%s
 BIN_URL=%s
+echo "[bin] Fetching SHA256SUMS.txt & %s from GitHub latest..."
 if curl -4 -fsSL --retry 3 --connect-timeout 10 "$SUM_URL" -o "$tmpdir/SHA256SUMS.txt" 2>/dev/null; then
   curl -4 -fsSL --retry 3 --connect-timeout 15 "$BIN_URL" -o "$tmpdir/%s"
 else
@@ -610,27 +799,37 @@ else
   curl -fsSL --retry 3 --connect-timeout 15 "$BIN_URL" -o "$tmpdir/%s"
 fi
 (cd "$tmpdir" && grep -E "[[:space:]]%s$" SHA256SUMS.txt | sha256sum -c -)
+echo "[bin] Checksum verified; backing up existing binary if present..."
+if [ -f /usr/local/bin/tg-dirl ]; then
+  cp -f /usr/local/bin/tg-dirl /usr/local/bin/tg-dirl.bak 2>/dev/null || true
+fi
 systemctl stop %s 2>/dev/null || true
 install -m 0755 "$tmpdir/%s" /usr/local/bin/tg-dirl
-`, shellQuote(sumURL), shellQuote(binURL), assetName, assetName, assetName, shellQuote(svcName), assetName)
+echo "[bin] Installed /usr/local/bin/tg-dirl cleanly"
+`, shellQuote(sumURL), shellQuote(binURL), assetName, assetName, assetName, assetName, shellQuote(svcName), assetName)
 
-	if _, dlErr := runSSHCommand(ctx, cli, needSudo, pass, dlScript); dlErr == nil {
+	if _, dlErr := runSSHCommandStream(ctx, cli, needSudo, pass, dlScript, onLine); dlErr == nil {
 		return "github_release", nil
 	} else if runtime.GOOS != "linux" || runtime.GOARCH != arch {
 		return "", fmt.Errorf("failed downloading %s from %s and local binary (%s/%s) cannot fallback: %w",
 			assetName, releaseBase, runtime.GOOS, runtime.GOARCH, dlErr)
 	}
 
-	// Fallback cleanly when Main itself is Linux matching target arch (before first GitHub Release exists).
+	if onLine != nil {
+		onLine("[bin] GitHub download failed; streaming local Main binary fallback...")
+	}
 	f, oErr := os.Open(p.selfExePath)
 	if oErr != nil {
 		return "", fmt.Errorf("github download failed and open self binary %s failed: %w", p.selfExePath, oErr)
 	}
 	defer f.Close()
 
-	_, _ = runSSHCommand(ctx, cli, needSudo, pass, fmt.Sprintf("systemctl stop %s 2>/dev/null || true", shellQuote(svcName)))
+	_, _ = runSSHCommandStream(ctx, cli, needSudo, pass, fmt.Sprintf("if [ -f /usr/local/bin/tg-dirl ]; then cp -f /usr/local/bin/tg-dirl /usr/local/bin/tg-dirl.bak 2>/dev/null || true; fi; systemctl stop %s 2>/dev/null || true", shellQuote(svcName)), onLine)
 	if uErr := uploadSSHData(ctx, cli, needSudo, pass, "/usr/local/bin/tg-dirl", "0755", f); uErr != nil {
 		return "", fmt.Errorf("stream self binary fallback: %w", uErr)
+	}
+	if onLine != nil {
+		onLine("[bin] Uploaded self_binary fallback cleanly")
 	}
 	return "self_binary", nil
 }
@@ -638,15 +837,39 @@ install -m 0755 "$tmpdir/%s" /usr/local/bin/tg-dirl
 func buildSystemPrepScript(maxSwapMiB int) string {
 	return fmt.Sprintf("set -e\nSWAP_MAX=%d\n", maxSwapMiB) + `mkdir -p /opt/tg-dirl/data/sessions /etc/tg-dirl /etc/caddy /var/lib/caddy
 chmod 755 /opt/tg-dirl /opt/tg-dirl/data /opt/tg-dirl/data/sessions /etc/tg-dirl /etc/caddy
+echo "[prep] Directories initialized under /opt/tg-dirl, /etc/tg-dirl, /etc/caddy"
+
+AVAIL_MB=$(df -Pm / | awk 'NR==2{print $4}')
+if [ "${AVAIL_MB:-0}" -lt 512 ]; then
+  echo "[err] Insufficient disk space on /: ${AVAIL_MB:-0} MiB free (need >= 512 MiB)" >&2
+  exit 1
+fi
+echo "[disk] Root partition free space: ${AVAIL_MB} MiB"
 
 CUR_SWAP=$(free -m | awk '/^Swap:/{print $2}')
 if [ "${CUR_SWAP:-0}" -lt 512 ] && [ ! -f /swapfile ]; then
-  SWAP_SIZE=2048
-  if [ "$SWAP_SIZE" -gt "$SWAP_MAX" ]; then SWAP_SIZE="$SWAP_MAX"; fi
-  fallocate -l ${SWAP_SIZE}M /swapfile 2>/dev/null || dd if=/dev/zero of=/swapfile bs=1M count=${SWAP_SIZE} status=none
-  chmod 600 /swapfile && mkswap /swapfile >/dev/null && swapon /swapfile
-  grep -q '/swapfile' /etc/fstab || echo '/swapfile none swap sw 0 0' >> /etc/fstab
+  if [ "$AVAIL_MB" -ge 2560 ]; then
+    SWAP_SIZE=2048
+    if [ "$AVAIL_MB" -lt 6144 ]; then SWAP_SIZE=1024; fi
+    if [ "$SWAP_SIZE" -gt "$SWAP_MAX" ]; then SWAP_SIZE="$SWAP_MAX"; fi
+    echo "[swap] Provisioning ${SWAP_SIZE} MiB /swapfile..."
+    fallocate -l ${SWAP_SIZE}M /swapfile 2>/dev/null || dd if=/dev/zero of=/swapfile bs=1M count=${SWAP_SIZE} status=none
+    chmod 600 /swapfile && mkswap /swapfile >/dev/null && swapon /swapfile
+    grep -q '/swapfile' /etc/fstab || echo '/swapfile none swap sw 0 0' >> /etc/fstab
+    echo "[ok] Swap active (${SWAP_SIZE} MiB)"
+  else
+    echo "[warn] Skipping /swapfile (${AVAIL_MB} MiB free < 2560 MiB safety margin)"
+  fi
+else
+  echo "[swap] Swap already configured (${CUR_SWAP:-0} MiB)"
 fi
+
+for _web in nginx apache2 httpd; do
+  if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet "$_web" 2>/dev/null; then
+    echo "[warn] Stopping conflicting ${_web}.service occupying ports 80/443..."
+    systemctl disable --now "$_web" >/dev/null 2>&1 || systemctl stop "$_web" >/dev/null 2>&1 || true
+  fi
+done
 
 wait_apt_lock() {
   _i=0
@@ -657,6 +880,9 @@ wait_apt_lock() {
       fi
     else
       return 0
+    fi
+    if [ "$_i" = "0" ]; then
+      echo "[apt] Waiting for unattended-upgrades / dpkg lock to clear..."
     fi
     _i=$((_i + 1))
     sleep 1
@@ -672,7 +898,11 @@ switch_ubuntu_mirror_fallback() {
       _changed=1
     fi
   done
-  [ "$_changed" = "1" ]
+  if [ "$_changed" = "1" ]; then
+    echo "[warn] Switched flaky EC2 APT mirror -> http://archive.ubuntu.com/ubuntu"
+    return 0
+  fi
+  return 1
 }
 
 apt_run_resilient() {
@@ -717,6 +947,7 @@ install_caddy_static() {
       return 1
     fi
   }
+  echo "[caddy] Falling back to static Linux (${_carch}) Caddy binary..."
   _ok=0
   if _dl "https://caddyserver.com/api/download?os=linux&arch=${_carch}" "${_tmpd}/caddy"; then
     chmod 0755 "${_tmpd}/caddy" 2>/dev/null || true
@@ -747,6 +978,7 @@ install_caddy_static() {
   fi
   install -m 0755 "${_tmpd}/caddy" /usr/bin/caddy
   rm -rf "$_tmpd"
+  echo "[ok] Installed static /usr/bin/caddy ($(/usr/bin/caddy version 2>/dev/null | head -n1))"
   return 0
 }
 
@@ -777,25 +1009,33 @@ Restart=on-failure
 WantedBy=multi-user.target
 EOF
     systemctl daemon-reload >/dev/null 2>&1 || true
+    echo "[caddy] Created /etc/systemd/system/caddy.service"
   fi
 }
 
 if ! command -v curl >/dev/null 2>&1 || [ ! -s /etc/ssl/certs/ca-certificates.crt ]; then
+  echo "[apt] Installing curl and ca-certificates..."
   apt_run_resilient curl ca-certificates || true
 fi
 
 if ! command -v caddy >/dev/null 2>&1; then
-  if ! apt_run_resilient caddy; then
+  echo "[caddy] Trying Ubuntu/Debian APT caddy package (IPv4)..."
+  if apt_run_resilient caddy; then
+    echo "[ok] Caddy installed via APT"
+  else
     if ! install_caddy_static; then
+      echo "[caddy] Falling back to Cloudsmith APT repository..."
       apt_run_resilient gnupg apt-transport-https && \
         curl -4 -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/gpg.key' | gpg --dearmor -o /usr/share/keyrings/caddy-stable-archive-keyring.gpg --yes && \
         curl -4 -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/debian.deb.txt' > /etc/apt/sources.list.d/caddy-stable.list && \
-        apt_run_resilient caddy
+        apt_run_resilient caddy && echo "[ok] Caddy installed via Cloudsmith APT"
     fi
   fi
+else
+  echo "[caddy] Caddy already installed ($(caddy version 2>/dev/null | head -n1))"
 fi
 
-command -v caddy >/dev/null 2>&1 || { echo "failed to install caddy"; exit 1; }
+command -v caddy >/dev/null 2>&1 || { echo "[err] failed to install caddy" >&2; exit 1; }
 ensure_caddy_service_unit
 
 if command -v ufw >/dev/null 2>&1; then
@@ -803,6 +1043,9 @@ if command -v ufw >/dev/null 2>&1; then
     ufw allow 22/tcp >/dev/null || true
     ufw allow 80/tcp >/dev/null || true
     ufw allow 443/tcp >/dev/null || true
+    echo "[ufw] Allowed TCP ports 22, 80, 443"
+  else
+    echo "[ufw] Firewall inactive (ensure Cloud/Security Group permits TCP 80 & 443)"
   fi
 fi
 `
@@ -815,18 +1058,31 @@ func (p *Provisioner) ProvisionNode(ctx context.Context, req ProvisionRequest, o
 			onStep(key, status, msg)
 		}
 	}
+	emitLog := func(key, line string) {
+		if req.OnLog != nil {
+			clean := scrubSecretLine(line, req.SSHPassword)
+			if clean != "" {
+				req.OnLog(key, clean)
+			}
+		}
+	}
 
 	emit("dns_preflight", "running", "Resolving domain DNS and checking Cloudflare proxy status...")
+	emitLog("dns_preflight", fmt.Sprintf("[dns] Checking DNS resolution & Grey-Cloud status for %s...", req.NodeURL))
 	pf, err := p.PreflightDomain(ctx, req.NodeURL)
 	if err != nil {
+		emitLog("dns_preflight", "[err] "+err.Error())
 		emit("dns_preflight", "failed", err.Error())
 		return nil, err
 	}
+	emitLog("dns_preflight", fmt.Sprintf("[ok] %s -> %s (Grey Cloud OK)", pf.Domain, strings.Join(pf.ResolvedIPs, ", ")))
 	emit("dns_preflight", "done", fmt.Sprintf("%s -> %s (Grey Cloud OK)", pf.Domain, strings.Join(pf.ResolvedIPs, ", ")))
 
 	emit("ssh_connect", "running", fmt.Sprintf("Dialing SSH on %s:%d...", req.SSHHost, req.SSHPort))
+	emitLog("ssh_connect", fmt.Sprintf("[ssh] Dialing %s:%d (trying %s -> root fallback)...", req.SSHHost, req.SSHPort, req.SSHUser))
 	cli, connectedUser, err := p.connectSSH(ctx, req.SSHHost, req.SSHPort, req.SSHUser, req.SSHPassword)
 	if err != nil {
+		emitLog("ssh_connect", "[err] "+err.Error())
 		emit("ssh_connect", "failed", err.Error())
 		return nil, err
 	}
@@ -837,15 +1093,20 @@ func (p *Provisioner) ProvisionNode(ctx context.Context, req ProvisionRequest, o
 
 	arch, ramMiB, err := detectRemoteHostInfo(ctx, cli, needSudo, req.SSHPassword)
 	if err != nil {
+		emitLog("ssh_connect", "[err] detect OS/arch: "+err.Error())
 		emit("ssh_connect", "failed", "detect OS/arch: "+err.Error())
 		return nil, err
 	}
+	emitLog("ssh_connect", fmt.Sprintf("[ok] Connected as %s (sudo=%v, arch=%s, ram=%dMiB)", connectedUser, needSudo, arch, ramMiB))
 	emit("ssh_connect", "done", fmt.Sprintf("Connected as %s (%s, %d MiB RAM)", connectedUser, arch, ramMiB))
 
 	emit("system_prep", "running", "Configuring swap <=3GB, dirs, curl, Caddy, and UFW 80/443...")
 	prepScript := buildSystemPrepScript(maxSwapMiB)
 
-	if _, pErr := runSSHCommand(ctx, cli, needSudo, req.SSHPassword, prepScript); pErr != nil {
+	if _, pErr := runSSHCommandStream(ctx, cli, needSudo, req.SSHPassword, prepScript, func(line string) {
+		emitLog("system_prep", line)
+	}); pErr != nil {
+		emitLog("system_prep", "[err] "+scrubSecretLine(pErr.Error(), req.SSHPassword))
 		emit("system_prep", "failed", pErr.Error())
 		return nil, pErr
 	}
@@ -853,24 +1114,30 @@ func (p *Provisioner) ProvisionNode(ctx context.Context, req ProvisionRequest, o
 
 	svcName := db.DefaultServiceNameForRole(req.Role)
 	emit("binary_install", "running", fmt.Sprintf("Installing tg-dirl-linux-%s (GitHub Releases latest)...", arch))
-	installMethod, err := p.installBinaryRemote(ctx, cli, needSudo, req.SSHPassword, arch, svcName)
+	installMethod, err := p.installBinaryRemote(ctx, cli, needSudo, req.SSHPassword, arch, svcName, func(line string) {
+		emitLog("binary_install", line)
+	})
 	if err != nil {
+		emitLog("binary_install", "[err] "+err.Error())
 		emit("binary_install", "failed", err.Error())
 		return nil, err
 	}
 	emit("binary_install", "done", fmt.Sprintf("Installed /usr/local/bin/tg-dirl via %s (%s)", installMethod, arch))
 
 	emit("config_caddy_systemd", "running", fmt.Sprintf("Writing env, Caddyfile (%s), and %s...", pf.Domain, svcName))
+	emitLog("config_caddy_systemd", fmt.Sprintf("[unit] Writing /etc/tg-dirl/tg-dirl.env, Caddyfile (%s), and %s...", pf.Domain, svcName))
 	envParams := req.Env
 	envParams.NodeURL = pf.NodeURL
 	envParams.Role = req.Role
 	envContent := RenderWorkerEnv(envParams)
 	if err := uploadSSHData(ctx, cli, needSudo, req.SSHPassword, "/etc/tg-dirl/tg-dirl.env", "0600", strings.NewReader(envContent)); err != nil {
+		emitLog("config_caddy_systemd", "[err] write env: "+err.Error())
 		emit("config_caddy_systemd", "failed", "write env: "+err.Error())
 		return nil, err
 	}
 	caddyContent := RenderCaddyfile(pf.Domain, 8080)
 	if err := uploadSSHData(ctx, cli, needSudo, req.SSHPassword, "/etc/caddy/Caddyfile", "0644", strings.NewReader(caddyContent)); err != nil {
+		emitLog("config_caddy_systemd", "[err] write Caddyfile: "+err.Error())
 		emit("config_caddy_systemd", "failed", "write Caddyfile: "+err.Error())
 		return nil, err
 	}
@@ -881,6 +1148,7 @@ func (p *Provisioner) ProvisionNode(ctx context.Context, req ProvisionRequest, o
 		TotalRAMMiB: ramMiB,
 	})
 	if err := uploadSSHData(ctx, cli, needSudo, req.SSHPassword, "/etc/systemd/system/"+svcName, "0644", strings.NewReader(unitContent)); err != nil {
+		emitLog("config_caddy_systemd", "[err] write systemd unit: "+err.Error())
 		emit("config_caddy_systemd", "failed", "write systemd unit: "+err.Error())
 		return nil, err
 	}
@@ -888,27 +1156,36 @@ func (p *Provisioner) ProvisionNode(ctx context.Context, req ProvisionRequest, o
 	startScript := fmt.Sprintf(`set -e
 systemctl daemon-reload
 systemctl enable --now %s
+echo "[ok] Started %s"
 systemctl enable caddy >/dev/null 2>&1 || true
-systemctl reload caddy || systemctl restart caddy
-`, shellQuote(svcName))
-	if _, sErr := runSSHCommand(ctx, cli, needSudo, req.SSHPassword, startScript); sErr != nil {
+systemctl reload caddy 2>/dev/null || systemctl restart caddy
+echo "[ok] Caddy reverse proxy running cleanly"
+`, shellQuote(svcName), svcName)
+	if _, sErr := runSSHCommandStream(ctx, cli, needSudo, req.SSHPassword, startScript, func(line string) {
+		emitLog("config_caddy_systemd", line)
+	}); sErr != nil {
+		emitLog("config_caddy_systemd", "[err] start services: "+sErr.Error())
 		emit("config_caddy_systemd", "failed", "start services: "+sErr.Error())
 		return nil, sErr
 	}
 	emit("config_caddy_systemd", "done", fmt.Sprintf("Started %s & Caddy reverse proxy", svcName))
 
 	emit("health_gate", "running", "Verifying local 127.0.0.1:8080/healthz and public HTTPS TLS...")
+	emitLog("health_gate", "[health] Polling local http://127.0.0.1:8080/healthz...")
 	localHZ, err := p.waitLocalHealthz(ctx, cli, needSudo, req.SSHPassword)
 	if err != nil {
 		logs, _ := runSSHCommand(ctx, cli, needSudo, req.SSHPassword, fmt.Sprintf("journalctl -u %s -n 25 --no-pager 2>&1 || true", shellQuote(svcName)))
 		msg := fmt.Sprintf("local healthz failed: %v\nRecent logs:\n%s", err, logs)
+		emitLog("health_gate", "[err] "+msg)
 		emit("health_gate", "failed", msg)
 		return nil, errors.New(msg)
 	}
+	emitLog("health_gate", fmt.Sprintf("[ok] Local /healthz -> v%s (%s); verifying %s/healthz...", localHZ.Version, localHZ.Commit, pf.NodeURL))
 
 	pubHZ, pubErr := p.VerifyPublicHealthz(ctx, pf.NodeURL)
 	if pubErr != nil {
 		fwErr := fmt.Errorf("%w (%v)", ErrCloudFirewallBlocked, pubErr)
+		emitLog("health_gate", "[warn] "+fwErr.Error())
 		emit("health_gate", "warning", fwErr.Error())
 		return &ProvisionOutcome{
 			NodeURL:     pf.NodeURL,
@@ -929,6 +1206,7 @@ systemctl reload caddy || systemctl restart caddy
 	if commit == "" {
 		commit = localHZ.Commit
 	}
+	emitLog("health_gate", fmt.Sprintf("[ok] %s/healthz HTTPS verified! v%s (%s)", pf.NodeURL, ver, commit))
 	emit("health_gate", "done", fmt.Sprintf("Healthy! v%s (%s) over HTTPS", ver, commit))
 	return &ProvisionOutcome{
 		NodeURL:     pf.NodeURL,
@@ -1013,7 +1291,7 @@ func (p *Provisioner) VerifyPublicHealthz(ctx context.Context, nodeURL string) (
 }
 
 // UpgradeNodeFromGitHub downloads GitHub Releases `latest` for the node's architecture, verifies SHA256,
-// restarts systemd, and verifies local /healthz returns cleanly.
+// restarts systemd, and verifies local /healthz returns cleanly (with automatic .bak rollback on failure).
 func (p *Provisioner) UpgradeNodeFromGitHub(ctx context.Context, node db.ClusterVPSNode, sshPass string) (HealthzPayload, string, error) {
 	cli, _, err := p.connectSSH(ctx, node.SSHHost, node.SSHPort, node.SSHUser, sshPass)
 	if err != nil {
@@ -1032,7 +1310,7 @@ func (p *Provisioner) UpgradeNodeFromGitHub(ctx context.Context, node db.Cluster
 	if svcName == "" {
 		svcName = detectRemoteServiceName(ctx, cli, needSudo, sshPass, node.Role)
 	}
-	method, err := p.installBinaryRemote(ctx, cli, needSudo, sshPass, arch, svcName)
+	method, err := p.installBinaryRemote(ctx, cli, needSudo, sshPass, arch, svcName, nil)
 	if err != nil {
 		return HealthzPayload{}, "", err
 	}
@@ -1041,8 +1319,14 @@ func (p *Provisioner) UpgradeNodeFromGitHub(ctx context.Context, node db.Cluster
 	}
 	hz, hErr := p.waitLocalHealthz(ctx, cli, needSudo, sshPass)
 	if hErr != nil {
-		return HealthzPayload{}, method, hErr
+		rollbackCmd := fmt.Sprintf("if [ -f /usr/local/bin/tg-dirl.bak ]; then mv -f /usr/local/bin/tg-dirl.bak /usr/local/bin/tg-dirl && systemctl restart %s; fi", shellQuote(svcName))
+		_, rbErr := runSSHCommand(ctx, cli, needSudo, sshPass, rollbackCmd)
+		if rbErr == nil {
+			return HealthzPayload{}, method, fmt.Errorf("post-upgrade healthz failed (%w); automatically rolled back to .bak binary", hErr)
+		}
+		return HealthzPayload{}, method, fmt.Errorf("post-upgrade healthz failed (%w); rollback attempted (%v)", hErr, rbErr)
 	}
+	_, _ = runSSHCommand(ctx, cli, needSudo, sshPass, "rm -f /usr/local/bin/tg-dirl.bak")
 	return hz, svcName, nil
 }
 

@@ -809,6 +809,40 @@
     });
   }
 
+  function renderStepTailDrawer(steps, wrapEl, boxEl, badgeEl) {
+    if (!wrapEl || !boxEl) return;
+    const allLines = [];
+    (steps || []).forEach((s) => {
+      if (s && s.tail) {
+        String(s.tail).split('\n').forEach((ln) => {
+          if (ln.trim()) allLines.push(ln);
+        });
+      }
+    });
+    if (!allLines.length) {
+      wrapEl.classList.add('hidden');
+      boxEl.innerHTML = '';
+      if (badgeEl) badgeEl.textContent = '0 lines';
+      return;
+    }
+    const atBottom = (boxEl.scrollHeight - boxEl.scrollTop - boxEl.clientHeight) < 28;
+    wrapEl.classList.remove('hidden');
+    if (badgeEl) badgeEl.textContent = `${allLines.length} line${allLines.length === 1 ? '' : 's'}`;
+    boxEl.innerHTML = '';
+    allLines.forEach((ln) => {
+      const lower = ln.toLowerCase();
+      let cls = '';
+      if (lower.includes('[err]') || lower.includes('failed')) cls = 'log-err';
+      else if (lower.includes('[warn]') || lower.includes('503') || lower.includes('stopping')) cls = 'log-warn';
+      else if (lower.includes('[ok]') || lower.includes('verified') || lower.includes('healthy')) cls = 'log-ok';
+      else if (lower.includes('[dns]') || lower.includes('[ssh]') || lower.includes('[apt]') || lower.includes('[caddy]') || lower.includes('[bin]') || lower.includes('[swap]')) cls = 'log-info';
+      boxEl.appendChild(el('div', ln, cls));
+    });
+    if (atBottom || boxEl.scrollTop === 0) {
+      boxEl.scrollTop = boxEl.scrollHeight;
+    }
+  }
+
   // Cluster: VPS Fleet
   function renderFleetJob(job) {
     const panel = $('fleetJobPanel');
@@ -831,6 +865,7 @@
         alertEl.classList.add('hidden');
       }
     }
+    renderStepTailDrawer(job.steps || [], $('fleetJobLogWrap'), $('fleetJobLogBox'), null);
     const stepsEl = $('fleetJobSteps');
     if (!stepsEl) return;
     stepsEl.innerHTML = '';
@@ -1279,6 +1314,8 @@
     const isVps = getSelectedObMode() === 'bots_and_vps';
     $('obVpsFields')?.classList.toggle('hidden', !isVps);
     $('obPinWrap')?.classList.toggle('hidden', !isVps);
+    $('obTestBtn')?.classList.toggle('hidden', !isVps);
+    if (!isVps) $('obPreflightBox')?.classList.add('hidden');
   }
 
   function updateObTokenCounter() {
@@ -1407,6 +1444,7 @@
         alertEl.classList.add('hidden');
       }
     }
+    renderStepTailDrawer(job.steps || [], $('obLiveLogWrap'), $('obLiveLogBox'), $('obLogCountBadge'));
     const list = $('obStepsList');
     if (!list) return;
     list.innerHTML = '';
@@ -2234,6 +2272,11 @@
     $('attachVpsModal')?.addEventListener('click', (e) => {
       if (e.target === $('attachVpsModal')) $('attachVpsModal').classList.add('hidden');
     });
+    $('avRole')?.addEventListener('change', () => {
+      const inp = $('avServiceName');
+      if (!inp) return;
+      inp.placeholder = $('avRole').value === 'stream_app' ? 'tg-dirl-node3.service' : 'tg-dirl.service';
+    });
 
     $('avSaveBtn')?.addEventListener('click', async () => {
       try {
@@ -2451,6 +2494,53 @@
       document.querySelectorAll('.ob-chat-cb').forEach((cb) => {
         if (cb.value === val) cb.checked = true;
       });
+    });
+
+    $('obToggleLogBtn')?.addEventListener('click', () => {
+      const box = $('obLiveLogBox');
+      const btn = $('obToggleLogBtn');
+      if (!box || !btn) return;
+      const hidden = box.classList.toggle('hidden');
+      btn.textContent = hidden ? 'Show' : 'Hide';
+    });
+
+    $('obTestBtn')?.addEventListener('click', async () => {
+      const box = $('obPreflightBox');
+      const body = {
+        node_url: ($('obNodeUrl')?.value || '').trim(),
+        ssh_host: ($('obSshHost')?.value || '').trim(),
+        ssh_port: parseInt($('obSshPort')?.value || '22', 10) || 22,
+        ssh_user: ($('obSshUser')?.value || '').trim() || 'ubuntu',
+        ssh_password: $('obSshPass')?.value || '',
+      };
+      if (box) {
+        box.classList.remove('hidden');
+        box.innerHTML = '';
+        box.appendChild(el('span', 'Testing DNS Grey-Cloud, SSH auth, disk space, and ports 80/443...', 'muted'));
+      }
+      try {
+        const res = await api(`${ADMIN_BASE}/api/onboarding/preflight`, {
+          method: 'POST',
+          body: JSON.stringify(body),
+        });
+        const r = res.report || {};
+        if (box) {
+          box.innerHTML = '';
+          const head = el('div', `Preflight OK — ${r.domain} -> ${(r.resolved_ips || []).join(', ')}`, 'badge badge-ok');
+          const detail = el('div', `SSH: ${r.connected_user} • ${r.arch} • RAM ${r.ram_mib || 0} MiB • Disk Free ${r.disk_avail_mib || 0} MiB • ${r.os_distro || 'Linux'} • Caddy ${r.caddy_installed ? 'Installed' : 'Will Install'}`, 'mono');
+          box.append(head, detail);
+          (r.warnings || []).forEach((w) => {
+            box.appendChild(el('div', 'Warning: ' + w, 'badge badge-warn'));
+          });
+        }
+        showToast('Preflight check passed cleanly!');
+      } catch (err) {
+        if (box) {
+          box.innerHTML = '';
+          box.appendChild(el('div', 'Preflight Blocked: ' + err.message, 'err-msg'));
+        }
+        showToast(`Preflight: ${err.message}`);
+      }
     });
 
     $('obStartBtn')?.addEventListener('click', async () => {

@@ -388,8 +388,26 @@ func (p *fakeVPSProvisioner) PreflightDomain(_ context.Context, rawURL string) (
 	return provisioner.PreflightResult{NodeURL: rawURL, Domain: "node7.hxdev.in", ResolvedIPs: []string{"129.154.50.10"}}, nil
 }
 
+func (p *fakeVPSProvisioner) PreflightVPS(_ context.Context, req provisioner.ProvisionRequest) (provisioner.VPSPreflightReport, error) {
+	return provisioner.VPSPreflightReport{
+		NodeURL:         req.NodeURL,
+		Domain:          "node7.hxdev.in",
+		ResolvedIPs:     []string{"129.154.50.10"},
+		ConnectedUser:   "root",
+		Arch:            "amd64",
+		RAMMiB:          1905,
+		DiskAvailMiB:    14200,
+		OSDistro:        "Ubuntu 24.04 LTS",
+		Port80Conflict:  "",
+		Port443Conflict: "",
+	}, nil
+}
+
 func (p *fakeVPSProvisioner) ProvisionNode(_ context.Context, req provisioner.ProvisionRequest, onStep provisioner.StepCallback) (*provisioner.ProvisionOutcome, error) {
 	for _, s := range []string{"dns_preflight", "ssh_connect", "system_prep", "binary_install", "config_caddy_systemd"} {
+		if req.OnLog != nil {
+			req.OnLog(s, "[ok] "+s+" completed cleanly")
+		}
 		onStep(s, "done", "ok")
 	}
 	p.mu.Lock()
@@ -686,5 +704,59 @@ func TestAdminMultiPageRoutesAndStealth(t *testing.T) {
 	authResp.Body.Close()
 	if authResp.StatusCode != http.StatusOK {
 		t.Fatalf("expected 200 in stealth mode with valid cookie, got %d", authResp.StatusCode)
+	}
+}
+
+func TestOnboardingPreflightAndLiveStepLogTail(t *testing.T) {
+	_, ts, _, _, _, sessTok := setupOnboardingTestServer(t)
+	defer ts.Close()
+
+	code, pfRes := doAdminJSON(t, ts, sessTok, http.MethodPost, "/api/onboarding/preflight", map[string]any{
+		"node_url":     "https://node7.hxdev.in",
+		"ssh_host":     "13.213.19.81",
+		"ssh_port":     22,
+		"ssh_user":     "root",
+		"ssh_password": "SuperSecretPassword",
+	})
+	if code != http.StatusOK || pfRes["ok"] != true {
+		t.Fatalf("POST /api/onboarding/preflight expected 200 ok, got %d %+v", code, pfRes)
+	}
+	rep, _ := pfRes["report"].(map[string]any)
+	if rep["arch"] != "amd64" || rep["connected_user"] != "root" {
+		t.Fatalf("unexpected preflight report: %+v", rep)
+	}
+
+	// Verify onboarding step tail is persisted and returned in job status JSON.
+	code, startRes := doAdminJSON(t, ts, sessTok, http.MethodPost, "/api/onboarding/start", map[string]any{
+		"mode":         "bots_and_vps",
+		"node_url":     "https://node7.hxdev.in",
+		"role":         "hybrid",
+		"ssh_host":     "13.213.19.81",
+		"ssh_port":     22,
+		"ssh_user":     "root",
+		"ssh_password": "SuperSecretPassword",
+	})
+	if code != http.StatusAccepted {
+		t.Fatalf("expected 202 Accepted on node-only onboarding, got %d %+v", code, startRes)
+	}
+	jobID := startRes["job"].(map[string]any)["job_id"].(string)
+	var hasTail bool
+	for i := 0; i < 40; i++ {
+		_, jRes := doAdminJSON(t, ts, sessTok, http.MethodGet, "/api/onboarding/jobs/"+jobID, nil)
+		jobMap, _ := jRes["job"].(map[string]any)
+		stepsRaw, _ := jobMap["steps"].([]any)
+		for _, item := range stepsRaw {
+			sm, _ := item.(map[string]any)
+			if tail, _ := sm["tail"].(string); strings.Contains(tail, "system_prep completed cleanly") {
+				hasTail = true
+			}
+		}
+		if jobMap["status"] == "awaiting_firewall" || jobMap["status"] == "completed" {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if !hasTail {
+		t.Fatalf("expected streamed log tail lines in onboarding job steps")
 	}
 }

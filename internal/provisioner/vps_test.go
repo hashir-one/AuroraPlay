@@ -103,6 +103,8 @@ func TestBuildSystemPrepScriptResilience(t *testing.T) {
 	script := buildSystemPrepScript(3072)
 	for _, want := range []string{
 		"SWAP_MAX=3072",
+		"df -Pm /",
+		"nginx apache2 httpd",
 		"/etc/caddy",
 		"Acquire::ForceIPv4=true",
 		"Acquire::Retries=4",
@@ -119,6 +121,40 @@ func TestBuildSystemPrepScriptResilience(t *testing.T) {
 	}
 	if strings.Contains(script, "debian-keyring debian-archive-keyring") {
 		t.Fatalf("unexpected mandatory heavy debian-keyring install in prep script")
+	}
+}
+
+func TestScrubSecretLineAndPreflightVPS(t *testing.T) {
+	if got := scrubSecretLine("dialing with pass Secret9990 on root\r", "Secret9990"); got != "dialing with pass *** on root" {
+		t.Fatalf("scrubSecretLine failed: %q", got)
+	}
+	if got := scrubSecretLine("  \r\n ", "Secret9990"); got != "" {
+		t.Fatalf("expected empty scrubbed whitespace, got %q", got)
+	}
+
+	ms := startMockSSHServer(t, "root", "9990")
+	defer ms.closeFn()
+	host, portStr, _ := net.SplitHostPort(ms.addr)
+	var port int
+	_, _ = fmt.Sscanf(portStr, "%d", &port)
+
+	p := NewProvisioner(nil, DefaultGitHubRepo)
+	p.SetTestHooks(func(h string) ([]net.IP, error) {
+		return []net.IP{net.ParseIP("129.154.50.10")}, nil
+	}, "", "", nil, time.Second)
+
+	rep, err := p.PreflightVPS(context.Background(), ProvisionRequest{
+		NodeURL:     "https://node7.hxdev.in",
+		SSHHost:     host,
+		SSHPort:     port,
+		SSHUser:     "ubuntu",
+		SSHPassword: "9990",
+	})
+	if err != nil {
+		t.Fatalf("PreflightVPS failed: %v", err)
+	}
+	if rep.ConnectedUser != "root" || rep.Domain != "node7.hxdev.in" {
+		t.Fatalf("unexpected PreflightVPS report: %+v", rep)
 	}
 }
 

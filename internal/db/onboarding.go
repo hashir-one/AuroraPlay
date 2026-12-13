@@ -148,6 +148,7 @@ type OnboardingStep struct {
 	Label     string    `json:"label"`
 	Status    string    `json:"status"`
 	Message   string    `json:"message,omitempty"`
+	Tail      string    `json:"tail,omitempty"`
 	UpdatedAt time.Time `json:"updated_at"`
 }
 

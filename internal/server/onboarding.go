@@ -61,6 +61,7 @@ type PromoterClient interface {
 // VPSProvisionerClient abstracts SSH VPS provisioning, GitHub upgrades, and lifecycle controls for testability.
 type VPSProvisionerClient interface {
 	PreflightDomain(ctx context.Context, rawURL string) (provisioner.PreflightResult, error)
+	PreflightVPS(ctx context.Context, req provisioner.ProvisionRequest) (provisioner.VPSPreflightReport, error)
 	ProvisionNode(ctx context.Context, req provisioner.ProvisionRequest, onStep provisioner.StepCallback) (*provisioner.ProvisionOutcome, error)
 	VerifyPublicHealthz(ctx context.Context, nodeURL string) (provisioner.HealthzPayload, error)
 	UpgradeNodeFromGitHub(ctx context.Context, node db.ClusterVPSNode, sshPass string) (provisioner.HealthzPayload, string, error)
@@ -90,6 +91,7 @@ func (s *Server) registerOnboardingRoutes(adminMux *http.ServeMux) {
 	adminMux.HandleFunc("DELETE /api/onboarding/promoter", s.requireAdmin(s.handleOnboardingPromoterDisconnect))
 	adminMux.HandleFunc("GET /api/onboarding/promoter/chats", s.requireAdmin(s.handleOnboardingPromoterChats))
 
+	adminMux.HandleFunc("POST /api/onboarding/preflight", s.requireAdmin(s.handleOnboardingPreflight))
 	adminMux.HandleFunc("POST /api/onboarding/start", s.requireAdmin(s.handleOnboardingStart))
 	adminMux.HandleFunc("GET /api/onboarding/jobs", s.requireAdmin(s.handleOnboardingListJobs))
 	adminMux.HandleFunc("GET /api/onboarding/jobs/{id}", s.requireAdmin(s.handleOnboardingGetJob))
@@ -124,6 +126,23 @@ func isPrintableASCII(b []byte) bool {
 		}
 	}
 	return len(b) > 0
+}
+
+func appendBoundedLogTail(existing, line string, maxLines, maxBytes int) string {
+	var lines []string
+	if existing != "" {
+		lines = strings.Split(existing, "\n")
+	}
+	lines = append(lines, line)
+	if len(lines) > maxLines {
+		lines = lines[len(lines)-maxLines:]
+	}
+	joined := strings.Join(lines, "\n")
+	for len(joined) > maxBytes && len(lines) > 1 {
+		lines = lines[1:]
+		joined = strings.Join(lines, "\n")
+	}
+	return joined
 }
 
 func (s *Server) defaultChatSuggestions(ctx context.Context) []map[string]any {
@@ -402,6 +421,58 @@ func buildInitialSteps(mode string, hasTokens bool, doPromo bool) []db.Onboardin
 	return steps
 }
 
+func (s *Server) handleOnboardingPreflight(w http.ResponseWriter, r *http.Request) {
+	if !s.requireOnboardingDeps(w) || s.provisioner == nil {
+		if s.provisioner == nil {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "VPS provisioner not configured"})
+		}
+		return
+	}
+	var req struct {
+		NodeURL     string `json:"node_url"`
+		SSHHost     string `json:"ssh_host"`
+		SSHPort     int    `json:"ssh_port"`
+		SSHUser     string `json:"ssh_user"`
+		SSHPassword string `json:"ssh_password"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16*1024)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid JSON payload"})
+		return
+	}
+	nodeURL := strings.TrimRight(strings.TrimSpace(req.NodeURL), "/")
+	sshHost := strings.TrimSpace(req.SSHHost)
+	if nodeURL == "" || sshHost == "" || strings.TrimSpace(req.SSHPassword) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "node_url, ssh_host, and ssh_password are required"})
+		return
+	}
+	if !strings.HasPrefix(strings.ToLower(nodeURL), "https://") {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "node_url must start with https://"})
+		return
+	}
+	port := req.SSHPort
+	if port <= 0 || port > 65535 {
+		port = 22
+	}
+	user := strings.TrimSpace(req.SSHUser)
+	if user == "" {
+		user = "ubuntu"
+	}
+	pCtx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
+	defer cancel()
+	rep, err := s.provisioner.PreflightVPS(pCtx, provisioner.ProvisionRequest{
+		NodeURL:     nodeURL,
+		SSHHost:     sshHost,
+		SSHPort:     port,
+		SSHUser:     user,
+		SSHPassword: req.SSHPassword,
+	})
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error(), "report": rep})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "report": rep})
+}
+
 func (s *Server) handleOnboardingStart(w http.ResponseWriter, r *http.Request) {
 	if !s.requireOnboardingDeps(w) {
 		return
@@ -580,6 +651,36 @@ func (s *Server) runOnboardingJob(jobID string, safe SafeOnboardingPayload, req 
 		_ = s.onboardStore.UpdateOnboardingJob(ctx, job)
 	}
 
+	var lastLogFlush time.Time
+	appendStepLog := func(key, line string) {
+		clean := strings.TrimSpace(strings.ReplaceAll(line, "\r", ""))
+		if clean == "" {
+			return
+		}
+		stamped := time.Now().UTC().Format("15:04:05") + "  " + clean
+		jobMu.Lock()
+		defer jobMu.Unlock()
+		now := time.Now().UTC()
+		var target *db.OnboardingStep
+		for i := range job.Steps {
+			if job.Steps[i].Key == key {
+				target = &job.Steps[i]
+				break
+			}
+		}
+		if target == nil {
+			job.Steps = append(job.Steps, db.OnboardingStep{Key: key, Label: key, Status: "running", UpdatedAt: now})
+			target = &job.Steps[len(job.Steps)-1]
+		}
+		target.Tail = appendBoundedLogTail(target.Tail, stamped, 70, 6144)
+		target.UpdatedAt = now
+		job.UpdatedAt = now
+		if now.Sub(lastLogFlush) >= 650*time.Millisecond {
+			lastLogFlush = now
+			_ = s.onboardStore.UpdateOnboardingJob(ctx, job)
+		}
+	}
+
 	saveJob("running", "")
 
 	var resolvedValid []tginternal.ResolvedBot
@@ -705,6 +806,7 @@ func (s *Server) runOnboardingJob(jobID string, safe SafeOnboardingPayload, req 
 			SSHUser:     safe.SSHUser,
 			SSHPassword: req.SSHPassword,
 			Env:         envParams,
+			OnLog:       appendStepLog,
 		}
 		outcome, pErr := s.provisioner.ProvisionNode(ctx, provReq, setStep)
 		req.SSHPassword = "" // Wipe plaintext secret from memory promptly.
@@ -1333,6 +1435,7 @@ func (s *Server) handleVPSFleetUpgradeAll(w http.ResponseWriter, r *http.Request
 		for i, node := range list {
 			j.Steps[i].Status = "running"
 			j.Steps[i].Message = "Downloading GitHub Release latest & verifying SHA256..."
+			j.Steps[i].Tail = appendBoundedLogTail(j.Steps[i].Tail, time.Now().UTC().Format("15:04:05")+"  [ssh] Downloading "+node.NodeURL+" release & backing up binary...", 40, 4096)
 			j.Steps[i].UpdatedAt = time.Now().UTC()
 			_ = s.onboardStore.UpdateOnboardingJob(ctx, j)
 
@@ -1341,6 +1444,7 @@ func (s *Server) handleVPSFleetUpgradeAll(w http.ResponseWriter, r *http.Request
 				failures++
 				j.Steps[i].Status = "failed"
 				j.Steps[i].Message = dErr.Error()
+				j.Steps[i].Tail = appendBoundedLogTail(j.Steps[i].Tail, time.Now().UTC().Format("15:04:05")+"  [err] "+dErr.Error(), 40, 4096)
 				j.Steps[i].UpdatedAt = time.Now().UTC()
 				_ = s.onboardStore.UpdateOnboardingJob(ctx, j)
 				continue
@@ -1353,6 +1457,7 @@ func (s *Server) handleVPSFleetUpgradeAll(w http.ResponseWriter, r *http.Request
 				_ = s.onboardStore.UpdateClusterVPSNodeStatus(ctx, node.NodeURL, "error", "", "", uErr.Error())
 				j.Steps[i].Status = "failed"
 				j.Steps[i].Message = uErr.Error()
+				j.Steps[i].Tail = appendBoundedLogTail(j.Steps[i].Tail, time.Now().UTC().Format("15:04:05")+"  [err] "+uErr.Error(), 40, 4096)
 			} else {
 				if svcName != "" && svcName != node.ServiceName {
 					node.ServiceName = svcName
@@ -1360,6 +1465,7 @@ func (s *Server) handleVPSFleetUpgradeAll(w http.ResponseWriter, r *http.Request
 				_ = s.onboardStore.UpdateClusterVPSNodeStatus(ctx, node.NodeURL, "ready", hz.Commit, hz.Version, "")
 				j.Steps[i].Status = "done"
 				j.Steps[i].Message = fmt.Sprintf("Upgraded %s -> v%s (%s)", svcName, hz.Version, hz.Commit)
+				j.Steps[i].Tail = appendBoundedLogTail(j.Steps[i].Tail, fmt.Sprintf("%s  [ok] %s restarted & verified v%s (%s)", time.Now().UTC().Format("15:04:05"), svcName, hz.Version, hz.Commit), 40, 4096)
 			}
 			j.Steps[i].UpdatedAt = time.Now().UTC()
 			_ = s.onboardStore.UpdateOnboardingJob(ctx, j)

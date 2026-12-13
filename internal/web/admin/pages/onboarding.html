@@ -102,8 +102,13 @@
 
     <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
       <span class="hint" id="obHintText" style="margin:0;">Bot tokens are validated via Bot API getMe, promoted cleanly across selected chats, and encrypted in PostgreSQL.</span>
-      <button type="button" class="btn btn-primary" id="obStartBtn">Launch Zero-Touch Onboarding</button>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;">
+        <button type="button" class="btn hidden" id="obTestBtn">Test DNS, SSH &amp; Ports</button>
+        <button type="button" class="btn btn-primary" id="obStartBtn">Launch Zero-Touch Onboarding</button>
+      </div>
     </div>
+
+    <div id="obPreflightBox" class="preflight-box hidden"></div>
 
     <div id="obLiveJobPanel" class="hidden" style="margin-top:14px;border:1px solid var(--border);border-radius:12px;padding:12px;background:var(--surface-2);">
       <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px;">
@@ -117,6 +122,16 @@
         </div>
       </div>
       <div id="obJobAlert" class="hidden" style="font-size:0.83rem;margin-bottom:8px;padding:8px 10px;border-radius:8px;border:1px solid rgba(245,158,11,0.4);background:rgba(245,158,11,0.1);color:var(--warn);"></div>
+      <div id="obLiveLogWrap" class="vps-term hidden">
+        <div class="vps-term-head">
+          <div style="display:flex;align-items:center;gap:8px;min-width:0;">
+            <strong class="mono">Live VPS Setup Log</strong>
+            <span class="badge mono" id="obLogCountBadge">0 lines</span>
+          </div>
+          <button type="button" class="btn btn-sm" id="obToggleLogBtn">Hide</button>
+        </div>
+        <div id="obLiveLogBox" class="vps-term-body"></div>
+      </div>
       <div id="obStepsList" style="display:flex;flex-direction:column;gap:6px;"></div>
     </div>
   </div>
