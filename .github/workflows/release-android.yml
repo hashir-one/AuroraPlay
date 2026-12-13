@@ -27,7 +27,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Set up JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
@@ -117,9 +117,7 @@ jobs:
           if [ "${{ steps.pkg.outputs.signed }}" != "true" ]; then
             SIGNED_MSG="Unsigned release APK (configure ANDROID_KEYSTORE_B64 & ANDROID_KEYSTORE_PROPERTIES secrets for CI signing)"
           fi
-          NOTES="AuroraPlay Android release \`${TAG}\` (${SIGNED_MSG}).
-SHA-256: \`${SHA_VAL}\`
-Upload to Admin Panel via \`/ops -> Upload APK / App Release\`."
+          printf -v NOTES 'AuroraPlay Android release `%s` (%s).\nSHA-256: `%s`\nUpload to Admin Panel via `/ops -> Upload APK / App Release`.' "$TAG" "$SIGNED_MSG" "$SHA_VAL"
 
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" dist/* --clobber
