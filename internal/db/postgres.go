@@ -467,6 +467,7 @@ CREATE TABLE IF NOT EXISTS tg_iptv_streams (
 	id BIGSERIAL PRIMARY KEY,
 	channel_id TEXT NOT NULL REFERENCES tg_iptv_channels(channel_id) ON DELETE CASCADE,
 	url TEXT NOT NULL,
+	url_hash TEXT NOT NULL DEFAULT '',
 	feed_id TEXT NOT NULL DEFAULT '',
 	title TEXT NOT NULL DEFAULT '',
 	quality TEXT NOT NULL DEFAULT '',
@@ -477,7 +478,7 @@ CREATE TABLE IF NOT EXISTS tg_iptv_streams (
 	languages TEXT[] NOT NULL DEFAULT '{}',
 	sort_order INT NOT NULL DEFAULT 0,
 	updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-	UNIQUE (channel_id, url)
+	UNIQUE (channel_id, url_hash)
 );
 
 CREATE TABLE IF NOT EXISTS tg_iptv_favorites (
@@ -505,6 +506,16 @@ CREATE INDEX IF NOT EXISTS idx_tg_iptv_channels_cats ON tg_iptv_channels USING G
 CREATE INDEX IF NOT EXISTS idx_tg_iptv_channels_langs ON tg_iptv_channels USING GIN (languages);
 CREATE INDEX IF NOT EXISTS idx_tg_iptv_streams_ch ON tg_iptv_streams (channel_id, sort_order ASC, id ASC);
 CREATE INDEX IF NOT EXISTS idx_tg_iptv_favorites_user ON tg_iptv_favorites (user_key, created_at DESC);
+
+ALTER TABLE tg_iptv_streams ADD COLUMN IF NOT EXISTS url_hash TEXT NOT NULL DEFAULT '';
+ALTER TABLE tg_iptv_streams DROP CONSTRAINT IF EXISTS tg_iptv_streams_channel_id_url_key;
+DO $$
+BEGIN
+	IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'tg_iptv_streams_channel_id_url_hash_key') THEN
+		UPDATE tg_iptv_streams SET url_hash = encode(sha256(convert_to(url, 'UTF8')), 'hex') WHERE url_hash = '';
+		ALTER TABLE tg_iptv_streams ADD CONSTRAINT tg_iptv_streams_channel_id_url_hash_key UNIQUE (channel_id, url_hash);
+	END IF;
+END $$;
 
 DO $$
 BEGIN

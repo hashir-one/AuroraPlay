@@ -2,6 +2,8 @@ package db
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -212,11 +214,12 @@ ON CONFLICT (channel_id) DO UPDATE SET
 
 	const upsertStSQL = `
 INSERT INTO tg_iptv_streams (
-	channel_id, url, feed_id, title, quality, quality_score,
+	channel_id, url, url_hash, feed_id, title, quality, quality_score,
 	labels, user_agent, referrer, languages, sort_order, updated_at
 )
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
-ON CONFLICT (channel_id, url) DO UPDATE SET
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
+ON CONFLICT (channel_id, url_hash) DO UPDATE SET
+	url = EXCLUDED.url,
 	feed_id = EXCLUDED.feed_id,
 	title = EXCLUDED.title,
 	quality = EXCLUDED.quality,
@@ -243,8 +246,10 @@ ON CONFLICT (channel_id, url) DO UPDATE SET
 			if langSlice == nil {
 				langSlice = []string{}
 			}
+			sum := sha256.Sum256([]byte(st.URL))
+			urlHash := hex.EncodeToString(sum[:])
 			batch.Queue(upsertStSQL,
-				st.ChannelID, st.URL, st.FeedID, st.Title, st.Quality, st.QualityScore,
+				st.ChannelID, st.URL, urlHash, st.FeedID, st.Title, st.Quality, st.QualityScore,
 				lblSlice, st.UserAgent, st.Referrer, langSlice, st.SortOrder, syncStamp,
 			)
 		}
