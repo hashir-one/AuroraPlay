@@ -1,8 +1,10 @@
-# tg-dirl — High-Speed Telegram File-to-Direct-Link Bot (Go)
+# AuroraPlay (`tg-dirl`) — High-Speed Telegram Streaming Cluster, Bot & Android Client
 
-![CI](https://github.com/hashir-one/TG-DIRL/actions/workflows/ci-test.yml/badge.svg)
+[![CI](https://github.com/hashir-one/TG-DIRL/actions/workflows/ci.yml/badge.svg)](https://github.com/hashir-one/TG-DIRL/actions/workflows/ci.yml)
 
-`tg-dirl` converts Telegram files (documents, videos, audio, voice notes, animations, photos — **0 to 4 GB**) into fast direct HTTP links with full **RFC 9110 `Range` (`206 Partial Content`)**, `HEAD`, `ETag`, HTML5 Web Player (`/watch`), Admin Control Panel (`/admin`), and multi-connection pause/resume support for **IDM**, **FDM**, **Aria2**, **VLC**, **MX Player**, `curl`, and browsers.
+> **Architecture & Operations Reference:** See [ARCHITECTURE.md](ARCHITECTURE.md) for the complete module map, 3-tier VPS + Koyeb cluster topology, GitHub Actions CI/CD workflows, and Day-2 deployment commands.
+
+`tg-dirl` (**AuroraPlay**) converts Telegram files (documents, videos, audio, voice notes, animations, photos — **0 to 4 GB**) into fast direct HTTP links with full **RFC 9110 `Range` (`206 Partial Content`)**, `HEAD`, `ETag`, HTML5 Web Player (`/watch`), stealth Admin & Onboarding Panel (`/ops` via `/admin` SSO), **Zero-Touch Bot + VPS Onboarding**, **VPS Fleet GitHub Updater**, and the companion Jetpack Compose **Android TV/Mobile App (`android/`)**.
 
 ## Architecture & Key Features
 
@@ -12,7 +14,7 @@
 - **Range-Bounded Parallel Prefetcher & Flood Pacing:** Each HTTP range request spawns a bounded sliding window (`STREAM_PREFETCH_CHUNKS`) strictly clamped to `[firstChunk, lastChunk]`, with per-worker flood pacing.
 - **HTML5 Video / Audio Player (`/watch/{token}/{filename}`):** Built-in responsive Plyr web player + 1-click `.m3u` playlist + deep links for VLC, MX Player, MX Pro, nPlayer, S Player, KM Player, and PotPlayer.
 - **Optional Shared PostgreSQL (`DATABASE_URL`):** Lightweight `pgxpool` integration (or local JSON fallback when unset) persists node settings, bot user directory, bans, `/filestats` transfer stats, `/broadcast`, and cluster download counts across ephemeral Koyeb restarts — with **zero DB calls on chunk streaming**.
-- **Live Admin Dashboard (`/admin`):** Real-time bandwidth graph (`MiB/s` & `Mbps`), active streams by IP, Go runtime metrics, PostgreSQL status, hot-editable settings, worker pings & cooldown resets, Built-In Keep-Alive monitor, and live log viewer.
+- **Live Admin & Onboarding Dashboard (`/ops`, via `/admin` SSO):** Real-time bandwidth telemetry (`MiB/s` & `Mbps`), 3-tier Elastic Cluster status (`Tier-1 App Stream`, `Tier-2 Hybrid`, `Tier-3 Cold Standby`), Central Bot Pool leases (`cluster_bot_tokens`), **Zero-Touch Bot + VPS Onboarding Wizard** (automated Telegram admin promotion + pure-Go SSH VPS setup), and **1-Click GitHub Releases Fleet Updater**.
 
 ---
 
