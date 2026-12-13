@@ -21,10 +21,12 @@ import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
 import java.util.concurrent.Semaphore
+import java.util.concurrent.ThreadFactory
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import okhttp3.Call
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -36,7 +38,7 @@ object ClusterRangeMath {
     const val CHUNK_SIZE_BYTES = 1L * 1024L * 1024L     // 1 MiB aligned MTProto block boundary
     const val STREAM_CHUNK_BYTES = 2L * 1024L * 1024L   // 2 MiB sequential HTTP range size (~4x faster worker throughput)
     const val PROBE_FAST_BYTES = 512L * 1024L           // 512 KiB fast initial/probe read routed locally on origin
-    const val PREFETCH_AHEAD_CHUNKS = 3                 // 3 x 2 MiB = 6 MiB active multi-stream pipeline
+    const val PREFETCH_AHEAD_CHUNKS = 2                 // 2 x 2 MiB = 4 MiB active multi-stream pipeline
     const val HEDGE_DELAY_MS = 1_800L                   // Soft deadline before hedging slow worker chunks
     const val TIER1_SOLO_HEDGE_DELAY_MS = 3_400L        // Patient deadline when a single Tier-1 VPS serves long-haul DCs
 
@@ -128,6 +130,7 @@ object ClusterRangeMath {
         contentLength: Long,
         maxAllowedBytes: Int,
         expectPartial: Boolean = true,
+        shouldAbort: (() -> Boolean)? = null,
     ): ByteArray {
         require(maxAllowedBytes > 0) { "maxAllowedBytes must be positive" }
         if (expectPartial && statusCode != 206) {
@@ -139,21 +142,14 @@ object ClusterRangeMath {
             throw IOException("Segment Content-Length $contentLength exceeds limit $maxAllowedBytes")
         }
         stream.use { input ->
-            if (contentLength > 0L) {
-                val targetLen = contentLength.toInt()
-                val buf = ByteArray(targetLen)
-                var total = 0
-                while (total < targetLen) {
-                    val read = input.read(buf, total, targetLen - total)
-                    if (read < 0) break
-                    total += read
-                }
-                return if (total == targetLen) buf else buf.copyOf(total)
-            }
-            val out = ByteArrayOutputStream(minOf(maxAllowedBytes, 65_536))
+            val hint = if (contentLength > 0L) minOf(contentLength.toInt(), 65_536) else minOf(maxAllowedBytes, 65_536)
+            val out = ByteArrayOutputStream(hint.coerceAtLeast(4096))
             val scratch = ByteArray(16 * 1024)
             var total = 0
             while (true) {
+                if (shouldAbort?.invoke() == true || Thread.currentThread().isInterrupted) {
+                    throw InterruptedIOException("Segment read aborted")
+                }
                 val read = input.read(scratch)
                 if (read < 0) break
                 total += read
@@ -161,6 +157,9 @@ object ClusterRangeMath {
                     throw IOException("Range response exceeded max segment bytes ($maxAllowedBytes)")
                 }
                 out.write(scratch, 0, read)
+            }
+            if (shouldAbort?.invoke() == true || Thread.currentThread().isInterrupted) {
+                throw InterruptedIOException("Segment read aborted")
             }
             return out.toByteArray()
         }
@@ -376,10 +375,17 @@ class ClusterRangeDataSource(
 ) : BaseDataSource(/* isNetwork = */ true) {
 
     class Factory(private val client: OkHttpClient) : DataSource.Factory {
-        internal val sharedExecutor: ExecutorService = Executors.newFixedThreadPool(6)
-        internal val hedgeExecutor: ExecutorService = Executors.newCachedThreadPool()
+        private fun daemonFactory(prefix: String): ThreadFactory {
+            val seq = AtomicInteger(1)
+            return ThreadFactory { r ->
+                Thread(r, "$prefix-${seq.getAndIncrement()}").apply { isDaemon = true }
+            }
+        }
+
+        internal val sharedExecutor: ExecutorService = Executors.newFixedThreadPool(4, daemonFactory("aurora-chunk"))
+        internal val hedgeExecutor: ExecutorService = Executors.newFixedThreadPool(4, daemonFactory("aurora-hedge"))
         internal val inflightGate = Semaphore(6)
-        internal val chunkCache = ByteBoundedChunkCache(12 * 1024 * 1024)
+        internal val chunkCache = ByteBoundedChunkCache(8 * 1024 * 1024)
         internal val knownLengths = ConcurrentHashMap<String, Long>()
         internal val mirrorSelector = MirrorHostSelector()
 
@@ -404,10 +410,60 @@ class ClusterRangeDataSource(
         val servedOrigin: String? = null,
     )
 
+    private class ChunkTaskState {
+        private val lock = Any()
+        private var settled = false
+        private var result: ChunkSegment? = null
+        private var failure: Throwable? = null
+        private var listener: ((ChunkSegment?, Throwable?) -> Unit)? = null
+
+        fun complete(seg: ChunkSegment) {
+            val cb: ((ChunkSegment?, Throwable?) -> Unit)?
+            synchronized(lock) {
+                if (settled) return
+                settled = true
+                result = seg
+                cb = listener
+                listener = null
+            }
+            cb?.invoke(seg, null)
+        }
+
+        fun fail(err: Throwable) {
+            val cb: ((ChunkSegment?, Throwable?) -> Unit)?
+            synchronized(lock) {
+                if (settled) return
+                settled = true
+                failure = err
+                cb = listener
+                listener = null
+            }
+            cb?.invoke(null, err)
+        }
+
+        fun onSettled(block: (ChunkSegment?, Throwable?) -> Unit) {
+            val snapResult: ChunkSegment?
+            val snapFailure: Throwable?
+            val alreadySettled: Boolean
+            synchronized(lock) {
+                alreadySettled = settled
+                snapResult = result
+                snapFailure = failure
+                if (!settled) {
+                    listener = block
+                }
+            }
+            if (alreadySettled) {
+                block(snapResult, snapFailure)
+            }
+        }
+    }
+
     private data class PrefetchHandle(
         val endInclusive: Long,
         val targetOrigin: String?,
         val future: Future<ChunkSegment>,
+        val state: ChunkTaskState,
     )
 
     private var currentUri: Uri? = null
@@ -418,6 +474,7 @@ class ClusterRangeDataSource(
     private var totalFileSize: Long = -1L
     private var transferStartedFlag = false
 
+    @Volatile
     private var directCall: Call? = null
     private var directResp: Response? = null
     private var directStream: InputStream? = null
@@ -425,14 +482,36 @@ class ClusterRangeDataSource(
     private var streamingOnlyMode = false
 
     private val closedFlag = AtomicBoolean(false)
+    private val openGeneration = AtomicLong(0L)
     private val activeCalls = ConcurrentHashMap.newKeySet<Call>()
     private val chunkFutures = ConcurrentHashMap<Long, PrefetchHandle>()
+    private val activeHedgeFutures = ConcurrentHashMap.newKeySet<Future<*>>()
+    private val activeLatches = ConcurrentHashMap.newKeySet<CountDownLatch>()
 
     private var activeChunkBytes: ByteArray? = null
     private var activeChunkOffset: Int = 0
 
+    private fun isAborted(gen: Long): Boolean = closedFlag.get() || openGeneration.get() != gen
+
+    private fun cancelInflightWork() {
+        closedFlag.set(true)
+        openGeneration.incrementAndGet()
+        closeDirectStream()
+
+        activeCalls.forEach { it.cancel() }
+        activeCalls.clear()
+        chunkFutures.values.forEach { it.future.cancel(true) }
+        chunkFutures.clear()
+        activeHedgeFutures.forEach { it.cancel(true) }
+        activeHedgeFutures.clear()
+        activeLatches.forEach { it.countDown() }
+        activeLatches.clear()
+    }
+
     override fun open(dataSpec: DataSpec): Long {
+        cancelInflightWork()
         closedFlag.set(false)
+        val gen = openGeneration.incrementAndGet()
         transferStartedFlag = false
         currentUri = dataSpec.uri
         val url = dataSpec.uri.toString()
@@ -612,13 +691,7 @@ class ClusterRangeDataSource(
     override fun getUri(): Uri? = currentUri
 
     override fun close() {
-        closedFlag.set(true)
-        closeDirectStream()
-
-        activeCalls.forEach { it.cancel() }
-        activeCalls.clear()
-        chunkFutures.values.forEach { it.future.cancel(true) }
-        chunkFutures.clear()
+        cancelInflightWork()
 
         activeChunkBytes = null
         activeChunkOffset = 0
@@ -725,13 +798,41 @@ class ClusterRangeDataSource(
     private fun nextSegmentEnd(start: Long): Long =
         ClusterRangeMath.computeAlignedSegmentEnd(start, totalFileSize, ClusterRangeMath.STREAM_CHUNK_BYTES)
 
+    private fun submitChunkHandle(
+        executor: ExecutorService,
+        url: String,
+        start: Long,
+        endInclusive: Long,
+        origin: String?,
+        gen: Long,
+    ): PrefetchHandle {
+        val state = ChunkTaskState()
+        val fut = executor.submit(Callable {
+            try {
+                val seg = fetchSegmentOnOrigin(url, start, endInclusive, origin, gen)
+                state.complete(seg)
+                seg
+            } catch (t: Throwable) {
+                state.fail(t)
+                throw t
+            }
+        })
+        return PrefetchHandle(
+            endInclusive = endInclusive,
+            targetOrigin = origin,
+            future = fut,
+            state = state,
+        )
+    }
+
     private fun scheduleLookahead(url: String, fromOffset: Long) {
-        if (closedFlag.get()) return
+        val gen = openGeneration.get()
+        if (isAborted(gen)) return
         if (totalFileSize > 0L && fromOffset >= totalFileSize) return
 
         var cursor = fromOffset
         for (i in 0 until ClusterRangeMath.PREFETCH_AHEAD_CHUNKS) {
-            if (closedFlag.get()) break
+            if (isAborted(gen)) break
             if (totalFileSize > 0L && cursor >= totalFileSize) break
 
             val start = cursor
@@ -746,37 +847,33 @@ class ClusterRangeDataSource(
                     primaryOrigin = primaryOrigin,
                     nowMs = System.currentTimeMillis(),
                 )
-                val fut = factory.sharedExecutor.submit(Callable {
-                    fetchSegmentOnOrigin(url, start, end, selectedOrigin)
-                })
-                chunkFutures[start] = PrefetchHandle(
-                    endInclusive = end,
-                    targetOrigin = selectedOrigin,
-                    future = fut,
-                )
+                chunkFutures[start] = submitChunkHandle(factory.sharedExecutor, url, start, end, selectedOrigin, gen)
             }
             cursor = end + 1L
         }
     }
 
     private fun takeOrHedgeChunk(url: String, start: Long): ByteArray? {
-        if (closedFlag.get()) return null
+        val gen = openGeneration.get()
+        if (isAborted(gen)) return null
         findCachedSegmentForPos(start)?.let { (chunkStart, cached) ->
             if (chunkStart == start) return cached
         }
         val handle = chunkFutures.remove(start)
         if (handle != null) {
-            return awaitOrHedgeSegment(url, start, handle)
+            return awaitOrHedgeSegment(url, start, handle, gen)
         }
         val end = nextSegmentEnd(start)
         val origin = factory.mirrorSelector.acquireBestOrigin(primaryOrigin, System.currentTimeMillis())
-        val fut = factory.sharedExecutor.submit(Callable {
-            fetchSegmentOnOrigin(url, start, end, origin)
-        })
-        return awaitOrHedgeSegment(url, start, PrefetchHandle(end, origin, fut))
+        val fresh = submitChunkHandle(factory.sharedExecutor, url, start, end, origin, gen)
+        return awaitOrHedgeSegment(url, start, fresh, gen)
     }
 
-    private fun awaitOrHedgeSegment(url: String, start: Long, primary: PrefetchHandle): ByteArray? {
+    private fun awaitOrHedgeSegment(url: String, start: Long, primary: PrefetchHandle, gen: Long): ByteArray? {
+        if (isAborted(gen)) {
+            primary.future.cancel(true)
+            return null
+        }
         // Patient soft deadline on solo Tier-1 node avoids premature overflow to Tier-2 on long-haul DCs.
         val hedgeDelayMs = ClusterRangeMath.hedgeDelayMs(
             isTier1Origin = factory.mirrorSelector.isTier1Origin(primary.targetOrigin),
@@ -785,15 +882,15 @@ class ClusterRangeDataSource(
         try {
             val seg = primary.future.get(hedgeDelayMs, TimeUnit.MILLISECONDS)
             if (seg.totalSize > 0L) totalFileSize = seg.totalSize
-            return if (seg.bytes.isEmpty()) null else seg.bytes
+            return if (seg.bytes.isEmpty() || isAborted(gen)) null else seg.bytes
         } catch (_: TimeoutException) {
-            if (closedFlag.get()) {
+            if (isAborted(gen)) {
                 primary.future.cancel(true)
                 return null
             }
         } catch (_: Exception) {
-            if (closedFlag.get()) return null
-            return fetchFallbackSegment(url, start, excludeOrigin = primary.targetOrigin)
+            if (isAborted(gen)) return null
+            return fetchFallbackSegment(url, start, excludeOrigin = primary.targetOrigin, gen = gen)
         }
 
         // Slow/stalled primary: if an alternate mirror/origin is available, race both concurrently!
@@ -802,9 +899,9 @@ class ClusterRangeDataSource(
             return try {
                 val seg = primary.future.get()
                 if (seg.totalSize > 0L) totalFileSize = seg.totalSize
-                if (seg.bytes.isEmpty()) null else seg.bytes
+                if (seg.bytes.isEmpty() || isAborted(gen)) null else seg.bytes
             } catch (_: Exception) {
-                if (closedFlag.get()) null else fetchFallbackSegment(url, start, excludeOrigin = null)
+                if (isAborted(gen)) null else fetchFallbackSegment(url, start, excludeOrigin = null, gen = gen)
             }
         }
 
@@ -813,66 +910,76 @@ class ClusterRangeDataSource(
             nowMs = System.currentTimeMillis(),
             excludeOrigins = setOfNotNull(primaryOriginKey),
         )
-        val hedgeFuture = factory.hedgeExecutor.submit(Callable {
-            fetchSegmentOnOrigin(url, start, primary.endInclusive, altOrigin)
-        })
+        val hedgeHandle = submitChunkHandle(factory.hedgeExecutor, url, start, primary.endInclusive, altOrigin, gen)
+        activeHedgeFutures.add(hedgeHandle.future)
 
         val winner = AtomicReference<ChunkSegment?>(null)
         val winnerIsHedge = AtomicBoolean(false)
         val latch = CountDownLatch(1)
+        activeLatches.add(latch)
         val remainingWatchers = AtomicInteger(2)
 
-        fun watch(fut: Future<ChunkSegment>, isHedge: Boolean) {
-            factory.hedgeExecutor.execute {
-                try {
-                    val seg = fut.get()
-                    if (seg.bytes.isNotEmpty() || (totalFileSize > 0L && start >= totalFileSize)) {
-                        if (winner.compareAndSet(null, seg)) {
-                            winnerIsHedge.set(isHedge)
-                            latch.countDown()
-                        }
-                    }
-                } catch (_: Exception) {
-                    // Waiter may still succeed on the competing branch.
-                } finally {
-                    if (remainingWatchers.decrementAndGet() == 0) {
+        fun attach(handle: PrefetchHandle, isHedge: Boolean) {
+            handle.state.onSettled { seg, _ ->
+                if (isHedge) activeHedgeFutures.remove(handle.future)
+                if (seg != null && !isAborted(gen) && (seg.bytes.isNotEmpty() || (totalFileSize > 0L && start >= totalFileSize))) {
+                    if (winner.compareAndSet(null, seg)) {
+                        winnerIsHedge.set(isHedge)
                         latch.countDown()
                     }
+                }
+                if (remainingWatchers.decrementAndGet() == 0) {
+                    latch.countDown()
                 }
             }
         }
 
-        watch(primary.future, isHedge = false)
-        watch(hedgeFuture, isHedge = true)
+        attach(primary, isHedge = false)
+        attach(hedgeHandle, isHedge = true)
 
-        latch.await(18L, TimeUnit.SECONDS)
+        try {
+            latch.await(18L, TimeUnit.SECONDS)
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+        } finally {
+            activeLatches.remove(latch)
+            activeHedgeFutures.remove(hedgeHandle.future)
+        }
+
+        if (isAborted(gen)) {
+            primary.future.cancel(true)
+            hedgeHandle.future.cancel(true)
+            return null
+        }
+
         val result = winner.get()
         if (result != null) {
             if (winnerIsHedge.get()) {
                 primary.future.cancel(true)
                 factory.mirrorSelector.recordHedgeLoss(primaryOriginKey, System.currentTimeMillis())
             } else {
-                hedgeFuture.cancel(true)
+                hedgeHandle.future.cancel(true)
             }
             if (result.totalSize > 0L) totalFileSize = result.totalSize
             return if (result.bytes.isEmpty()) null else result.bytes
         }
 
         primary.future.cancel(true)
-        hedgeFuture.cancel(true)
-        return if (closedFlag.get()) null else fetchFallbackSegment(url, start, excludeOrigin = primaryOriginKey)
+        hedgeHandle.future.cancel(true)
+        return if (isAborted(gen)) null else fetchFallbackSegment(url, start, excludeOrigin = primaryOriginKey, gen = gen)
     }
 
-    private fun fetchFallbackSegment(url: String, start: Long, excludeOrigin: String?): ByteArray? {
+    private fun fetchFallbackSegment(url: String, start: Long, excludeOrigin: String?, gen: Long): ByteArray? {
+        if (isAborted(gen)) return null
         val end = nextSegmentEnd(start)
         val origin = factory.mirrorSelector.acquireBestOrigin(
             primaryOrigin = primaryOrigin,
             nowMs = System.currentTimeMillis(),
             excludeOrigins = setOfNotNull(excludeOrigin),
         )
-        val seg = fetchSegmentOnOrigin(url, start, end, origin)
+        val seg = fetchSegmentOnOrigin(url, start, end, origin, gen)
         if (seg.totalSize > 0L) totalFileSize = seg.totalSize
-        return if (seg.bytes.isEmpty()) null else seg.bytes
+        return if (seg.bytes.isEmpty() || isAborted(gen)) null else seg.bytes
     }
 
     private fun fetchSegmentOnOrigin(
@@ -880,19 +987,31 @@ class ClusterRangeDataSource(
         start: Long,
         endInclusive: Long,
         preAcquiredOrigin: String?,
+        gen: Long,
     ): ChunkSegment {
         var currentOrigin = preAcquiredOrigin
         var mustReleasePreAcquired = preAcquiredOrigin != null
 
         try {
-            factory.inflightGate.acquire()
+            if (isAborted(gen)) {
+                return ChunkSegment(ByteArray(0), totalFileSize, currentOrigin)
+            }
+            try {
+                factory.inflightGate.acquire()
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+                throw InterruptedIOException("Interrupted waiting for chunk slot")
+            }
             return try {
+                if (isAborted(gen)) {
+                    return ChunkSegment(ByteArray(0), totalFileSize, currentOrigin)
+                }
                 if ((start % ClusterRangeMath.STREAM_CHUNK_BYTES) == 0L) {
                     getCachedChunk(start)?.let { cached ->
                         return ChunkSegment(cached, totalFileSize, currentOrigin)
                     }
                 }
-                val seg = fetchChunkWithFailover(url, start, endInclusive, currentOrigin)
+                val seg = fetchChunkWithFailover(url, start, endInclusive, currentOrigin, gen)
                 if (mustReleasePreAcquired) {
                     factory.mirrorSelector.releaseInflight(currentOrigin)
                     mustReleasePreAcquired = false
@@ -950,6 +1069,7 @@ class ClusterRangeDataSource(
         start: Long,
         endInclusive: Long,
         initialOrigin: String?,
+        gen: Long,
     ): ChunkSegment {
         var lastError: IOException? = null
         val failedOrigins = LinkedHashSet<String>()
@@ -957,7 +1077,7 @@ class ClusterRangeDataSource(
         var ownsInflight = false
 
         for (attempt in 0 until 3) {
-            if (closedFlag.get()) throw InterruptedIOException("DataSource closed")
+            if (isAborted(gen)) throw InterruptedIOException("DataSource closed")
             if (attempt > 0) {
                 originToUse = factory.mirrorSelector.acquireBestOrigin(
                     primaryOrigin = primaryOrigin,
@@ -1015,7 +1135,9 @@ class ClusterRangeDataSource(
                         contentLength = contentLen,
                         maxAllowedBytes = maxBytes,
                         expectPartial = true,
+                        shouldAbort = { isAborted(gen) || call.isCanceled() },
                     )
+                    if (isAborted(gen)) throw InterruptedIOException("DataSource closed")
                     val elapsed = System.currentTimeMillis() - tStart
                     factory.mirrorSelector.recordSuccess(originToUse, bytes.size.toLong(), elapsed, System.currentTimeMillis())
                     putCachedChunk(start, bytes)
@@ -1024,7 +1146,7 @@ class ClusterRangeDataSource(
                     r.close()
                 }
             } catch (io: IOException) {
-                if (closedFlag.get() || call.isCanceled()) throw io
+                if (isAborted(gen) || call.isCanceled()) throw io
                 lastError = io
                 if (originToUse != null) {
                     failedOrigins.add(originToUse)

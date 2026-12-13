@@ -51,7 +51,7 @@ class AppContainer(context: Context) {
         .crossfade(true)
         .memoryCache {
             MemoryCache.Builder(appContext)
-                .maxSizePercent(0.12)
+                .maxSizePercent(0.06)
                 .build()
         }
         .diskCache {

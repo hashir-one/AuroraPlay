@@ -23,9 +23,13 @@ class AuroraApplication : Application(), ImageLoaderFactory {
 
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
-        if (level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) {
-            container.mediaDataSourceFactory.clearCache()
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
             container.imageLoader.memoryCache?.clear()
+        }
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
+            level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND
+        ) {
+            container.mediaDataSourceFactory.clearCache()
         }
     }
 

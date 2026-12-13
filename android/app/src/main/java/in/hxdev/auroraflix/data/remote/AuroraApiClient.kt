@@ -67,11 +67,11 @@ class AuroraApiClient(
     val streamClient: OkHttpClient = OkHttpClient.Builder()
         .dispatcher(
             okhttp3.Dispatcher().apply {
-                maxRequests = 32
-                maxRequestsPerHost = 12
+                maxRequests = 16
+                maxRequestsPerHost = 8
             }
         )
-        .connectionPool(ConnectionPool(24, 3, TimeUnit.MINUTES))
+        .connectionPool(ConnectionPool(12, 2, TimeUnit.MINUTES))
         .connectTimeout(8, TimeUnit.SECONDS)
         .readTimeout(12, TimeUnit.SECONDS)
         .callTimeout(18, TimeUnit.SECONDS)

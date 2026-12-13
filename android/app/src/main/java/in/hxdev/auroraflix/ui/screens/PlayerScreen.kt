@@ -144,6 +144,7 @@ import androidx.media3.extractor.DefaultExtractorsFactory
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.PlayerView
+import coil.Coil
 import io.github.anilbeesetti.nextlib.media3ext.ffdecoder.NextRenderersFactory
 import `in`.hxdev.auroraflix.data.download.OfflineDownloadManager
 import `in`.hxdev.auroraflix.data.local.UserPreferences
@@ -322,9 +323,14 @@ fun PlayerScreen(
             .setConstantBitrateSeekingEnabled(true)
         val loadControl = DefaultLoadControl.Builder()
             .setAllocator(DefaultAllocator(/* trimOnReset = */ true, C.DEFAULT_BUFFER_SEGMENT_SIZE))
-            .setBufferDurationsMs(15_000, 35_000, 600, 1_200)
-            .setTargetBufferBytes(16 * 1024 * 1024)
-            .setPrioritizeTimeOverSizeThresholds(true)
+            .setBufferDurationsMs(
+                /* minBufferMs = */ 6_000,
+                /* maxBufferMs = */ 20_000,
+                /* bufferForPlaybackMs = */ 600,
+                /* bufferForPlaybackAfterRebufferMs = */ 1_200,
+            )
+            .setTargetBufferBytes(20 * 1024 * 1024)
+            .setPrioritizeTimeOverSizeThresholds(false)
             .build()
         val audioAttributes = AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA)
@@ -531,6 +537,8 @@ fun PlayerScreen(
             }
         }
         exoPlayer.addListener(listener)
+        // Release Home/Detail poster bitmaps from Coil memory cache while playing video.
+        Coil.imageLoader(context).memoryCache?.clear()
         onDispose {
             if (!progressSavedOnExit) {
                 val pos = exoPlayer.currentPosition
@@ -543,7 +551,10 @@ fun PlayerScreen(
                 }
             }
             exoPlayer.removeListener(listener)
+            exoPlayer.stop()
+            exoPlayer.clearMediaItems()
             exoPlayer.release()
+            (dataSourceFactory as? ClusterRangeDataSource.Factory)?.clearCache()
         }
     }
 

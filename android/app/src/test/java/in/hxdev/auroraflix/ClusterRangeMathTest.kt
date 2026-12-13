@@ -135,6 +135,29 @@ class ClusterRangeMathTest {
             )
         }
         assertTrue(rejectedUnknownOverflow.isFailure)
+
+        var readsAfterAbort = 0
+        val aborted = runCatching {
+            ClusterRangeMath.readBoundedSegment(
+                stream = object : java.io.InputStream() {
+                    override fun read(): Int {
+                        readsAfterAbort++
+                        return 0
+                    }
+                    override fun read(b: ByteArray, off: Int, len: Int): Int {
+                        readsAfterAbort++
+                        return len
+                    }
+                },
+                statusCode = 206,
+                contentLength = 2_097_152L,
+                maxAllowedBytes = 2_097_152,
+                expectPartial = true,
+                shouldAbort = { true },
+            )
+        }
+        assertTrue(aborted.isFailure)
+        assertEquals(0, readsAfterAbort)
     }
 
     @Test
