@@ -197,13 +197,25 @@ func (m *memFullOnboardingStore) DeleteClusterVPSNode(_ context.Context, nodeURL
 	return ok, nil
 }
 
+func cloneJob(job db.OnboardingJob) db.OnboardingJob {
+	cp := job
+	if len(job.PayloadJSON) > 0 {
+		cp.PayloadJSON = append(json.RawMessage(nil), job.PayloadJSON...)
+	}
+	if len(job.Steps) > 0 {
+		cp.Steps = append([]db.OnboardingStep(nil), job.Steps...)
+	}
+	return cp
+}
+
 func (m *memFullOnboardingStore) CreateOnboardingJob(_ context.Context, job db.OnboardingJob) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	now := time.Now().UTC()
-	job.CreatedAt = now
-	job.UpdatedAt = now
-	m.jobs[job.JobID] = job
+	cp := cloneJob(job)
+	cp.CreatedAt = now
+	cp.UpdatedAt = now
+	m.jobs[cp.JobID] = cp
 	return nil
 }
 
@@ -211,12 +223,13 @@ func (m *memFullOnboardingStore) UpdateOnboardingJob(_ context.Context, job db.O
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	prev := m.jobs[job.JobID]
-	job.CreatedAt = prev.CreatedAt
-	if len(job.PayloadJSON) == 0 {
-		job.PayloadJSON = prev.PayloadJSON
+	cp := cloneJob(job)
+	cp.CreatedAt = prev.CreatedAt
+	if len(cp.PayloadJSON) == 0 && len(prev.PayloadJSON) > 0 {
+		cp.PayloadJSON = append(json.RawMessage(nil), prev.PayloadJSON...)
 	}
-	job.UpdatedAt = time.Now().UTC()
-	m.jobs[job.JobID] = job
+	cp.UpdatedAt = time.Now().UTC()
+	m.jobs[cp.JobID] = cp
 	return nil
 }
 
@@ -227,7 +240,7 @@ func (m *memFullOnboardingStore) GetOnboardingJob(_ context.Context, jobID strin
 	if !ok {
 		return nil, nil
 	}
-	cp := j
+	cp := cloneJob(j)
 	return &cp, nil
 }
 
@@ -236,7 +249,7 @@ func (m *memFullOnboardingStore) ListOnboardingJobs(_ context.Context, limit int
 	defer m.mu.Unlock()
 	out := make([]db.OnboardingJob, 0, len(m.jobs))
 	for _, j := range m.jobs {
-		out = append(out, j)
+		out = append(out, cloneJob(j))
 		if limit > 0 && len(out) >= limit {
 			break
 		}

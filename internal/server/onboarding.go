@@ -1322,6 +1322,10 @@ func (s *Server) handleVPSFleetUpgradeAll(w http.ResponseWriter, r *http.Request
 		return
 	}
 
+	jobCopy := job
+	jobCopy.Steps = append([]db.OnboardingStep(nil), job.Steps...)
+	jobCopy.PayloadJSON = append(json.RawMessage(nil), job.PayloadJSON...)
+
 	go func(j db.OnboardingJob, list []db.ClusterVPSNode) {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
 		defer cancel()
@@ -1373,7 +1377,7 @@ func (s *Server) handleVPSFleetUpgradeAll(w http.ResponseWriter, r *http.Request
 			_ = s.nodes.ProbeAll(pCtx)
 			cancelProbe()
 		}
-	}(job, targets)
+	}(jobCopy, targets)
 
 	writeJSON(w, http.StatusAccepted, map[string]any{"job": job})
 }
