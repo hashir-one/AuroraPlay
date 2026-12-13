@@ -20,10 +20,9 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  build-and-publish:
-    name: Build Linux amd64 & arm64 Release Binaries
+  verify:
+    name: Gate (Go Vet + Race Tests)
     runs-on: ubuntu-latest
-
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -36,6 +35,29 @@ jobs:
 
       - name: Verify Go modules
         run: go mod verify
+
+      - name: Run go vet
+        run: go vet ./...
+
+      - name: Run full Go unit tests with race detector
+        env:
+          CGO_ENABLED: "1"
+        run: go test -race ./...
+
+  build-and-publish:
+    name: Build Linux amd64 & arm64 Release Binaries
+    needs: verify
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go from go.mod
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
 
       - name: Build static Linux amd64 & arm64 binaries
         run: |

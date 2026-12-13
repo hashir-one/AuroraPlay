@@ -1,0 +1,153 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+      - 'feat/**'
+      - 'fix/**'
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  changes:
+    name: Detect Changed Areas
+    runs-on: ubuntu-latest
+    outputs:
+      go: ${{ steps.filter.outputs.go }}
+      android: ${{ steps.filter.outputs.android }}
+    steps:
+      - name: Checkout repository history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Classify changed paths
+        id: filter
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "go=true" >> "$GITHUB_OUTPUT"
+            echo "android=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            BASE_REF="origin/${{ github.base_ref }}"
+            CHANGED="$(git diff --name-only "${BASE_REF}...HEAD" || true)"
+          else
+            BEFORE="${{ github.event.before }}"
+            if [ -n "$BEFORE" ] && [ "$BEFORE" != "0000000000000000000000000000000000000000" ] && git cat-file -e "${BEFORE}^{commit}" 2>/dev/null; then
+              CHANGED="$(git diff --name-only "${BEFORE}" "${{ github.sha }}" || true)"
+            elif git rev-parse --verify origin/main >/dev/null 2>&1; then
+              BASE="$(git merge-base origin/main "${{ github.sha }}" || echo "origin/main")"
+              CHANGED="$(git diff --name-only "${BASE}" "${{ github.sha }}" || true)"
+            else
+              CHANGED="$(git diff-tree --no-commit-id --name-only -r "${{ github.sha }}" || true)"
+            fi
+          fi
+
+          echo "Changed files:"
+          echo "$CHANGED"
+
+          GO_MATCH="false"
+          ANDROID_MATCH="false"
+          if echo "$CHANGED" | grep -qE '^(cmd/|internal/|go\.mod$|go\.sum$|Dockerfile$|\.github/workflows/(ci|release-worker)\.yml$)'; then
+            GO_MATCH="true"
+          fi
+          if echo "$CHANGED" | grep -qE '^(android/|\.github/workflows/(ci|release-android)\.yml$)'; then
+            ANDROID_MATCH="true"
+          fi
+
+          echo "go=${GO_MATCH}" >> "$GITHUB_OUTPUT"
+          echo "android=${ANDROID_MATCH}" >> "$GITHUB_OUTPUT"
+
+  go-verify:
+    name: Go Vet, Test (-race) & Linux Build
+    needs: changes
+    if: needs.changes.outputs.go == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go from go.mod
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Verify Go modules
+        run: go mod verify
+
+      - name: Run static analysis (go vet)
+        run: go vet ./...
+
+      - name: Run unit tests with race detector
+        env:
+          CGO_ENABLED: "1"
+        run: go test -race -v ./...
+
+      - name: Verify Linux amd64 and arm64 compilation
+        run: |
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build ./...
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build ./...
+
+      - name: Build main bot & CLI binaries into temp bin/
+        env:
+          CGO_ENABLED: "0"
+          GOOS: linux
+          GOARCH: amd64
+        run: |
+          mkdir -p bin
+          BUILD_TIME="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          SHORT_SHA="${GITHUB_SHA::7}"
+          LDFLAGS="-s -w -X tg-dirl/internal/version.Commit=${SHORT_SHA} -X tg-dirl/internal/version.BuildTime=${BUILD_TIME}"
+
+          go build -trimpath -ldflags="${LDFLAGS}" -o bin/tg-dirl ./cmd/bot
+          go build -trimpath -ldflags="-s -w" -o bin/addbots ./cmd/addbots
+
+          ls -lh bin/
+          file bin/*
+          rm -rf bin
+
+  android-verify:
+    name: Android Unit Tests & Debug APK Build
+    needs: changes
+    if: needs.changes.outputs.android == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+
+      - name: Prepare Gradle wrapper
+        run: |
+          sed -i 's/\r$//' android/gradlew
+          chmod +x android/gradlew
+
+      - name: Run Android unit tests & assemble debug APK
+        working-directory: android
+        run: ./gradlew --no-daemon testDebugUnitTest assembleDebug
+
+      - name: Upload Debug APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: AuroraPlay-debug-${{ github.run_number }}
+          path: android/app/build/outputs/apk/debug/*.apk
+          retention-days: 7
