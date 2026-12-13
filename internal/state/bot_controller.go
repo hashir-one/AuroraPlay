@@ -58,6 +58,7 @@ type BotPoolTokenView struct {
 	LastNode       string     `json:"last_node,omitempty"`
 	LeaseExpiresAt *time.Time `json:"lease_expires_at,omitempty"`
 	Enabled        bool       `json:"enabled"`
+	PromoStatus    string     `json:"promo_status,omitempty"`
 	Notes          string     `json:"notes,omitempty"`
 	CreatedAt      time.Time  `json:"created_at,omitempty"`
 	UpdatedAt      time.Time  `json:"updated_at,omitempty"`
@@ -237,6 +238,7 @@ func (c *BotPoolController) Summary(ctx context.Context) BotPoolSummary {
 			LastNode:       r.LastNode,
 			LeaseExpiresAt: r.LeaseExpiresAt,
 			Enabled:        r.Enabled,
+			PromoStatus:    r.PromoStatus,
 			Notes:          r.Notes,
 			CreatedAt:      r.CreatedAt,
 			UpdatedAt:      r.UpdatedAt,

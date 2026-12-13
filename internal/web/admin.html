@@ -791,6 +791,149 @@
           </div>
         </div>
 
+        <div class="card" id="onboardWizardCard" style="margin-bottom:14px;">
+          <div class="card-title" style="flex-wrap:wrap;gap:10px;">
+            <span>Zero-Touch Onboarding Wizard (Bots + Auto-Admin + VPS)</span>
+            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+              <span id="promoterStatusBadge" class="badge badge-warn">Telegram Not Linked</span>
+              <span id="promoterAgeBadge" class="badge hidden"></span>
+              <button type="button" class="btn btn-sm" id="openPromoterModalBtn">Link Owner Telegram</button>
+              <button type="button" class="btn btn-sm btn-danger hidden" id="disconnectPromoterBtn">Disconnect</button>
+              <button type="button" class="btn btn-sm hidden" id="retryPendingPromoGlobalBtn">Retry Pending Promo</button>
+            </div>
+          </div>
+
+          <div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:12px;">
+            <label style="display:flex;align-items:center;gap:6px;cursor:pointer;padding:7px 12px;border:1px solid var(--border);border-radius:9px;background:var(--surface-2);">
+              <input type="radio" name="obMode" value="bots_only" checked />
+              <span style="font-size:0.86rem;font-weight:600;">Bots-Only (Add + Auto-Promote)</span>
+            </label>
+            <label style="display:flex;align-items:center;gap:6px;cursor:pointer;padding:7px 12px;border:1px solid var(--border);border-radius:9px;background:var(--surface-2);">
+              <input type="radio" name="obMode" value="bots_and_vps" />
+              <span style="font-size:0.86rem;font-weight:600;">Bots + Provision New VPS (Full Stack)</span>
+            </label>
+          </div>
+
+          <div class="form-grid" style="margin-bottom:12px;">
+            <div>
+              <label for="obRawTokens" style="display:block;font-size:0.78rem;color:var(--muted);margin-bottom:4px;">BotFather Tokens (one per line or comma-separated; optional if only adding a VPS)</label>
+              <textarea id="obRawTokens" class="mono" rows="4" placeholder="1234567890:AAF...&#10;9876543210:AAG..."></textarea>
+              <div style="display:flex;gap:12px;flex-wrap:wrap;margin-top:8px;align-items:center;">
+                <label style="display:flex;align-items:center;gap:6px;font-size:0.82rem;cursor:pointer;">
+                  <input type="checkbox" id="obSkipPromo" />
+                  <span>Skip auto-promote (bots already admin)</span>
+                </label>
+                <label id="obPinWrap" class="hidden" style="display:flex;align-items:center;gap:6px;font-size:0.82rem;cursor:pointer;">
+                  <input type="checkbox" id="obPinToNewNode" />
+                  <span>Pin these bots strictly to this new VPS</span>
+                </label>
+              </div>
+              <div style="margin-top:8px;">
+                <label for="obNotes" style="display:block;font-size:0.78rem;color:var(--muted);margin-bottom:4px;">Pool Notes (Optional)</label>
+                <input id="obNotes" type="text" placeholder="Node7 batch" />
+              </div>
+            </div>
+
+            <div>
+              <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;gap:8px;">
+                <span style="font-size:0.78rem;color:var(--muted);">Target Telegram Channels / Groups (Bots promoted as Admins)</span>
+                <button type="button" class="btn btn-sm" id="loadPromoterChatsBtn">Load My Admin Chats</button>
+              </div>
+              <div id="obChatList" style="border:1px solid var(--border);border-radius:9px;background:var(--surface-2);padding:8px 10px;max-height:130px;overflow-y:auto;font-size:0.83rem;"></div>
+              <div style="display:flex;gap:6px;margin-top:8px;">
+                <input id="obExtraChatInput" class="mono" type="text" placeholder="-100..., -groupID, @username or t.me/+invite" />
+                <button type="button" class="btn btn-sm" id="obAddChatBtn">Add Chat</button>
+              </div>
+            </div>
+          </div>
+
+          <div id="obVpsFields" class="hidden" style="border:1px solid var(--border);border-radius:10px;background:var(--surface-2);padding:12px;margin-bottom:12px;">
+            <div style="font-weight:700;font-size:0.88rem;margin-bottom:8px;">New VPS Target &amp; SSH Credentials</div>
+            <div class="form-grid">
+              <div>
+                <label for="obNodeUrl" style="display:block;font-size:0.78rem;color:var(--muted);margin-bottom:4px;">Public HTTPS Domain URL (Cloudflare Grey Cloud / DNS-Only required)</label>
+                <input id="obNodeUrl" class="mono" type="text" placeholder="https://node7.hxdev.in" />
+              </div>
+              <div>
+                <label for="obRole" style="display:block;font-size:0.78rem;color:var(--muted);margin-bottom:4px;">Worker Tier / Role</label>
+                <select id="obRole">
+                  <option value="hybrid">Tier-2 Hybrid (App Overflow + Direct DL)</option>
+                  <option value="stream_app">Tier-1 App Dedicated Stream (STREAM_APP_ONLY)</option>
+                  <option value="standby">Tier-3 Cold Standby</option>
+                </select>
+              </div>
+              <div>
+                <label for="obSshHost" style="display:block;font-size:0.78rem;color:var(--muted);margin-bottom:4px;">VPS Public IP / Hostname</label>
+                <input id="obSshHost" class="mono" type="text" placeholder="129.154.xx.xx" />
+              </div>
+              <div style="display:grid;grid-template-columns:90px 1fr;gap:8px;">
+                <div>
+                  <label for="obSshPort" style="display:block;font-size:0.78rem;color:var(--muted);margin-bottom:4px;">Port</label>
+                  <input id="obSshPort" class="mono" type="number" value="22" />
+                </div>
+                <div>
+                  <label for="obSshUser" style="display:block;font-size:0.78rem;color:var(--muted);margin-bottom:4px;">SSH User (auto tries ubuntu -&gt; root)</label>
+                  <input id="obSshUser" class="mono" type="text" value="ubuntu" />
+                </div>
+              </div>
+              <div>
+                <label for="obSshPass" style="display:block;font-size:0.78rem;color:var(--muted);margin-bottom:4px;">SSH Password (stored AES-256-GCM encrypted in Postgres)</label>
+                <input id="obSshPass" type="password" autocomplete="new-password" placeholder="VPS SSH password" />
+              </div>
+            </div>
+          </div>
+
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+            <span class="hint" id="obHintText" style="margin:0;">Bot tokens are validated via Bot API getMe, promoted cleanly across selected chats, and encrypted in PostgreSQL.</span>
+            <button type="button" class="btn btn-primary" id="obStartBtn">Launch Zero-Touch Onboarding</button>
+          </div>
+
+          <div id="obLiveJobPanel" class="hidden" style="margin-top:14px;border:1px solid var(--border);border-radius:10px;padding:12px;background:var(--surface-2);">
+            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px;">
+              <div>
+                <strong id="obJobTitle" class="mono">Job</strong>
+                <span id="obJobBadge" class="badge badge-info" style="margin-left:8px;">running</span>
+              </div>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                <button type="button" class="btn btn-sm btn-primary hidden" id="obRetryTlsBtn">Retry TLS Verify</button>
+                <button type="button" class="btn btn-sm hidden" id="obRetryPromoBtn">Retry Telegram Promote</button>
+              </div>
+            </div>
+            <div id="obJobAlert" class="hidden" style="font-size:0.83rem;margin-bottom:8px;padding:8px 10px;border-radius:8px;border:1px solid rgba(245,158,11,0.4);background:rgba(245,158,11,0.1);color:var(--warn);"></div>
+            <div id="obStepsList" style="display:flex;flex-direction:column;gap:6px;"></div>
+          </div>
+        </div>
+
+        <div class="card" id="vpsFleetCard" style="margin-bottom:14px;">
+          <div class="card-title" style="flex-wrap:wrap;gap:10px;">
+            <span>VPS Fleet &amp; GitHub Updates <span id="fleetRepoBadge" class="badge badge-info" style="margin-left:6px;">hashir-one/tg-dirl</span></span>
+            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+              <button type="button" class="btn btn-sm" id="openAttachVpsModalBtn">+ Attach Existing VPS</button>
+              <button type="button" class="btn btn-sm" id="refreshFleetBtn">Refresh Fleet</button>
+              <button type="button" class="btn btn-sm btn-primary" id="upgradeAllFleetBtn">Update All Nodes from GitHub</button>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr><th>Node URL</th><th>SSH Host</th><th>Role / Service</th><th>Arch</th><th>Installed Version</th><th>Status</th><th>Actions</th></tr>
+              </thead>
+              <tbody id="vpsFleetTable"></tbody>
+            </table>
+          </div>
+          <div id="obRecentJobsWrap" style="margin-top:12px;">
+            <div style="font-size:0.78rem;color:var(--muted);margin-bottom:6px;font-weight:600;text-transform:uppercase;">Recent Onboarding &amp; Fleet Jobs</div>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr><th>Job ID</th><th>Type</th><th>Target / Summary</th><th>Status</th><th>Updated</th><th>Action</th></tr>
+                </thead>
+                <tbody id="obRecentJobsTable"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
         <div class="card" style="margin-bottom:14px;">
           <div class="card-title">
             <span>Built-In Keep-Alive Monitor <span id="kaStatusBadge" class="badge" style="margin-left:6px;">-</span></span>
@@ -864,6 +1007,113 @@
     </div>
   </div>
 
+  <!-- PROMOTER AUTH MODAL -->
+  <div id="promoterModal" class="modal-bg hidden">
+    <div class="modal">
+      <div class="card-title">
+        <span>Link Owner Telegram Account (Bot Promoter)</span>
+        <button type="button" class="btn btn-sm" id="closePromoterModalBtn">Close</button>
+      </div>
+      <p style="font-size:0.83rem;color:var(--muted);margin-top:0;">
+        Sign in once with your Telegram account. Your session is stored <strong>AES-256-GCM encrypted</strong> in PostgreSQL on Main so Main can auto-promote newly pasted bots across your channels &amp; groups.
+      </p>
+      <div id="pmStepPhone" style="display:flex;flex-direction:column;gap:8px;margin-bottom:12px;">
+        <label for="pmPhoneInput" style="font-size:0.78rem;color:var(--muted);">Telegram Phone Number (International Format)</label>
+        <div style="display:flex;gap:8px;">
+          <input id="pmPhoneInput" class="mono" type="text" placeholder="+919876543210" />
+          <button type="button" class="btn btn-primary btn-sm" id="pmSendCodeBtn">Send OTP</button>
+        </div>
+      </div>
+      <div id="pmStepCode" class="hidden" style="display:flex;flex-direction:column;gap:8px;margin-bottom:12px;">
+        <label for="pmCodeInput" style="font-size:0.78rem;color:var(--muted);">Enter Telegram Login OTP Code</label>
+        <div style="display:flex;gap:8px;">
+          <input id="pmCodeInput" class="mono" type="text" placeholder="12345" />
+          <button type="button" class="btn btn-primary btn-sm" id="pmVerifyCodeBtn">Verify OTP</button>
+        </div>
+      </div>
+      <div id="pmStepPass" class="hidden" style="display:flex;flex-direction:column;gap:8px;margin-bottom:12px;">
+        <label for="pmPassInput" style="font-size:0.78rem;color:var(--muted);">Enter Telegram 2FA Cloud Password</label>
+        <div style="display:flex;gap:8px;">
+          <input id="pmPassInput" type="password" placeholder="2FA Password" />
+          <button type="button" class="btn btn-primary btn-sm" id="pmVerifyPassBtn">Unlock &amp; Link</button>
+        </div>
+      </div>
+      <div id="pmErr" class="err-msg" style="margin-top:4px;margin-bottom:10px;"></div>
+      <div style="border-top:1px solid var(--border);padding-top:12px;">
+        <div style="font-size:0.82rem;font-weight:700;margin-bottom:6px;">Or Import Aged <code>addbots.session.json</code> (Recommended to Skip 24h Cooldown)</div>
+        <input id="pmSessionFile" type="file" accept=".json,application/json" style="margin-bottom:8px;" />
+        <div style="display:flex;justify-content:flex-end;">
+          <button type="button" class="btn btn-sm" id="pmImportJsonBtn">Import Selected Session File</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ATTACH EXISTING VPS MODAL -->
+  <div id="attachVpsModal" class="modal-bg hidden">
+    <div class="modal">
+      <div class="card-title">
+        <span>Attach Existing VPS to Fleet</span>
+        <button type="button" class="btn btn-sm" id="closeAttachVpsModalBtn">Close</button>
+      </div>
+      <p style="font-size:0.82rem;color:var(--muted);margin-top:0;">
+        Enroll existing nodes (like <code>node3.hxdev.in</code>, <code>node4</code>, <code>node5</code>, <code>node6</code>) so you can update, restart, and inspect logs from GitHub Releases here.
+      </p>
+      <div class="form-grid" style="margin-bottom:12px;">
+        <div>
+          <label style="display:block;font-size:0.78rem;color:var(--muted);margin-bottom:4px;">Node HTTPS URL</label>
+          <input id="avNodeUrl" class="mono" type="text" placeholder="https://node4.hxdev.in" />
+        </div>
+        <div>
+          <label style="display:block;font-size:0.78rem;color:var(--muted);margin-bottom:4px;">Role</label>
+          <select id="avRole">
+            <option value="hybrid">hybrid (Tier-2)</option>
+            <option value="stream_app">stream_app (Tier-1 App)</option>
+            <option value="standby">standby (Tier-3)</option>
+          </select>
+        </div>
+        <div>
+          <label style="display:block;font-size:0.78rem;color:var(--muted);margin-bottom:4px;">SSH Host / IP</label>
+          <input id="avSshHost" class="mono" type="text" placeholder="node4.hxdev.in" />
+        </div>
+        <div>
+          <label style="display:block;font-size:0.78rem;color:var(--muted);margin-bottom:4px;">SSH Port</label>
+          <input id="avSshPort" class="mono" type="number" value="22" />
+        </div>
+        <div>
+          <label style="display:block;font-size:0.78rem;color:var(--muted);margin-bottom:4px;">SSH User</label>
+          <input id="avSshUser" class="mono" type="text" value="root" />
+        </div>
+        <div>
+          <label style="display:block;font-size:0.78rem;color:var(--muted);margin-bottom:4px;">SSH Password</label>
+          <input id="avSshPass" type="password" autocomplete="new-password" />
+        </div>
+        <div>
+          <label style="display:block;font-size:0.78rem;color:var(--muted);margin-bottom:4px;">Systemd Service Name (optional)</label>
+          <input id="avServiceName" class="mono" type="text" placeholder="tg-dirl.service or tg-dirl-node3.service" />
+        </div>
+      </div>
+      <label style="display:flex;align-items:center;gap:6px;font-size:0.83rem;margin-bottom:10px;cursor:pointer;">
+        <input type="checkbox" id="avRegisterCluster" />
+        <span>Also register in Main live cluster routing if not already listed</span>
+      </label>
+      <div style="display:flex;justify-content:flex-end;">
+        <button type="button" class="btn btn-primary btn-sm" id="avSaveBtn">Attach VPS Node</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- FLEET LOGS MODAL -->
+  <div id="fleetLogsModal" class="modal-bg hidden">
+    <div class="modal" style="max-width:860px;">
+      <div class="card-title">
+        <span id="fleetLogsTitle">Node Logs</span>
+        <button type="button" class="btn btn-sm" id="closeFleetLogsBtn">Close</button>
+      </div>
+      <div id="fleetLogsBox" class="log-box" style="max-height:480px;white-space:pre-wrap;"></div>
+    </div>
+  </div>
+
   <div id="toast" class="toast">Saved</div>
 
   <script>
@@ -924,9 +1174,13 @@
         loadSettings();
         loadFiles();
         loadLogs();
+        loadPromoterStatus();
+        loadVpsFleet();
+        loadOnboardingJobs();
         clearInterval(pollTimer);
         pollTimer = setInterval(() => {
           loadOverview();
+          if (currentTab === 'workers') { loadVpsFleet(); loadOnboardingJobs(); }
           if (currentTab === 'settings') loadCatalogSources();
           if (currentTab === 'logs') loadLogs();
           if (currentTab === 'files') loadFiles();
@@ -964,6 +1218,7 @@
             document.getElementById('tab-' + t).classList.toggle('hidden', t !== currentTab);
           });
           if (currentTab === 'settings') loadSettings();
+          if (currentTab === 'workers') { loadPromoterStatus(); loadVpsFleet(); loadOnboardingJobs(); }
           if (currentTab === 'files') loadFiles();
           if (currentTab === 'logs') loadLogs();
         });
@@ -1635,7 +1890,10 @@
           const stTd = document.createElement('td');
           let stText = 'Disabled';
           let stCls = 'badge-err';
-          if (t.enabled) {
+          if (!t.enabled && t.promo_status === 'pending_promo') {
+            stText = 'Pending Promo';
+            stCls = 'badge-warn';
+          } else if (t.enabled) {
             if (t.leased_node) { stText = 'Leased'; stCls = 'badge-ok'; }
             else { stText = 'Free Warm'; stCls = 'badge-info'; }
           }
@@ -1972,6 +2230,547 @@
         } catch (err) {
           showToast('Error: ' + err.message);
         }
+      });
+
+      // --- ZERO-TOUCH ONBOARDING & VPS FLEET ---
+      let activeObJobId = '';
+      let obJobPollTimer = null;
+      let obKnownChats = [];
+
+      function getSelectedObMode() {
+        const checked = document.querySelector('input[name="obMode"]:checked');
+        return checked ? checked.value : 'bots_only';
+      }
+
+      function syncObModeVisibility() {
+        const isVps = getSelectedObMode() === 'bots_and_vps';
+        document.getElementById('obVpsFields')?.classList.toggle('hidden', !isVps);
+        document.getElementById('obPinWrap')?.classList.toggle('hidden', !isVps);
+      }
+      document.querySelectorAll('input[name="obMode"]').forEach((r) => r.addEventListener('change', syncObModeVisibility));
+      syncObModeVisibility();
+
+      function renderObChatCheckboxes(list, keepCheckedMap) {
+        const box = document.getElementById('obChatList');
+        if (!box) return;
+        box.innerHTML = '';
+        if (!list.length) {
+          box.innerHTML = '<span style="color:var(--muted);">No default chats saved yet. Click "Load My Admin Chats" or add a chat ID below.</span>';
+          return;
+        }
+        list.forEach((c) => {
+          const cid = String(c.chat_id || '').trim();
+          if (!cid) return;
+          const wrap = document.createElement('label');
+          wrap.style.cssText = 'display:flex;align-items:center;gap:8px;padding:3px 0;cursor:pointer;';
+          const cb = document.createElement('input');
+          cb.type = 'checkbox';
+          cb.className = 'ob-chat-cb';
+          cb.value = cid;
+          cb.checked = keepCheckedMap ? !!keepCheckedMap[cid] : !!(c.default || c.is_default);
+          const lbl = document.createElement('span');
+          lbl.textContent = `${c.title || cid} (${cid}${c.role ? ' • ' + c.role : ''})`;
+          wrap.append(cb, lbl);
+          box.appendChild(wrap);
+        });
+      }
+
+      function mergeChatSuggestions(incoming, keepUserSelection) {
+        const prevChecked = {};
+        if (keepUserSelection) {
+          document.querySelectorAll('.ob-chat-cb:checked').forEach((cb) => { prevChecked[cb.value] = true; });
+        }
+        const byId = {};
+        obKnownChats.forEach((c) => { byId[String(c.chat_id)] = c; });
+        (incoming || []).forEach((c) => {
+          const cid = String(c.chat_id || '').trim();
+          if (!cid) return;
+          byId[cid] = { ...(byId[cid] || {}), ...c, chat_id: cid };
+        });
+        obKnownChats = Object.values(byId);
+        renderObChatCheckboxes(obKnownChats, keepUserSelection ? prevChecked : null);
+      }
+
+      async function loadPromoterStatus() {
+        try {
+          const d = await api(`${ADMIN_BASE}/api/onboarding/promoter`);
+          const st = d.status || {};
+          const badge = document.getElementById('promoterStatusBadge');
+          const ageBadge = document.getElementById('promoterAgeBadge');
+          const discBtn = document.getElementById('disconnectPromoterBtn');
+          const linkBtn = document.getElementById('openPromoterModalBtn');
+          const pendBtn = document.getElementById('retryPendingPromoGlobalBtn');
+
+          if (st.linked) {
+            badge.textContent = `Linked: ${st.owner_username ? '@' + st.owner_username : st.owner_tg_user_id} ${st.phone_masked || ''}`.trim();
+            badge.className = 'badge badge-ok';
+            linkBtn.textContent = 'Relink Telegram';
+            discBtn.classList.remove('hidden');
+            if (ageBadge) {
+              const hrs = Number(st.session_age_hours || 0).toFixed(1);
+              ageBadge.textContent = st.aged_24h_ready ? '24h+ Aged Ready' : `New Session (${hrs}h < 24h)`;
+              ageBadge.className = 'badge ' + (st.aged_24h_ready ? 'badge-ok' : 'badge-warn');
+              ageBadge.classList.remove('hidden');
+            }
+          } else {
+            badge.textContent = 'Telegram Not Linked';
+            badge.className = 'badge badge-warn';
+            linkBtn.textContent = 'Link Owner Telegram';
+            discBtn.classList.add('hidden');
+            ageBadge?.classList.add('hidden');
+          }
+
+          const pendCount = Number(d.pending_promo_bots || 0);
+          if (pendBtn) {
+            pendBtn.classList.toggle('hidden', pendCount <= 0);
+            pendBtn.textContent = `Retry Pending Promo (${pendCount})`;
+          }
+          if (Array.isArray(d.default_chats) && obKnownChats.length === 0) {
+            mergeChatSuggestions(d.default_chats, false);
+          }
+        } catch (_) {}
+      }
+
+      function setPromoterModalStage(stage) {
+        document.getElementById('pmStepCode').classList.toggle('hidden', stage !== 'awaiting_code' && stage !== 'awaiting_password');
+        document.getElementById('pmStepPass').classList.toggle('hidden', stage !== 'awaiting_password');
+      }
+
+      document.getElementById('openPromoterModalBtn')?.addEventListener('click', () => {
+        document.getElementById('pmErr').textContent = '';
+        setPromoterModalStage('phone');
+        document.getElementById('promoterModal').classList.remove('hidden');
+      });
+      document.getElementById('closePromoterModalBtn')?.addEventListener('click', () => {
+        document.getElementById('promoterModal').classList.add('hidden');
+      });
+
+      document.getElementById('pmSendCodeBtn')?.addEventListener('click', async () => {
+        const errEl = document.getElementById('pmErr');
+        errEl.textContent = '';
+        const phone = document.getElementById('pmPhoneInput').value.trim();
+        if (!phone) { errEl.textContent = 'Enter phone number first'; return; }
+        try {
+          showToast('Sending Telegram login OTP...');
+          const res = await api(`${ADMIN_BASE}/api/onboarding/promoter/start`, {
+            method: 'POST', body: JSON.stringify({ phone }),
+          });
+          setPromoterModalStage(res.stage);
+          if (res.stage === 'linked') {
+            document.getElementById('promoterModal').classList.add('hidden');
+            showToast('Owner Telegram linked!');
+            loadPromoterStatus();
+          } else {
+            showToast('OTP sent to your Telegram app!');
+          }
+        } catch (err) { errEl.textContent = err.message; }
+      });
+
+      document.getElementById('pmVerifyCodeBtn')?.addEventListener('click', async () => {
+        const errEl = document.getElementById('pmErr');
+        errEl.textContent = '';
+        const code = document.getElementById('pmCodeInput').value.trim();
+        if (!code) { errEl.textContent = 'Enter OTP code'; return; }
+        try {
+          const res = await api(`${ADMIN_BASE}/api/onboarding/promoter/verify-code`, {
+            method: 'POST', body: JSON.stringify({ code }),
+          });
+          if (res.stage === 'awaiting_password') {
+            setPromoterModalStage('awaiting_password');
+            showToast('2FA Password required');
+            return;
+          }
+          document.getElementById('promoterModal').classList.add('hidden');
+          showToast('Owner Telegram linked securely!');
+          loadPromoterStatus();
+        } catch (err) { errEl.textContent = err.message; }
+      });
+
+      document.getElementById('pmVerifyPassBtn')?.addEventListener('click', async () => {
+        const errEl = document.getElementById('pmErr');
+        errEl.textContent = '';
+        const password = document.getElementById('pmPassInput').value;
+        try {
+          await api(`${ADMIN_BASE}/api/onboarding/promoter/verify-password`, {
+            method: 'POST', body: JSON.stringify({ password }),
+          });
+          document.getElementById('promoterModal').classList.add('hidden');
+          document.getElementById('pmPassInput').value = '';
+          showToast('Owner Telegram 2FA unlocked & linked!');
+          loadPromoterStatus();
+        } catch (err) { errEl.textContent = err.message; }
+      });
+
+      document.getElementById('pmImportJsonBtn')?.addEventListener('click', async () => {
+        const errEl = document.getElementById('pmErr');
+        errEl.textContent = '';
+        const inp = document.getElementById('pmSessionFile');
+        if (!inp.files || !inp.files.length) {
+          errEl.textContent = 'Choose your addbots.session.json file first';
+          return;
+        }
+        const f = inp.files[0];
+        try {
+          const txt = await f.text();
+          showToast('Verifying uploaded Telegram session...');
+          await api(`${ADMIN_BASE}/api/onboarding/promoter/import-session`, {
+            method: 'POST',
+            body: JSON.stringify({ session_json: txt, created_at_ms: f.lastModified || 0 }),
+          });
+          document.getElementById('promoterModal').classList.add('hidden');
+          showToast('Imported & verified Telegram promoter session!');
+          loadPromoterStatus();
+        } catch (err) { errEl.textContent = err.message; }
+      });
+
+      document.getElementById('disconnectPromoterBtn')?.addEventListener('click', async () => {
+        if (!window.confirm('Disconnect saved Telegram promoter session from PostgreSQL?')) return;
+        try {
+          await api(`${ADMIN_BASE}/api/onboarding/promoter`, { method: 'DELETE' });
+          showToast('Disconnected Telegram promoter');
+          loadPromoterStatus();
+        } catch (err) { showToast(err.message); }
+      });
+
+      document.getElementById('loadPromoterChatsBtn')?.addEventListener('click', async () => {
+        try {
+          showToast('Fetching your Telegram channels & groups...');
+          const res = await api(`${ADMIN_BASE}/api/onboarding/promoter/chats`);
+          mergeChatSuggestions(res.default_chats || [], true);
+          mergeChatSuggestions(res.chats || [], true);
+          showToast(`Loaded ${(res.chats || []).length} admin chat(s)`);
+        } catch (err) { showToast('Load chats: ' + err.message); }
+      });
+
+      document.getElementById('obAddChatBtn')?.addEventListener('click', () => {
+        const inp = document.getElementById('obExtraChatInput');
+        const val = inp.value.trim();
+        if (!val) return;
+        mergeChatSuggestions([{ chat_id: val, title: 'Custom Chat', default: true }], true);
+        inp.value = '';
+        // Ensure custom chat is checked cleanly.
+        document.querySelectorAll('.ob-chat-cb').forEach((cb) => { if (cb.value === val) cb.checked = true; });
+      });
+
+      function renderLiveOnboardingJob(job) {
+        const panel = document.getElementById('obLiveJobPanel');
+        if (!panel || !job) return;
+        activeObJobId = job.job_id;
+        panel.classList.remove('hidden');
+        document.getElementById('obJobTitle').textContent = `${job.job_id} (${job.job_type})`;
+        const badge = document.getElementById('obJobBadge');
+        badge.textContent = job.status;
+        badge.className = 'badge ' + (
+          job.status === 'completed' ? 'badge-ok' :
+          job.status === 'failed' ? 'badge-err' :
+          (job.status === 'awaiting_firewall' || job.status === 'partial_pending_promo') ? 'badge-warn' : 'badge-info'
+        );
+
+        const tlsBtn = document.getElementById('obRetryTlsBtn');
+        const promoBtn = document.getElementById('obRetryPromoBtn');
+        const alertEl = document.getElementById('obJobAlert');
+        tlsBtn.classList.toggle('hidden', job.status !== 'awaiting_firewall');
+        promoBtn.classList.toggle('hidden', job.status !== 'partial_pending_promo');
+        if (job.last_error) {
+          alertEl.textContent = job.last_error;
+          alertEl.classList.remove('hidden');
+        } else {
+          alertEl.classList.add('hidden');
+        }
+
+        const list = document.getElementById('obStepsList');
+        list.innerHTML = '';
+        (job.steps || []).forEach((s) => {
+          const row = document.createElement('div');
+          row.style.cssText = 'display:flex;justify-content:space-between;align-items:flex-start;gap:10px;padding:6px 8px;border-radius:7px;border:1px solid var(--border);background:var(--surface);font-size:0.82rem;';
+          const left = document.createElement('div');
+          left.appendChild(el('strong', s.label || s.key));
+          if (s.message) {
+            const msgDiv = el('div', s.message);
+            msgDiv.style.cssText = 'color:var(--muted);font-size:0.78rem;margin-top:2px;white-space:pre-wrap;word-break:break-word;';
+            left.appendChild(msgDiv);
+          }
+          const stCls = s.status === 'done' ? 'badge-ok' : (s.status === 'failed' ? 'badge-err' : (s.status === 'warning' ? 'badge-warn' : (s.status === 'running' ? 'badge-info' : '')));
+          const stSpan = el('span', s.status, 'badge ' + stCls);
+          row.append(left, stSpan);
+          list.appendChild(row);
+        });
+      }
+
+      async function pollJobUntilDone(jobId) {
+        clearInterval(obJobPollTimer);
+        const tick = async () => {
+          try {
+            const res = await api(`${ADMIN_BASE}/api/onboarding/jobs/${encodeURIComponent(jobId)}`);
+            if (res.job) {
+              renderLiveOnboardingJob(res.job);
+              if (res.job.status !== 'queued' && res.job.status !== 'running') {
+                clearInterval(obJobPollTimer);
+                loadOnboardingJobs();
+                loadVpsFleet();
+                loadOverview();
+                loadPromoterStatus();
+              }
+            }
+          } catch (_) { clearInterval(obJobPollTimer); }
+        };
+        await tick();
+        obJobPollTimer = setInterval(tick, 1500);
+      }
+
+      document.getElementById('obStartBtn')?.addEventListener('click', async () => {
+        const mode = getSelectedObMode();
+        const rawTokens = document.getElementById('obRawTokens').value.trim();
+        const chats = Array.from(document.querySelectorAll('.ob-chat-cb:checked')).map((c) => c.value);
+        const body = {
+          mode,
+          raw_tokens: rawTokens,
+          target_chat_ids: chats,
+          skip_promo: document.getElementById('obSkipPromo').checked,
+          pin_to_new_node: document.getElementById('obPinToNewNode').checked,
+          notes: document.getElementById('obNotes').value.trim(),
+        };
+        if (mode === 'bots_and_vps') {
+          body.node_url = document.getElementById('obNodeUrl').value.trim();
+          body.role = document.getElementById('obRole').value;
+          body.ssh_host = document.getElementById('obSshHost').value.trim();
+          body.ssh_port = parseInt(document.getElementById('obSshPort').value, 10) || 22;
+          body.ssh_user = document.getElementById('obSshUser').value.trim() || 'ubuntu';
+          body.ssh_password = document.getElementById('obSshPass').value;
+        }
+        try {
+          showToast('Launching onboarding pipeline...');
+          const res = await api(`${ADMIN_BASE}/api/onboarding/start`, {
+            method: 'POST', body: JSON.stringify(body),
+          });
+          document.getElementById('obRawTokens').value = '';
+          if (document.getElementById('obSshPass')) document.getElementById('obSshPass').value = '';
+          if (res.job) {
+            renderLiveOnboardingJob(res.job);
+            pollJobUntilDone(res.job.job_id);
+          }
+        } catch (err) { showToast('Onboarding error: ' + err.message); }
+      });
+
+      document.getElementById('obRetryTlsBtn')?.addEventListener('click', async () => {
+        if (!activeObJobId) return;
+        try {
+          showToast('Verifying public HTTPS /healthz...');
+          const res = await api(`${ADMIN_BASE}/api/onboarding/jobs/${encodeURIComponent(activeObJobId)}/retry`, {
+            method: 'POST', body: JSON.stringify({ action: 'retry_tls' }),
+          });
+          if (res.job) renderLiveOnboardingJob(res.job);
+          loadVpsFleet();
+          loadOverview();
+          loadOnboardingJobs();
+          showToast('Public HTTPS verified & node activated live!');
+        } catch (err) { showToast('Retry TLS: ' + err.message); }
+      });
+
+      document.getElementById('obRetryPromoBtn')?.addEventListener('click', async () => {
+        if (!activeObJobId) return;
+        const chats = Array.from(document.querySelectorAll('.ob-chat-cb:checked')).map((c) => c.value);
+        try {
+          showToast('Retrying Telegram admin promotion...');
+          const res = await api(`${ADMIN_BASE}/api/onboarding/jobs/${encodeURIComponent(activeObJobId)}/retry`, {
+            method: 'POST', body: JSON.stringify({ action: 'retry_promote', target_chat_ids: chats }),
+          });
+          if (res.job) renderLiveOnboardingJob(res.job);
+          loadOverview();
+          loadPromoterStatus();
+          showToast('Telegram promotion check complete');
+        } catch (err) { showToast('Retry promo: ' + err.message); }
+      });
+
+      document.getElementById('retryPendingPromoGlobalBtn')?.addEventListener('click', async () => {
+        const chats = Array.from(document.querySelectorAll('.ob-chat-cb:checked')).map((c) => c.value);
+        try {
+          showToast('Promoting pending bots across selected chats...');
+          const res = await api(`${ADMIN_BASE}/api/onboarding/retry-promote`, {
+            method: 'POST', body: JSON.stringify({ target_chat_ids: chats }),
+          });
+          const p = res.promotion || {};
+          showToast(`Promoted ${(p.promoted_bot_ids || []).length}, Pending ${(p.pending_promo_bot_ids || []).length}`);
+          loadPromoterStatus();
+          loadOverview();
+        } catch (err) { showToast('Retry promo: ' + err.message); }
+      });
+
+      async function loadOnboardingJobs() {
+        try {
+          const d = await api(`${ADMIN_BASE}/api/onboarding/jobs`);
+          const tbody = document.getElementById('obRecentJobsTable');
+          if (!tbody) return;
+          tbody.innerHTML = '';
+          const jobs = d.jobs || [];
+          if (!jobs.length) {
+            tbody.innerHTML = '<tr><td colspan="6" style="color:var(--muted);">No onboarding or upgrade jobs run yet.</td></tr>';
+            return;
+          }
+          jobs.slice(0, 8).forEach((j) => {
+            const tr = document.createElement('tr');
+            tr.appendChild(el('td', j.job_id, 'mono'));
+            tr.appendChild(el('td', j.job_type || '-'));
+            let summary = '-';
+            try {
+              const p = j.payload || {};
+              summary = [p.node_url, p.token_count ? `${p.token_count} bot(s)` : ''].filter(Boolean).join(' • ') || (p.node_count ? `${p.node_count} VPS(s)` : '-');
+            } catch (_) {}
+            tr.appendChild(el('td', summary, 'mono'));
+            const stTd = document.createElement('td');
+            const cls = j.status === 'completed' ? 'badge-ok' : (j.status === 'failed' ? 'badge-err' : (j.status === 'running' || j.status === 'queued' ? 'badge-info' : 'badge-warn'));
+            stTd.appendChild(el('span', j.status, 'badge ' + cls));
+            tr.appendChild(stTd);
+            tr.appendChild(el('td', j.updated_at ? new Date(j.updated_at).toLocaleTimeString() : '-', 'mono'));
+            const actTd = document.createElement('td');
+            const viewBtn = el('button', 'Inspect', 'btn btn-sm');
+            viewBtn.type = 'button';
+            viewBtn.addEventListener('click', () => { renderLiveOnboardingJob(j); });
+            actTd.appendChild(viewBtn);
+            tr.appendChild(actTd);
+            tbody.appendChild(tr);
+          });
+        } catch (_) {}
+      }
+
+      function hostFromNodeUrl(nodeUrl) {
+        try { return new URL(nodeUrl).hostname; } catch (_) { return nodeUrl; }
+      }
+
+      async function loadVpsFleet() {
+        try {
+          const d = await api(`${ADMIN_BASE}/api/vps-fleet`);
+          const repoBadge = document.getElementById('fleetRepoBadge');
+          if (repoBadge && d.primary && d.primary.commit) {
+            repoBadge.textContent = `${d.github_repo || 'hashir-one/tg-dirl'} • Main: ${d.primary.version_label || d.primary.commit}`;
+          }
+          const tbody = document.getElementById('vpsFleetTable');
+          if (!tbody) return;
+          tbody.innerHTML = '';
+          const nodes = d.nodes || [];
+          if (!nodes.length) {
+            tbody.innerHTML = '<tr><td colspan="7" style="color:var(--muted);">No VPS fleet records saved yet. Provision via Wizard above or click "+ Attach Existing VPS".</td></tr>';
+            return;
+          }
+          nodes.forEach((n) => {
+            const tr = document.createElement('tr');
+            tr.appendChild(el('td', n.node_url, 'mono'));
+            tr.appendChild(el('td', `${n.ssh_user}@${n.ssh_host}:${n.ssh_port || 22}`, 'mono'));
+            tr.appendChild(el('td', `${n.role} / ${n.service_name || 'tg-dirl.service'}`, 'mono'));
+            tr.appendChild(el('td', n.arch || 'amd64', 'mono'));
+            const verTxt = [n.installed_version ? `v${n.installed_version}` : '', n.installed_commit ? `(${n.installed_commit})` : ''].filter(Boolean).join(' ') || '-';
+            tr.appendChild(el('td', verTxt, 'mono'));
+            const stTd = document.createElement('td');
+            const stCls = n.status === 'ready' ? 'badge-ok' : (n.status === 'error' ? 'badge-err' : 'badge-warn');
+            const stBadge = el('span', n.status || 'pending', 'badge ' + stCls);
+            if (n.last_error) stBadge.title = n.last_error;
+            stTd.appendChild(stBadge);
+            tr.appendChild(stTd);
+
+            const actTd = document.createElement('td');
+            const hostKey = hostFromNodeUrl(n.node_url);
+
+            const upBtn = el('button', 'Update', 'btn btn-sm btn-primary');
+            upBtn.type = 'button';
+            upBtn.style.marginRight = '4px';
+            upBtn.addEventListener('click', async () => {
+              try {
+                showToast(`Upgrading ${hostKey} from GitHub Releases...`);
+                await api(`${ADMIN_BASE}/api/vps-fleet/nodes/${encodeURIComponent(hostKey)}/upgrade`, { method: 'POST' });
+                showToast(`Upgraded ${hostKey} cleanly!`);
+                loadVpsFleet();
+                loadOverview();
+              } catch (err) { showToast('Upgrade: ' + err.message); }
+            });
+
+            const rstBtn = el('button', 'Restart', 'btn btn-sm');
+            rstBtn.type = 'button';
+            rstBtn.style.marginRight = '4px';
+            rstBtn.addEventListener('click', async () => {
+              try {
+                showToast(`Restarting ${hostKey}...`);
+                await api(`${ADMIN_BASE}/api/vps-fleet/nodes/${encodeURIComponent(hostKey)}/restart`, { method: 'POST' });
+                showToast(`Restarted ${hostKey}`);
+                loadVpsFleet();
+              } catch (err) { showToast('Restart: ' + err.message); }
+            });
+
+            const logBtn = el('button', 'Logs', 'btn btn-sm');
+            logBtn.type = 'button';
+            logBtn.style.marginRight = '4px';
+            logBtn.addEventListener('click', async () => {
+              try {
+                showToast(`Fetching journald logs from ${hostKey}...`);
+                const res = await api(`${ADMIN_BASE}/api/vps-fleet/nodes/${encodeURIComponent(hostKey)}/logs?lines=120`);
+                document.getElementById('fleetLogsTitle').textContent = `Journald Logs: ${n.node_url}`;
+                document.getElementById('fleetLogsBox').textContent = res.logs || '(no logs)';
+                document.getElementById('fleetLogsModal').classList.remove('hidden');
+              } catch (err) { showToast('Logs: ' + err.message); }
+            });
+
+            const delBtn = el('button', 'Remove', 'btn btn-sm btn-danger');
+            delBtn.type = 'button';
+            delBtn.addEventListener('click', async () => {
+              if (!window.confirm(`Remove ${hostKey} from VPS Fleet manager?`)) return;
+              const alsoCluster = window.confirm(`Also remove ${n.node_url} from active Main cluster routing? (Cancel keeps routing active)`);
+              try {
+                await api(`${ADMIN_BASE}/api/vps-fleet/nodes/${encodeURIComponent(hostKey)}?remove_from_cluster=${alsoCluster ? 'true' : 'false'}`, { method: 'DELETE' });
+                showToast(`Removed ${hostKey}`);
+                loadVpsFleet();
+                if (alsoCluster) loadOverview();
+              } catch (err) { showToast(err.message); }
+            });
+
+            actTd.append(upBtn, rstBtn, logBtn, delBtn);
+            tr.appendChild(actTd);
+            tbody.appendChild(tr);
+          });
+        } catch (_) {}
+      }
+
+      document.getElementById('refreshFleetBtn')?.addEventListener('click', () => { loadVpsFleet(); loadOnboardingJobs(); });
+      document.getElementById('upgradeAllFleetBtn')?.addEventListener('click', async () => {
+        if (!window.confirm('Roll GitHub Release latest update across all SSH-enrolled VPS nodes?')) return;
+        try {
+          showToast('Starting rolling fleet GitHub update...');
+          const res = await api(`${ADMIN_BASE}/api/vps-fleet/upgrade-all`, { method: 'POST' });
+          if (res.job) {
+            renderLiveOnboardingJob(res.job);
+            pollJobUntilDone(res.job.job_id);
+          }
+        } catch (err) { showToast('Fleet update: ' + err.message); }
+      });
+
+      document.getElementById('openAttachVpsModalBtn')?.addEventListener('click', () => {
+        document.getElementById('attachVpsModal').classList.remove('hidden');
+      });
+      document.getElementById('closeAttachVpsModalBtn')?.addEventListener('click', () => {
+        document.getElementById('attachVpsModal').classList.add('hidden');
+      });
+      document.getElementById('closeFleetLogsBtn')?.addEventListener('click', () => {
+        document.getElementById('fleetLogsModal').classList.add('hidden');
+      });
+      document.getElementById('avSaveBtn')?.addEventListener('click', async () => {
+        try {
+          await api(`${ADMIN_BASE}/api/vps-fleet/nodes`, {
+            method: 'POST',
+            body: JSON.stringify({
+              node_url: document.getElementById('avNodeUrl').value.trim(),
+              role: document.getElementById('avRole').value,
+              ssh_host: document.getElementById('avSshHost').value.trim(),
+              ssh_port: parseInt(document.getElementById('avSshPort').value, 10) || 22,
+              ssh_user: document.getElementById('avSshUser').value.trim() || 'root',
+              ssh_password: document.getElementById('avSshPass').value,
+              service_name: document.getElementById('avServiceName').value.trim(),
+              register_in_cluster: document.getElementById('avRegisterCluster').checked,
+            }),
+          });
+          document.getElementById('avSshPass').value = '';
+          document.getElementById('attachVpsModal').classList.add('hidden');
+          showToast('VPS node attached cleanly to Fleet!');
+          loadVpsFleet();
+          loadOverview();
+        } catch (err) { showToast('Attach VPS: ' + err.message); }
       });
 
       // Probe active session on load.

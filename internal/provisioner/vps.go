@@ -1,0 +1,946 @@
+package provisioner
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"runtime"
+	"strconv"
+	"strings"
+	"time"
+
+	"go.uber.org/zap"
+	"golang.org/x/crypto/ssh"
+
+	"tg-dirl/internal/db"
+)
+
+const (
+	// DefaultGitHubRepo is the repository hosting AuroraPlay release assets.
+	DefaultGitHubRepo = "hashir-one/tg-dirl"
+	defaultSSHTimeout = 15 * time.Second
+	maxSwapMiB        = 3072
+)
+
+var (
+	// ErrCloudFirewallBlocked indicates services are healthy on 127.0.0.1:8080 but external 80/443 HTTPS failed.
+	ErrCloudFirewallBlocked = errors.New("ports 80/443 unreachable externally; open TCP 80 and 443 in your VPS cloud firewall and click Retry TLS Verify")
+	// ErrCloudflareProxiedDNS indicates the target domain resolves to Cloudflare Anycast IPs (Orange Cloud enabled).
+	ErrCloudflareProxiedDNS = errors.New("domain DNS resolves to Cloudflare Proxy (Orange Cloud); switch DNS to DNS Only (Grey Cloud) for Let's Encrypt TLS & uninterrupted streaming")
+)
+
+var cloudflareCIDRs = mustParseCIDRs([]string{
+	"173.245.48.0/20",
+	"103.21.244.0/22",
+	"103.22.200.0/22",
+	"103.31.4.0/22",
+	"141.101.64.0/18",
+	"108.162.192.0/18",
+	"190.93.240.0/20",
+	"188.114.96.0/20",
+	"197.234.240.0/22",
+	"198.41.128.0/17",
+	"162.158.0.0/15",
+	"104.16.0.0/13",
+	"104.24.0.0/14",
+	"172.64.0.0/13",
+	"131.0.72.0/22",
+	"2400:cb00::/32",
+	"2606:4700::/32",
+	"2803:f800::/32",
+	"2405:b500::/32",
+	"2405:8100::/32",
+	"2a06:98c0::/29",
+	"2c0f:f248::/32",
+})
+
+func mustParseCIDRs(raw []string) []*net.IPNet {
+	out := make([]*net.IPNet, 0, len(raw))
+	for _, s := range raw {
+		_, cidr, err := net.ParseCIDR(s)
+		if err == nil && cidr != nil {
+			out = append(out, cidr)
+		}
+	}
+	return out
+}
+
+// IsCloudflareProxyIP returns true when ip belongs to a known Cloudflare Anycast proxy range.
+func IsCloudflareProxyIP(ip net.IP) bool {
+	if ip == nil {
+		return false
+	}
+	for _, cidr := range cloudflareCIDRs {
+		if cidr.Contains(ip) {
+			return true
+		}
+	}
+	return false
+}
+
+// WorkerEnvParams holds shared Main environment fields + worker role used to render /etc/tg-dirl/tg-dirl.env.
+type WorkerEnvParams struct {
+	NodeURL       string
+	NodeID        string
+	Role          string // "hybrid", "stream_app", "standby"
+	MainBaseURL   string
+	APIID         int
+	APIHash       string
+	SecretKeyHex  string
+	LogChannel    string
+	BrandName     string
+	AdminUser     string
+	AdminPassword string
+}
+
+// SystemdUnitParams configures rendering of /etc/systemd/system/tg-dirl*.service.
+type SystemdUnitParams struct {
+	ServiceName string
+	EnvFilePath string
+	BinaryPath  string
+	TotalRAMMiB int
+}
+
+// PreflightResult summarizes validated URL/domain/DNS state before SSH dialing.
+type PreflightResult struct {
+	NodeURL     string   `json:"node_url"`
+	Domain      string   `json:"domain"`
+	ResolvedIPs []string `json:"resolved_ips"`
+}
+
+// ProvisionRequest specifies everything required to provision a remote Ubuntu/Debian VPS worker.
+type ProvisionRequest struct {
+	NodeURL     string
+	Role        string
+	SSHHost     string
+	SSHPort     int
+	SSHUser     string
+	SSHPassword string
+	Env         WorkerEnvParams
+}
+
+// HealthzPayload mirrors the subset of /healthz verified during health gating and upgrades.
+type HealthzPayload struct {
+	Status  string `json:"status"`
+	Version string `json:"version"`
+	Commit  string `json:"commit"`
+	Mode    string `json:"mode"`
+	NodeID  string `json:"node_id"`
+}
+
+// ProvisionOutcome captures final version/commit/architecture discovered on the provisioned VPS.
+type ProvisionOutcome struct {
+	NodeURL     string `json:"node_url"`
+	SSHUser     string `json:"ssh_user"`
+	ServiceName string `json:"service_name"`
+	Arch        string `json:"arch"`
+	Version     string `json:"version"`
+	Commit      string `json:"commit"`
+	LocalMethod string `json:"install_method"` // "github_release" or "self_binary"
+}
+
+// StepCallback receives structured step progress updates during async VPS provisioning.
+type StepCallback func(stepKey, status, message string)
+
+// Provisioner executes pure-Go SSH provisioning, Caddy/systemd rendering, GitHub binary upgrades, and health gates.
+type Provisioner struct {
+	log           *zap.Logger
+	githubRepo    string
+	githubBaseURL string
+	selfExePath   string
+	lookupIPFn    func(host string) ([]net.IP, error)
+	httpClient    *http.Client
+	dialSSHClient func(ctx context.Context, addr, user, pass string) (*ssh.Client, error)
+	healthWaitMax time.Duration
+}
+
+// NewProvisioner creates a production-ready VPSProvisioner.
+func NewProvisioner(log *zap.Logger, githubRepo string) *Provisioner {
+	if log == nil {
+		log = zap.NewNop()
+	}
+	repo := strings.TrimSpace(githubRepo)
+	if repo == "" {
+		repo = DefaultGitHubRepo
+	}
+	return &Provisioner{
+		log:           log.Named("provisioner"),
+		githubRepo:    repo,
+		githubBaseURL: "https://github.com",
+		selfExePath:   "/proc/self/exe",
+		lookupIPFn:    net.LookupIP,
+		httpClient:    &http.Client{Timeout: 8 * time.Second},
+		healthWaitMax: 35 * time.Second,
+	}
+}
+
+// SetTestHooks overrides DNS/GitHub/self-binary/timeout hooks for offline unit tests.
+func (p *Provisioner) SetTestHooks(
+	lookupFn func(host string) ([]net.IP, error),
+	githubBaseURL string,
+	selfExePath string,
+	httpClient *http.Client,
+	healthWaitMax time.Duration,
+) {
+	if lookupFn != nil {
+		p.lookupIPFn = lookupFn
+	}
+	if strings.TrimSpace(githubBaseURL) != "" {
+		p.githubBaseURL = strings.TrimRight(strings.TrimSpace(githubBaseURL), "/")
+	}
+	if strings.TrimSpace(selfExePath) != "" {
+		p.selfExePath = selfExePath
+	}
+	if httpClient != nil {
+		p.httpClient = httpClient
+	}
+	if healthWaitMax > 0 {
+		p.healthWaitMax = healthWaitMax
+	}
+}
+
+// PreflightDomain validates the node URL, checks DNS resolution, and rejects Cloudflare Orange Cloud proxies.
+func (p *Provisioner) PreflightDomain(_ context.Context, rawURL string) (PreflightResult, error) {
+	clean := strings.TrimRight(strings.TrimSpace(rawURL), "/")
+	u, err := url.Parse(clean)
+	if err != nil || !strings.EqualFold(u.Scheme, "https") || strings.TrimSpace(u.Hostname()) == "" {
+		return PreflightResult{}, errors.New("node URL must be a valid https:// domain (e.g. https://node7.hxdev.in)")
+	}
+	domain := strings.ToLower(strings.TrimSpace(u.Hostname()))
+	if net.ParseIP(domain) != nil {
+		return PreflightResult{}, errors.New("node URL must use a domain name (not a raw IP) so Caddy can issue a TLS certificate")
+	}
+
+	ips, err := p.lookupIPFn(domain)
+	if err != nil || len(ips) == 0 {
+		return PreflightResult{}, fmt.Errorf("DNS lookup failed for %q: %v", domain, err)
+	}
+	ipStrs := make([]string, 0, len(ips))
+	for _, ip := range ips {
+		ipStrs = append(ipStrs, ip.String())
+		if IsCloudflareProxyIP(ip) {
+			return PreflightResult{
+				NodeURL:     "https://" + domain,
+				Domain:      domain,
+				ResolvedIPs: ipStrs,
+			}, fmt.Errorf("%w (%s resolved to %s)", ErrCloudflareProxiedDNS, domain, ip.String())
+		}
+	}
+	return PreflightResult{
+		NodeURL:     "https://" + domain,
+		Domain:      domain,
+		ResolvedIPs: ipStrs,
+	}, nil
+}
+
+func cleanEnvVal(v string) string {
+	v = strings.ReplaceAll(v, "\r", "")
+	v = strings.ReplaceAll(v, "\n", "")
+	return strings.TrimSpace(v)
+}
+
+// ComputeGoMemLimitMiB picks ~75% of RAM for GOMEMLIMIT cleanly clamped to avoid OOM on tiny VPSes.
+func ComputeGoMemLimitMiB(totalRAMMiB int) int {
+	if totalRAMMiB <= 0 {
+		return 768
+	}
+	limit := (totalRAMMiB * 75) / 100
+	if limit < 320 {
+		limit = 320
+	}
+	return limit
+}
+
+// RenderWorkerEnv builds the clean role-tuned /etc/tg-dirl/tg-dirl.env file for a worker VPS.
+func RenderWorkerEnv(p WorkerEnvParams) string {
+	role := db.NormalizeNodeRole(p.Role)
+	streamAppOnly := "false"
+	minAnchor := 3
+	maxStreams := 32
+	chunkCache := 128
+
+	switch role {
+	case "stream_app":
+		streamAppOnly = "true"
+		minAnchor = 5
+		maxStreams = 48
+		chunkCache = 128
+	case "standby":
+		streamAppOnly = "false"
+		minAnchor = 0
+		maxStreams = 32
+		chunkCache = 32
+	default: // hybrid
+		streamAppOnly = "false"
+		minAnchor = 3
+		maxStreams = 32
+		chunkCache = 128
+	}
+
+	nodeURL := strings.TrimRight(cleanEnvVal(p.NodeURL), "/")
+	nodeID := cleanEnvVal(p.NodeID)
+	if nodeID == "" {
+		if u, err := url.Parse(nodeURL); err == nil && u.Hostname() != "" {
+			nodeID = strings.Split(u.Hostname(), ".")[0]
+		} else {
+			nodeID = "worker"
+		}
+	}
+	brand := cleanEnvVal(p.BrandName)
+	if brand == "" {
+		brand = "AuroraPlay"
+	}
+	adminUser := cleanEnvVal(p.AdminUser)
+	if adminUser == "" {
+		adminUser = "admin"
+	}
+
+	var sb strings.Builder
+	sb.WriteString("PORT=8080\n")
+	sb.WriteString("BOT_MODE=worker\n")
+	sb.WriteString("BOT_POOL_ENABLED=true\n")
+	fmt.Fprintf(&sb, "NODE_ID=%s\n", nodeID)
+	fmt.Fprintf(&sb, "BASE_URL=%s\n", nodeURL)
+	fmt.Fprintf(&sb, "MAIN_BASE_URL=%s\n", strings.TrimRight(cleanEnvVal(p.MainBaseURL), "/"))
+	fmt.Fprintf(&sb, "API_ID=%d\n", p.APIID)
+	fmt.Fprintf(&sb, "API_HASH=%s\n", cleanEnvVal(p.APIHash))
+	fmt.Fprintf(&sb, "SECRET_KEY=%s\n", cleanEnvVal(p.SecretKeyHex))
+	fmt.Fprintf(&sb, "LOG_CHANNEL=%s\n", cleanEnvVal(p.LogChannel))
+	fmt.Fprintf(&sb, "BRAND_NAME=%s\n", brand)
+	fmt.Fprintf(&sb, "STREAM_APP_ONLY=%s\n", streamAppOnly)
+	fmt.Fprintf(&sb, "MIN_ANCHOR_BOTS=%d\n", minAnchor)
+	fmt.Fprintf(&sb, "MAX_CONCURRENT_STREAMS=%d\n", maxStreams)
+	sb.WriteString("MAX_STREAMS_PER_IP=16\n")
+	sb.WriteString("MAX_INFLIGHT_CHUNKS_PER_WORKER=6\n")
+	sb.WriteString("STREAM_PREFETCH_CHUNKS=2\n")
+	fmt.Fprintf(&sb, "CHUNK_CACHE_MB=%d\n", chunkCache)
+	sb.WriteString("TG_FILE_POOL_SIZE=2\n")
+	sb.WriteString("ENABLE_WATCH_PLAYER=true\n")
+	sb.WriteString("ENABLE_BATCH_LINKS=false\n")
+	sb.WriteString("LOG_DROP_AUTHOR=false\n")
+	sb.WriteString("LOG_LEVEL=info\n")
+	sb.WriteString("MAINTENANCE_MODE=false\n")
+	sb.WriteString("USER_RATE_LIMIT_PER_MIN=15\n")
+	sb.WriteString("DATA_DIR=/opt/tg-dirl/data\n")
+	sb.WriteString("SESSION_DIR=/opt/tg-dirl/data/sessions\n")
+	fmt.Fprintf(&sb, "ADMIN_USER=%s\n", adminUser)
+	if cleanEnvVal(p.AdminPassword) != "" {
+		fmt.Fprintf(&sb, "ADMIN_PASSWORD=%s\n", cleanEnvVal(p.AdminPassword))
+	}
+	return sb.String()
+}
+
+// RenderCaddyfile builds a low-latency zero-buffered reverse-proxy Caddyfile for domain -> 127.0.0.1:8080.
+func RenderCaddyfile(domain string, upstreamPort int) string {
+	d := strings.TrimSpace(domain)
+	if upstreamPort <= 0 {
+		upstreamPort = 8080
+	}
+	return fmt.Sprintf(`%s {
+	encode zstd gzip
+	reverse_proxy 127.0.0.1:%d {
+		flush_interval -1
+	}
+}
+`, d, upstreamPort)
+}
+
+// RenderSystemdUnit builds a resilient systemd unit with memory limit tuned cleanly for Go.
+func RenderSystemdUnit(p SystemdUnitParams) string {
+	envFile := strings.TrimSpace(p.EnvFilePath)
+	if envFile == "" {
+		envFile = "/etc/tg-dirl/tg-dirl.env"
+	}
+	binPath := strings.TrimSpace(p.BinaryPath)
+	if binPath == "" {
+		binPath = "/usr/local/bin/tg-dirl"
+	}
+	memMiB := ComputeGoMemLimitMiB(p.TotalRAMMiB)
+	return fmt.Sprintf(`[Unit]
+Description=AuroraPlay Media Streaming Node
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+EnvironmentFile=%s
+Environment=GOMEMLIMIT=%dMiB
+ExecStart=%s
+Restart=always
+RestartSec=3
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target
+`, envFile, memMiB, binPath)
+}
+
+func (p *Provisioner) connectSSH(ctx context.Context, host string, port int, preferredUser, password string) (*ssh.Client, string, error) {
+	if port <= 0 || port > 65535 {
+		port = 22
+	}
+	addr := net.JoinHostPort(strings.TrimSpace(host), strconv.Itoa(port))
+
+	var candidates []string
+	seen := make(map[string]struct{})
+	addUser := func(u string) {
+		u = strings.TrimSpace(u)
+		if u == "" {
+			return
+		}
+		if _, ok := seen[u]; !ok {
+			seen[u] = struct{}{}
+			candidates = append(candidates, u)
+		}
+	}
+	addUser(preferredUser)
+	addUser("ubuntu")
+	addUser("root")
+
+	var lastErr error
+	for _, user := range candidates {
+		if ctx.Err() != nil {
+			return nil, "", ctx.Err()
+		}
+		var cli *ssh.Client
+		var err error
+		if p.dialSSHClient != nil {
+			cli, err = p.dialSSHClient(ctx, addr, user, password)
+		} else {
+			cli, err = dialSSHWithPassword(ctx, addr, user, password)
+		}
+		if err == nil && cli != nil {
+			return cli, user, nil
+		}
+		lastErr = err
+	}
+	return nil, "", fmt.Errorf("SSH authentication failed on %s (tried users %s): %w", addr, strings.Join(candidates, ", "), lastErr)
+}
+
+func dialSSHWithPassword(ctx context.Context, addr, user, password string) (*ssh.Client, error) {
+	cfg := &ssh.ClientConfig{
+		User: user,
+		Auth: []ssh.AuthMethod{
+			ssh.Password(password),
+			ssh.KeyboardInteractive(func(_, _ string, questions []string, _ []bool) ([]string, error) {
+				ans := make([]string, len(questions))
+				for i := range questions {
+					ans[i] = password
+				}
+				return ans, nil
+			}),
+		},
+		HostKeyCallback: ssh.InsecureIgnoreHostKey(), // Intentional: fresh VPS hosts have unknown ephemeral host keys during initial onboarding.
+		Timeout:         defaultSSHTimeout,
+	}
+
+	dialer := net.Dialer{Timeout: defaultSSHTimeout}
+	conn, err := dialer.DialContext(ctx, "tcp", addr)
+	if err != nil {
+		return nil, err
+	}
+	if dl, ok := ctx.Deadline(); ok {
+		_ = conn.SetDeadline(dl)
+	}
+	c, chans, reqs, err := ssh.NewClientConn(conn, addr, cfg)
+	if err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
+	_ = conn.SetDeadline(time.Time{})
+	return ssh.NewClient(c, chans, reqs), nil
+}
+
+func runSSHCommand(ctx context.Context, cli *ssh.Client, needSudo bool, pass, script string) (string, error) {
+	sess, err := cli.NewSession()
+	if err != nil {
+		return "", err
+	}
+	defer sess.Close()
+
+	var stdout, stderr bytes.Buffer
+	sess.Stdout = &stdout
+	sess.Stderr = &stderr
+
+	cmd := script
+	if needSudo {
+		escaped := strings.ReplaceAll(script, `'`, `'"'"'`)
+		cmd = fmt.Sprintf("sudo -S -p '' bash -c '%s'", escaped)
+		sess.Stdin = strings.NewReader(pass + "\n")
+	}
+
+	done := make(chan error, 1)
+	go func() {
+		done <- sess.Run(cmd)
+	}()
+
+	select {
+	case <-ctx.Done():
+		_ = sess.Signal(ssh.SIGKILL)
+		_ = sess.Close()
+		return stdout.String(), ctx.Err()
+	case runErr := <-done:
+		combined := strings.TrimSpace(stdout.String())
+		if errTxt := strings.TrimSpace(stderr.String()); errTxt != "" && combined == "" {
+			combined = errTxt
+		} else if errTxt != "" {
+			combined += "\n" + errTxt
+		}
+		if runErr != nil {
+			return combined, fmt.Errorf("%w: %s", runErr, combined)
+		}
+		return stdout.String(), nil
+	}
+}
+
+func uploadSSHData(ctx context.Context, cli *ssh.Client, needSudo bool, pass, remoteDest string, mode string, data io.Reader) error {
+	if mode == "" {
+		mode = "0644"
+	}
+	rnd := make([]byte, 6)
+	_, _ = rand.Read(rnd)
+	tmpPath := "/tmp/.auroraplay_up_" + hex.EncodeToString(rnd)
+
+	sess, err := cli.NewSession()
+	if err != nil {
+		return err
+	}
+	var stderr bytes.Buffer
+	sess.Stderr = &stderr
+	sess.Stdin = data
+	uploadCmd := fmt.Sprintf("cat > %s", shellQuote(tmpPath))
+	if err := sess.Run(uploadCmd); err != nil {
+		_ = sess.Close()
+		return fmt.Errorf("stream temp upload: %w (%s)", err, strings.TrimSpace(stderr.String()))
+	}
+	_ = sess.Close()
+
+	mvScript := fmt.Sprintf("mkdir -p %s && mv -f %s %s && chmod %s %s",
+		shellQuote(remoteDir(remoteDest)),
+		shellQuote(tmpPath),
+		shellQuote(remoteDest),
+		mode,
+		shellQuote(remoteDest),
+	)
+	_, err = runSSHCommand(ctx, cli, needSudo, pass, mvScript)
+	return err
+}
+
+func remoteDir(p string) string {
+	idx := strings.LastIndexByte(p, '/')
+	if idx <= 0 {
+		return "/"
+	}
+	return p[:idx]
+}
+
+func shellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, `'`, `'"'"'`) + "'"
+}
+
+func detectRemoteHostInfo(ctx context.Context, cli *ssh.Client, needSudo bool, pass string) (arch string, totalRAMMiB int, err error) {
+	out, rErr := runSSHCommand(ctx, cli, needSudo, pass, "uname -m && free -m | awk '/^Mem:/{print $2}'")
+	if rErr != nil {
+		return "", 0, rErr
+	}
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	rawArch := strings.TrimSpace(lines[0])
+	switch rawArch {
+	case "x86_64", "amd64":
+		arch = "amd64"
+	case "aarch64", "arm64":
+		arch = "arm64"
+	default:
+		arch = rawArch
+	}
+	if len(lines) > 1 {
+		if m, pErr := strconv.Atoi(strings.TrimSpace(lines[1])); pErr == nil {
+			totalRAMMiB = m
+		}
+	}
+	return arch, totalRAMMiB, nil
+}
+
+func detectRemoteServiceName(ctx context.Context, cli *ssh.Client, needSudo bool, pass, fallbackRole string) string {
+	out, err := runSSHCommand(ctx, cli, needSudo, pass, "systemctl list-unit-files 'tg-dirl*.service' --no-legend --no-pager 2>/dev/null | awk '{print $1}' | head -n 1")
+	if err == nil {
+		cand := strings.TrimSpace(out)
+		if cand != "" && strings.HasSuffix(cand, ".service") {
+			return cand
+		}
+	}
+	return db.DefaultServiceNameForRole(fallbackRole)
+}
+
+func (p *Provisioner) installBinaryRemote(
+	ctx context.Context,
+	cli *ssh.Client,
+	needSudo bool,
+	pass string,
+	arch string,
+	svcName string,
+) (method string, err error) {
+	if arch != "amd64" && arch != "arm64" {
+		return "", fmt.Errorf("unsupported CPU architecture %q (expected amd64 or arm64)", arch)
+	}
+	assetName := "tg-dirl-linux-" + arch
+	releaseBase := strings.TrimRight(p.githubBaseURL, "/") + "/" + p.githubRepo + "/releases/download/latest"
+	binURL := releaseBase + "/" + assetName
+	sumURL := releaseBase + "/SHA256SUMS.txt"
+
+	// Try direct GitHub Releases latest download + SHA256SUMS verification on VPS first.
+	dlScript := fmt.Sprintf(`set -e
+tmpdir="$(mktemp -d /tmp/tgdirl_rel.XXXXXX)"
+trap 'rm -rf "$tmpdir"' EXIT
+curl -fsSL --retry 2 --connect-timeout 10 %s -o "$tmpdir/SHA256SUMS.txt"
+curl -fsSL --retry 2 --connect-timeout 15 %s -o "$tmpdir/%s"
+(cd "$tmpdir" && grep -E "[[:space:]]%s$" SHA256SUMS.txt | sha256sum -c -)
+systemctl stop %s 2>/dev/null || true
+install -m 0755 "$tmpdir/%s" /usr/local/bin/tg-dirl
+`, shellQuote(sumURL), shellQuote(binURL), assetName, assetName, shellQuote(svcName), assetName)
+
+	if _, dlErr := runSSHCommand(ctx, cli, needSudo, pass, dlScript); dlErr == nil {
+		return "github_release", nil
+	} else if runtime.GOOS != "linux" || runtime.GOARCH != arch {
+		return "", fmt.Errorf("failed downloading %s from %s and local binary (%s/%s) cannot fallback: %w",
+			assetName, releaseBase, runtime.GOOS, runtime.GOARCH, dlErr)
+	}
+
+	// Fallback cleanly when Main itself is Linux matching target arch (before first GitHub Release exists).
+	f, oErr := os.Open(p.selfExePath)
+	if oErr != nil {
+		return "", fmt.Errorf("github download failed and open self binary %s failed: %w", p.selfExePath, oErr)
+	}
+	defer f.Close()
+
+	_, _ = runSSHCommand(ctx, cli, needSudo, pass, fmt.Sprintf("systemctl stop %s 2>/dev/null || true", shellQuote(svcName)))
+	if uErr := uploadSSHData(ctx, cli, needSudo, pass, "/usr/local/bin/tg-dirl", "0755", f); uErr != nil {
+		return "", fmt.Errorf("stream self binary fallback: %w", uErr)
+	}
+	return "self_binary", nil
+}
+
+// ProvisionNode executes the full unattended zero-touch setup pipeline on a fresh Ubuntu/Debian VPS.
+func (p *Provisioner) ProvisionNode(ctx context.Context, req ProvisionRequest, onStep StepCallback) (*ProvisionOutcome, error) {
+	emit := func(key, status, msg string) {
+		if onStep != nil {
+			onStep(key, status, msg)
+		}
+	}
+
+	emit("dns_preflight", "running", "Resolving domain DNS and checking Cloudflare proxy status...")
+	pf, err := p.PreflightDomain(ctx, req.NodeURL)
+	if err != nil {
+		emit("dns_preflight", "failed", err.Error())
+		return nil, err
+	}
+	emit("dns_preflight", "done", fmt.Sprintf("%s -> %s (Grey Cloud OK)", pf.Domain, strings.Join(pf.ResolvedIPs, ", ")))
+
+	emit("ssh_connect", "running", fmt.Sprintf("Dialing SSH on %s:%d...", req.SSHHost, req.SSHPort))
+	cli, connectedUser, err := p.connectSSH(ctx, req.SSHHost, req.SSHPort, req.SSHUser, req.SSHPassword)
+	if err != nil {
+		emit("ssh_connect", "failed", err.Error())
+		return nil, err
+	}
+	defer cli.Close()
+
+	uidOut, _ := runSSHCommand(ctx, cli, false, "", "id -u")
+	needSudo := strings.TrimSpace(uidOut) != "0"
+
+	arch, ramMiB, err := detectRemoteHostInfo(ctx, cli, needSudo, req.SSHPassword)
+	if err != nil {
+		emit("ssh_connect", "failed", "detect OS/arch: "+err.Error())
+		return nil, err
+	}
+	emit("ssh_connect", "done", fmt.Sprintf("Connected as %s (%s, %d MiB RAM)", connectedUser, arch, ramMiB))
+
+	emit("system_prep", "running", "Configuring swap <=3GB, dirs, curl, Caddy, and UFW 80/443...")
+	prepScript := fmt.Sprintf(`set -e
+mkdir -p /opt/tg-dirl/data/sessions /etc/tg-dirl
+chmod 755 /opt/tg-dirl /opt/tg-dirl/data /opt/tg-dirl/data/sessions /etc/tg-dirl
+CUR_SWAP=$(free -m | awk '/^Swap:/{print $2}')
+if [ "${CUR_SWAP:-0}" -lt 512 ] && [ ! -f /swapfile ]; then
+  SWAP_SIZE=2048
+  if [ "$SWAP_SIZE" -gt %d ]; then SWAP_SIZE=%d; fi
+  fallocate -l ${SWAP_SIZE}M /swapfile 2>/dev/null || dd if=/dev/zero of=/swapfile bs=1M count=${SWAP_SIZE} status=none
+  chmod 600 /swapfile && mkswap /swapfile >/dev/null && swapon /swapfile
+  grep -q '/swapfile' /etc/fstab || echo '/swapfile none swap sw 0 0' >> /etc/fstab
+fi
+if command -v apt-get >/dev/null 2>&1; then
+  DEBIAN_FRONTEND=noninteractive apt-get update -qq
+  DEBIAN_FRONTEND=noninteractive apt-get install -y -qq curl ca-certificates gnupg apt-transport-https debian-keyring debian-archive-keyring >/dev/null
+  if ! command -v caddy >/dev/null 2>&1; then
+    if ! DEBIAN_FRONTEND=noninteractive apt-get install -y -qq caddy >/dev/null 2>&1; then
+      curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/gpg.key' | gpg --dearmor -o /usr/share/keyrings/caddy-stable-archive-keyring.gpg --yes
+      curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/debian.deb.txt' > /etc/apt/sources.list.d/caddy-stable.list
+      apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq caddy >/dev/null
+    fi
+  fi
+fi
+if command -v ufw >/dev/null 2>&1; then
+  if ufw status 2>/dev/null | grep -qi "Status: active"; then
+    ufw allow 22/tcp >/dev/null || true
+    ufw allow 80/tcp >/dev/null || true
+    ufw allow 443/tcp >/dev/null || true
+  fi
+fi
+`, maxSwapMiB, maxSwapMiB)
+
+	if _, pErr := runSSHCommand(ctx, cli, needSudo, req.SSHPassword, prepScript); pErr != nil {
+		emit("system_prep", "failed", pErr.Error())
+		return nil, pErr
+	}
+	emit("system_prep", "done", "Prepared directories, swap, Caddy, and UFW rules")
+
+	svcName := db.DefaultServiceNameForRole(req.Role)
+	emit("binary_install", "running", fmt.Sprintf("Installing tg-dirl-linux-%s (GitHub Releases latest)...", arch))
+	installMethod, err := p.installBinaryRemote(ctx, cli, needSudo, req.SSHPassword, arch, svcName)
+	if err != nil {
+		emit("binary_install", "failed", err.Error())
+		return nil, err
+	}
+	emit("binary_install", "done", fmt.Sprintf("Installed /usr/local/bin/tg-dirl via %s (%s)", installMethod, arch))
+
+	emit("config_caddy_systemd", "running", fmt.Sprintf("Writing env, Caddyfile (%s), and %s...", pf.Domain, svcName))
+	envParams := req.Env
+	envParams.NodeURL = pf.NodeURL
+	envParams.Role = req.Role
+	envContent := RenderWorkerEnv(envParams)
+	if err := uploadSSHData(ctx, cli, needSudo, req.SSHPassword, "/etc/tg-dirl/tg-dirl.env", "0600", strings.NewReader(envContent)); err != nil {
+		emit("config_caddy_systemd", "failed", "write env: "+err.Error())
+		return nil, err
+	}
+	caddyContent := RenderCaddyfile(pf.Domain, 8080)
+	if err := uploadSSHData(ctx, cli, needSudo, req.SSHPassword, "/etc/caddy/Caddyfile", "0644", strings.NewReader(caddyContent)); err != nil {
+		emit("config_caddy_systemd", "failed", "write Caddyfile: "+err.Error())
+		return nil, err
+	}
+	unitContent := RenderSystemdUnit(SystemdUnitParams{
+		ServiceName: svcName,
+		EnvFilePath: "/etc/tg-dirl/tg-dirl.env",
+		BinaryPath:  "/usr/local/bin/tg-dirl",
+		TotalRAMMiB: ramMiB,
+	})
+	if err := uploadSSHData(ctx, cli, needSudo, req.SSHPassword, "/etc/systemd/system/"+svcName, "0644", strings.NewReader(unitContent)); err != nil {
+		emit("config_caddy_systemd", "failed", "write systemd unit: "+err.Error())
+		return nil, err
+	}
+
+	startScript := fmt.Sprintf(`set -e
+systemctl daemon-reload
+systemctl enable --now %s
+systemctl enable caddy >/dev/null 2>&1 || true
+systemctl reload caddy || systemctl restart caddy
+`, shellQuote(svcName))
+	if _, sErr := runSSHCommand(ctx, cli, needSudo, req.SSHPassword, startScript); sErr != nil {
+		emit("config_caddy_systemd", "failed", "start services: "+sErr.Error())
+		return nil, sErr
+	}
+	emit("config_caddy_systemd", "done", fmt.Sprintf("Started %s & Caddy reverse proxy", svcName))
+
+	emit("health_gate", "running", "Verifying local 127.0.0.1:8080/healthz and public HTTPS TLS...")
+	localHZ, err := p.waitLocalHealthz(ctx, cli, needSudo, req.SSHPassword)
+	if err != nil {
+		logs, _ := runSSHCommand(ctx, cli, needSudo, req.SSHPassword, fmt.Sprintf("journalctl -u %s -n 25 --no-pager 2>&1 || true", shellQuote(svcName)))
+		msg := fmt.Sprintf("local healthz failed: %v\nRecent logs:\n%s", err, logs)
+		emit("health_gate", "failed", msg)
+		return nil, errors.New(msg)
+	}
+
+	pubHZ, pubErr := p.VerifyPublicHealthz(ctx, pf.NodeURL)
+	if pubErr != nil {
+		fwErr := fmt.Errorf("%w (%v)", ErrCloudFirewallBlocked, pubErr)
+		emit("health_gate", "warning", fwErr.Error())
+		return &ProvisionOutcome{
+			NodeURL:     pf.NodeURL,
+			SSHUser:     connectedUser,
+			ServiceName: svcName,
+			Arch:        arch,
+			Version:     localHZ.Version,
+			Commit:      localHZ.Commit,
+			LocalMethod: installMethod,
+		}, fwErr
+	}
+
+	ver := pubHZ.Version
+	if ver == "" {
+		ver = localHZ.Version
+	}
+	commit := pubHZ.Commit
+	if commit == "" {
+		commit = localHZ.Commit
+	}
+	emit("health_gate", "done", fmt.Sprintf("Healthy! v%s (%s) over HTTPS", ver, commit))
+	return &ProvisionOutcome{
+		NodeURL:     pf.NodeURL,
+		SSHUser:     connectedUser,
+		ServiceName: svcName,
+		Arch:        arch,
+		Version:     ver,
+		Commit:      commit,
+		LocalMethod: installMethod,
+	}, nil
+}
+
+func (p *Provisioner) waitLocalHealthz(ctx context.Context, cli *ssh.Client, needSudo bool, pass string) (HealthzPayload, error) {
+	deadline := time.Now().Add(15 * time.Second)
+	var lastErr error
+	for time.Now().Before(deadline) {
+		out, err := runSSHCommand(ctx, cli, needSudo, pass, "curl -fsS --max-time 3 http://127.0.0.1:8080/healthz")
+		if err == nil {
+			var hz HealthzPayload
+			if jErr := json.Unmarshal([]byte(strings.TrimSpace(out)), &hz); jErr == nil && hz.Status != "" {
+				return hz, nil
+			}
+		} else {
+			lastErr = err
+		}
+		select {
+		case <-ctx.Done():
+			return HealthzPayload{}, ctx.Err()
+		case <-time.After(1200 * time.Millisecond):
+		}
+	}
+	if lastErr == nil {
+		lastErr = errors.New("timeout waiting for 127.0.0.1:8080/healthz")
+	}
+	return HealthzPayload{}, lastErr
+}
+
+// VerifyPublicHealthz checks https://<domain>/healthz using Go's UA so firewall/TLS readiness is verified end-to-end.
+func (p *Provisioner) VerifyPublicHealthz(ctx context.Context, nodeURL string) (HealthzPayload, error) {
+	waitMax := p.healthWaitMax
+	if waitMax <= 0 {
+		waitMax = 35 * time.Second
+	}
+	deadline := time.Now().Add(waitMax)
+	target := strings.TrimRight(strings.TrimSpace(nodeURL), "/") + "/healthz"
+	var lastErr error
+
+	for {
+		reqCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
+		req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, target, nil)
+		if err == nil {
+			req.Header.Set("User-Agent", "Go-http-client/1.1")
+			resp, rErr := p.httpClient.Do(req)
+			if rErr == nil {
+				var hz HealthzPayload
+				dErr := json.NewDecoder(resp.Body).Decode(&hz)
+				_ = resp.Body.Close()
+				cancel()
+				if resp.StatusCode == http.StatusOK && dErr == nil && hz.Status != "" {
+					return hz, nil
+				}
+				lastErr = fmt.Errorf("HTTP %d from %s", resp.StatusCode, target)
+			} else {
+				cancel()
+				lastErr = rErr
+			}
+		} else {
+			cancel()
+			lastErr = err
+		}
+
+		if time.Now().After(deadline) {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			return HealthzPayload{}, ctx.Err()
+		case <-time.After(2 * time.Second):
+		}
+	}
+	return HealthzPayload{}, lastErr
+}
+
+// UpgradeNodeFromGitHub downloads GitHub Releases `latest` for the node's architecture, verifies SHA256,
+// restarts systemd, and verifies local /healthz returns cleanly.
+func (p *Provisioner) UpgradeNodeFromGitHub(ctx context.Context, node db.ClusterVPSNode, sshPass string) (HealthzPayload, string, error) {
+	cli, _, err := p.connectSSH(ctx, node.SSHHost, node.SSHPort, node.SSHUser, sshPass)
+	if err != nil {
+		return HealthzPayload{}, "", err
+	}
+	defer cli.Close()
+
+	uidOut, _ := runSSHCommand(ctx, cli, false, "", "id -u")
+	needSudo := strings.TrimSpace(uidOut) != "0"
+
+	arch, _, err := detectRemoteHostInfo(ctx, cli, needSudo, sshPass)
+	if err != nil {
+		return HealthzPayload{}, "", err
+	}
+	svcName := strings.TrimSpace(node.ServiceName)
+	if svcName == "" {
+		svcName = detectRemoteServiceName(ctx, cli, needSudo, sshPass, node.Role)
+	}
+	method, err := p.installBinaryRemote(ctx, cli, needSudo, sshPass, arch, svcName)
+	if err != nil {
+		return HealthzPayload{}, "", err
+	}
+	if _, rErr := runSSHCommand(ctx, cli, needSudo, sshPass, fmt.Sprintf("systemctl restart %s", shellQuote(svcName))); rErr != nil {
+		return HealthzPayload{}, "", rErr
+	}
+	hz, hErr := p.waitLocalHealthz(ctx, cli, needSudo, sshPass)
+	if hErr != nil {
+		return HealthzPayload{}, method, hErr
+	}
+	return hz, svcName, nil
+}
+
+// RestartNodeService restarts the AuroraPlay systemd unit on node and waits for local /healthz.
+func (p *Provisioner) RestartNodeService(ctx context.Context, node db.ClusterVPSNode, sshPass string) (HealthzPayload, string, error) {
+	cli, _, err := p.connectSSH(ctx, node.SSHHost, node.SSHPort, node.SSHUser, sshPass)
+	if err != nil {
+		return HealthzPayload{}, "", err
+	}
+	defer cli.Close()
+
+	uidOut, _ := runSSHCommand(ctx, cli, false, "", "id -u")
+	needSudo := strings.TrimSpace(uidOut) != "0"
+
+	svcName := strings.TrimSpace(node.ServiceName)
+	if svcName == "" {
+		svcName = detectRemoteServiceName(ctx, cli, needSudo, sshPass, node.Role)
+	}
+	if _, rErr := runSSHCommand(ctx, cli, needSudo, sshPass, fmt.Sprintf("systemctl restart %s", shellQuote(svcName))); rErr != nil {
+		return HealthzPayload{}, svcName, rErr
+	}
+	hz, hErr := p.waitLocalHealthz(ctx, cli, needSudo, sshPass)
+	return hz, svcName, hErr
+}
+
+// FetchNodeServiceLogs tails the last N lines of journald logs for the node's service.
+func (p *Provisioner) FetchNodeServiceLogs(ctx context.Context, node db.ClusterVPSNode, sshPass string, lines int) (string, error) {
+	if lines <= 0 {
+		lines = 100
+	}
+	if lines > 400 {
+		lines = 400
+	}
+	cli, _, err := p.connectSSH(ctx, node.SSHHost, node.SSHPort, node.SSHUser, sshPass)
+	if err != nil {
+		return "", err
+	}
+	defer cli.Close()
+
+	uidOut, _ := runSSHCommand(ctx, cli, false, "", "id -u")
+	needSudo := strings.TrimSpace(uidOut) != "0"
+	svcName := strings.TrimSpace(node.ServiceName)
+	if svcName == "" {
+		svcName = detectRemoteServiceName(ctx, cli, needSudo, sshPass, node.Role)
+	}
+	out, err := runSSHCommand(ctx, cli, needSudo, sshPass, fmt.Sprintf("journalctl -u %s -n %d --no-pager 2>&1", shellQuote(svcName), lines))
+	if err != nil && out == "" {
+		return "", err
+	}
+	return out, nil
+}

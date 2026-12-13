@@ -19,6 +19,7 @@ type ClusterBotRecord struct {
 	LastNode       string     `json:"last_node,omitempty"`
 	LeaseExpiresAt *time.Time `json:"lease_expires_at,omitempty"`
 	Enabled        bool       `json:"enabled"`
+	PromoStatus    string     `json:"promo_status,omitempty"`
 	Notes          string     `json:"notes,omitempty"`
 	CreatedAt      time.Time  `json:"created_at"`
 	UpdatedAt      time.Time  `json:"updated_at"`
@@ -39,14 +40,19 @@ func (s *Store) UpsertClusterBotToken(ctx context.Context, rec ClusterBotRecord)
 		return errors.New("bot_id and encrypted_token are required")
 	}
 	pinned := normPoolNodeURL(rec.PinnedNode)
+	promoStatus := strings.TrimSpace(rec.PromoStatus)
+	if promoStatus == "" {
+		promoStatus = "ready"
+	}
 	_, err := s.pool.Exec(ctx, `
-INSERT INTO cluster_bot_tokens (bot_id, username, encrypted_token, pinned_node, enabled, notes, updated_at)
-VALUES ($1, $2, $3, $4, $5, $6, NOW())
+INSERT INTO cluster_bot_tokens (bot_id, username, encrypted_token, pinned_node, enabled, promo_status, notes, updated_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7, NOW())
 ON CONFLICT (bot_id) DO UPDATE SET
 	username = CASE WHEN EXCLUDED.username <> '' THEN EXCLUDED.username ELSE cluster_bot_tokens.username END,
 	encrypted_token = EXCLUDED.encrypted_token,
-	pinned_node = CASE WHEN $7 THEN EXCLUDED.pinned_node ELSE cluster_bot_tokens.pinned_node END,
+	pinned_node = CASE WHEN $8 THEN EXCLUDED.pinned_node ELSE cluster_bot_tokens.pinned_node END,
 	enabled = EXCLUDED.enabled,
+	promo_status = CASE WHEN $9 <> '' THEN EXCLUDED.promo_status ELSE cluster_bot_tokens.promo_status END,
 	notes = CASE WHEN EXCLUDED.notes <> '' THEN EXCLUDED.notes ELSE cluster_bot_tokens.notes END,
 	updated_at = NOW()`,
 		botID,
@@ -54,8 +60,10 @@ ON CONFLICT (bot_id) DO UPDATE SET
 		rec.EncryptedToken,
 		pinned,
 		rec.Enabled,
+		promoStatus,
 		strings.TrimSpace(rec.Notes),
 		pinned != "",
+		strings.TrimSpace(rec.PromoStatus),
 	)
 	return err
 }
@@ -66,7 +74,7 @@ func (s *Store) ListClusterBotTokens(ctx context.Context) ([]ClusterBotRecord, e
 		return nil, nil
 	}
 	rows, err := s.pool.Query(ctx, `
-SELECT bot_id, username, encrypted_token, pinned_node, leased_node, last_node, lease_expires_at, enabled, notes, created_at, updated_at
+SELECT bot_id, username, encrypted_token, pinned_node, leased_node, last_node, lease_expires_at, enabled, promo_status, notes, created_at, updated_at
 FROM cluster_bot_tokens
 ORDER BY bot_id ASC`)
 	if err != nil {
@@ -79,7 +87,7 @@ ORDER BY bot_id ASC`)
 		var r ClusterBotRecord
 		if err := rows.Scan(
 			&r.BotID, &r.Username, &r.EncryptedToken, &r.PinnedNode,
-			&r.LeasedNode, &r.LastNode, &r.LeaseExpiresAt, &r.Enabled, &r.Notes,
+			&r.LeasedNode, &r.LastNode, &r.LeaseExpiresAt, &r.Enabled, &r.PromoStatus, &r.Notes,
 			&r.CreatedAt, &r.UpdatedAt,
 		); err != nil {
 			return out, err
@@ -96,11 +104,11 @@ func (s *Store) GetClusterBotToken(ctx context.Context, botID string) (*ClusterB
 	}
 	var r ClusterBotRecord
 	err := s.pool.QueryRow(ctx, `
-SELECT bot_id, username, encrypted_token, pinned_node, leased_node, last_node, lease_expires_at, enabled, notes, created_at, updated_at
+SELECT bot_id, username, encrypted_token, pinned_node, leased_node, last_node, lease_expires_at, enabled, promo_status, notes, created_at, updated_at
 FROM cluster_bot_tokens
 WHERE bot_id = $1`, strings.TrimSpace(botID)).Scan(
 		&r.BotID, &r.Username, &r.EncryptedToken, &r.PinnedNode,
-		&r.LeasedNode, &r.LastNode, &r.LeaseExpiresAt, &r.Enabled, &r.Notes,
+		&r.LeasedNode, &r.LastNode, &r.LeaseExpiresAt, &r.Enabled, &r.PromoStatus, &r.Notes,
 		&r.CreatedAt, &r.UpdatedAt,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -180,7 +188,7 @@ func (s *Store) AcquireBotLeases(ctx context.Context, nodeURL string, count int,
 	defer func() { _ = tx.Rollback(ctx) }()
 
 	rows, err := tx.Query(ctx, `
-SELECT bot_id, username, encrypted_token, pinned_node, leased_node, last_node, lease_expires_at, enabled, notes, created_at, updated_at
+SELECT bot_id, username, encrypted_token, pinned_node, leased_node, last_node, lease_expires_at, enabled, promo_status, notes, created_at, updated_at
 FROM cluster_bot_tokens
 WHERE enabled = TRUE
   AND (pinned_node = '' OR pinned_node = $1)
@@ -200,7 +208,7 @@ FOR UPDATE SKIP LOCKED`, target, nowUTC, count)
 		var r ClusterBotRecord
 		if sErr := rows.Scan(
 			&r.BotID, &r.Username, &r.EncryptedToken, &r.PinnedNode,
-			&r.LeasedNode, &r.LastNode, &r.LeaseExpiresAt, &r.Enabled, &r.Notes,
+			&r.LeasedNode, &r.LastNode, &r.LeaseExpiresAt, &r.Enabled, &r.PromoStatus, &r.Notes,
 			&r.CreatedAt, &r.UpdatedAt,
 		); sErr != nil {
 			rows.Close()

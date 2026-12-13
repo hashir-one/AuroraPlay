@@ -23,6 +23,7 @@ import (
 	"tg-dirl/internal/config"
 	tgcrypto "tg-dirl/internal/crypto"
 	"tg-dirl/internal/db"
+	"tg-dirl/internal/provisioner"
 	"tg-dirl/internal/server"
 	"tg-dirl/internal/state"
 	"tg-dirl/internal/stream"
@@ -219,6 +220,12 @@ func runServer(envPath string) error {
 			httpSrv.AttachBotPoolController(botCtrl)
 			botCtrl.Start(ctx)
 			log.Info("Central Dynamic Bot Pool Controller enabled")
+		}
+		if pgStore != nil {
+			promoterSvc := tginternal.NewPromoterService(cfg.APIID, cfg.APIHash, cfg.SecretKey, pgStore, log)
+			vpsProv := provisioner.NewProvisioner(log, provisioner.DefaultGitHubRepo)
+			httpSrv.AttachOnboarding(pgStore, promoterSvc, vpsProv)
+			log.Info("Zero-Touch Onboarding & VPS Fleet Manager enabled")
 		}
 		nodePool.Start(ctx)
 		h := bot.NewHandler(cfg, log, pool, resolver, signer, httpSrv, st, nodePool, dispatcher)

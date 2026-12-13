@@ -108,7 +108,10 @@ type Server struct {
 	activeWatchStreams atomic.Int64
 	activeDownloads    atomic.Int64
 	botCtrl            *state.BotPoolController
-	bytesServed     atomic.Int64
+	onboardStore       OnboardingStore
+	promoter           PromoterClient
+	provisioner        VPSProvisionerClient
+	bytesServed        atomic.Int64
 	totalRequests   atomic.Int64
 
 	ipMu      sync.Mutex
@@ -198,6 +201,7 @@ func NewServerWithStreamer(
 	adminMux.HandleFunc("GET /api/app-users", s.requireAdmin(s.handleAdminListAppUsers))
 	adminMux.HandleFunc("POST /api/app-users/{username}/toggle", s.requireAdmin(s.handleAdminToggleAppUser))
 	s.registerBotPoolRoutes(mux, adminMux)
+	s.registerOnboardingRoutes(adminMux)
 	s.adminMux = adminMux
 
 	// AuroraPlay native Android catalog & sync endpoints

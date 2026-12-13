@@ -399,7 +399,47 @@ BEGIN
 	CREATE INDEX IF NOT EXISTS idx_tg_catalog_titles_trgm_genres ON tg_catalog_titles USING GIN (genres gin_trgm_ops);
 EXCEPTION WHEN OTHERS THEN
 	NULL;
-END $$;`
+END $$;
+
+CREATE TABLE IF NOT EXISTS cluster_vps_nodes (
+	node_url TEXT PRIMARY KEY,
+	ssh_host TEXT NOT NULL DEFAULT '',
+	ssh_port INT NOT NULL DEFAULT 22,
+	ssh_user TEXT NOT NULL DEFAULT 'root',
+	encrypted_ssh_pass TEXT NOT NULL DEFAULT '',
+	role TEXT NOT NULL DEFAULT 'hybrid',
+	service_name TEXT NOT NULL DEFAULT 'tg-dirl.service',
+	arch TEXT NOT NULL DEFAULT 'amd64',
+	installed_commit TEXT NOT NULL DEFAULT '',
+	installed_version TEXT NOT NULL DEFAULT '',
+	status TEXT NOT NULL DEFAULT 'pending',
+	last_error TEXT NOT NULL DEFAULT '',
+	provisioned_at TIMESTAMPTZ NULL,
+	updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS tg_promoter_state (
+	id SMALLINT PRIMARY KEY DEFAULT 1,
+	encrypted_session TEXT NOT NULL DEFAULT '',
+	owner_tg_user_id BIGINT NOT NULL DEFAULT 0,
+	owner_username TEXT NOT NULL DEFAULT '',
+	phone_masked TEXT NOT NULL DEFAULT '',
+	session_created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+	updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS tg_onboarding_jobs (
+	job_id TEXT PRIMARY KEY,
+	job_type TEXT NOT NULL DEFAULT '',
+	status TEXT NOT NULL DEFAULT 'queued',
+	payload_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+	steps_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+	last_error TEXT NOT NULL DEFAULT '',
+	created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+	updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+ALTER TABLE cluster_bot_tokens ADD COLUMN IF NOT EXISTS promo_status TEXT NOT NULL DEFAULT 'ready';`
 	_, err := s.pool.Exec(ctx, ddl)
 	return err
 }

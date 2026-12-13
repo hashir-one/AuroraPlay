@@ -1,0 +1,615 @@
+package server
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"go.uber.org/zap"
+
+	"tg-dirl/internal/config"
+	tgcrypto "tg-dirl/internal/crypto"
+	"tg-dirl/internal/db"
+	"tg-dirl/internal/provisioner"
+	"tg-dirl/internal/state"
+	tginternal "tg-dirl/internal/tg"
+)
+
+type memFullOnboardingStore struct {
+	mu      sync.Mutex
+	bots    map[string]db.ClusterBotRecord
+	nodes   map[string]db.ClusterVPSNode
+	jobs    map[string]db.OnboardingJob
+	sources []db.CatalogSource
+}
+
+func newMemOnboardingStore() *memFullOnboardingStore {
+	return &memFullOnboardingStore{
+		bots:  make(map[string]db.ClusterBotRecord),
+		nodes: make(map[string]db.ClusterVPSNode),
+		jobs:  make(map[string]db.OnboardingJob),
+		sources: []db.CatalogSource{
+			{SourceID: 1, ChannelID: 555666777, Title: "Movies Archive", ChannelRef: "-100555666777"},
+		},
+	}
+}
+
+func (m *memFullOnboardingStore) UpsertClusterBotToken(_ context.Context, rec db.ClusterBotRecord) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if rec.PromoStatus == "" {
+		rec.PromoStatus = "ready"
+	}
+	now := time.Now().UTC()
+	rec.CreatedAt = now
+	rec.UpdatedAt = now
+	m.bots[rec.BotID] = rec
+	return nil
+}
+
+func (m *memFullOnboardingStore) ListClusterBotTokens(_ context.Context) ([]db.ClusterBotRecord, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]db.ClusterBotRecord, 0, len(m.bots))
+	for _, b := range m.bots {
+		out = append(out, b)
+	}
+	return out, nil
+}
+
+func (m *memFullOnboardingStore) GetClusterBotToken(_ context.Context, botID string) (*db.ClusterBotRecord, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	b, ok := m.bots[botID]
+	if !ok {
+		return nil, nil
+	}
+	cp := b
+	return &cp, nil
+}
+
+func (m *memFullOnboardingStore) DeleteClusterBotToken(_ context.Context, botID string) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	_, ok := m.bots[botID]
+	delete(m.bots, botID)
+	return ok, nil
+}
+
+func (m *memFullOnboardingStore) SetClusterBotEnabled(_ context.Context, botID string, enabled bool) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	b, ok := m.bots[botID]
+	if !ok {
+		return false, nil
+	}
+	b.Enabled = enabled
+	m.bots[botID] = b
+	return true, nil
+}
+
+func (m *memFullOnboardingStore) SetClusterBotPinnedNode(_ context.Context, botID, pinnedNode string) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	b, ok := m.bots[botID]
+	if !ok {
+		return false, nil
+	}
+	b.PinnedNode = pinnedNode
+	m.bots[botID] = b
+	return true, nil
+}
+
+func (m *memFullOnboardingStore) AcquireBotLeases(_ context.Context, _ string, _ int, _ time.Duration, _ time.Time) ([]db.ClusterBotRecord, error) {
+	return nil, nil
+}
+
+func (m *memFullOnboardingStore) RenewNodeBotLeases(_ context.Context, _ string, _ []string, _ time.Duration, _ time.Time) error {
+	return nil
+}
+
+func (m *memFullOnboardingStore) ReleaseBotLease(_ context.Context, _, _ string) error {
+	return nil
+}
+
+func (m *memFullOnboardingStore) ExpireStaleBotLeases(_ context.Context, _ time.Time) (int64, error) {
+	return 0, nil
+}
+
+func (m *memFullOnboardingStore) UpsertClusterVPSNode(_ context.Context, rec db.ClusterVPSNode) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if prev, ok := m.nodes[rec.NodeURL]; ok && rec.EncryptedSSHPass == "" {
+		rec.EncryptedSSHPass = prev.EncryptedSSHPass
+	}
+	rec.UpdatedAt = time.Now().UTC()
+	m.nodes[rec.NodeURL] = rec
+	return nil
+}
+
+func (m *memFullOnboardingStore) ListClusterVPSNodes(_ context.Context) ([]db.ClusterVPSNode, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]db.ClusterVPSNode, 0, len(m.nodes))
+	for _, n := range m.nodes {
+		out = append(out, n)
+	}
+	return out, nil
+}
+
+func (m *memFullOnboardingStore) ListClusterVPSNodeViews(ctx context.Context) ([]db.ClusterVPSNodeView, error) {
+	nodes, err := m.ListClusterVPSNodes(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]db.ClusterVPSNodeView, 0, len(nodes))
+	for _, n := range nodes {
+		out = append(out, n.View())
+	}
+	return out, nil
+}
+
+func (m *memFullOnboardingStore) GetClusterVPSNode(_ context.Context, nodeURL string) (*db.ClusterVPSNode, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	n, ok := m.nodes[nodeURL]
+	if !ok {
+		return nil, nil
+	}
+	cp := n
+	return &cp, nil
+}
+
+func (m *memFullOnboardingStore) UpdateClusterVPSNodeStatus(_ context.Context, nodeURL, status, commit, ver, lastErr string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	n, ok := m.nodes[nodeURL]
+	if !ok {
+		return nil
+	}
+	if status != "" {
+		n.Status = status
+	}
+	if commit != "" {
+		n.InstalledCommit = commit
+	}
+	if ver != "" {
+		n.InstalledVersion = ver
+	}
+	n.LastError = lastErr
+	n.UpdatedAt = time.Now().UTC()
+	m.nodes[nodeURL] = n
+	return nil
+}
+
+func (m *memFullOnboardingStore) DeleteClusterVPSNode(_ context.Context, nodeURL string) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	_, ok := m.nodes[nodeURL]
+	delete(m.nodes, nodeURL)
+	return ok, nil
+}
+
+func (m *memFullOnboardingStore) CreateOnboardingJob(_ context.Context, job db.OnboardingJob) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	now := time.Now().UTC()
+	job.CreatedAt = now
+	job.UpdatedAt = now
+	m.jobs[job.JobID] = job
+	return nil
+}
+
+func (m *memFullOnboardingStore) UpdateOnboardingJob(_ context.Context, job db.OnboardingJob) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	prev := m.jobs[job.JobID]
+	job.CreatedAt = prev.CreatedAt
+	if len(job.PayloadJSON) == 0 {
+		job.PayloadJSON = prev.PayloadJSON
+	}
+	job.UpdatedAt = time.Now().UTC()
+	m.jobs[job.JobID] = job
+	return nil
+}
+
+func (m *memFullOnboardingStore) GetOnboardingJob(_ context.Context, jobID string) (*db.OnboardingJob, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	j, ok := m.jobs[jobID]
+	if !ok {
+		return nil, nil
+	}
+	cp := j
+	return &cp, nil
+}
+
+func (m *memFullOnboardingStore) ListOnboardingJobs(_ context.Context, limit int) ([]db.OnboardingJob, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]db.OnboardingJob, 0, len(m.jobs))
+	for _, j := range m.jobs {
+		out = append(out, j)
+		if limit > 0 && len(out) >= limit {
+			break
+		}
+	}
+	return out, nil
+}
+
+func (m *memFullOnboardingStore) MarkBotsPromoStatus(_ context.Context, botIDs []string, promoStatus string, enabled bool) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, id := range botIDs {
+		if b, ok := m.bots[id]; ok {
+			b.PromoStatus = promoStatus
+			b.Enabled = enabled
+			m.bots[id] = b
+		}
+	}
+	return nil
+}
+
+func (m *memFullOnboardingStore) ListPendingPromoBots(_ context.Context) ([]db.ClusterBotRecord, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []db.ClusterBotRecord
+	for _, b := range m.bots {
+		if b.PromoStatus == "pending_promo" {
+			out = append(out, b)
+		}
+	}
+	return out, nil
+}
+
+func (m *memFullOnboardingStore) ListCatalogSources(_ context.Context) ([]db.CatalogSource, error) {
+	return m.sources, nil
+}
+
+type fakePromoterClient struct {
+	mu           sync.Mutex
+	linked       bool
+	freshBlocked bool
+	chats        []tginternal.AdminChatTarget
+}
+
+func (f *fakePromoterClient) Status(_ context.Context) (db.PromoterStatusView, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if !f.linked {
+		return db.PromoterStatusView{Linked: false}, nil
+	}
+	return db.PromoterStatusView{
+		Linked:        true,
+		OwnerTGUserID: 2139560486,
+		OwnerUsername: "hashir",
+		PhoneMasked:   "+91******3210",
+		Aged24hReady:  true,
+	}, nil
+}
+
+func (f *fakePromoterClient) Disconnect(_ context.Context) error {
+	f.mu.Lock()
+	f.linked = false
+	f.mu.Unlock()
+	return nil
+}
+
+func (f *fakePromoterClient) StartPhoneAuth(_ context.Context, _ string) (tginternal.AuthFlowStatus, error) {
+	return tginternal.AuthFlowStatus{Stage: "awaiting_code"}, nil
+}
+
+func (f *fakePromoterClient) SubmitCode(_ context.Context, _ string) (tginternal.AuthFlowStatus, error) {
+	f.mu.Lock()
+	f.linked = true
+	f.mu.Unlock()
+	return tginternal.AuthFlowStatus{
+		Stage:  "linked",
+		Status: db.PromoterStatusView{Linked: true, OwnerUsername: "hashir"},
+	}, nil
+}
+
+func (f *fakePromoterClient) SubmitPassword(_ context.Context, _ string) (tginternal.AuthFlowStatus, error) {
+	return tginternal.AuthFlowStatus{Stage: "linked"}, nil
+}
+
+func (f *fakePromoterClient) ImportSessionJSON(_ context.Context, _ []byte, _ *time.Time, _ bool) (db.PromoterStatusView, error) {
+	f.mu.Lock()
+	f.linked = true
+	f.mu.Unlock()
+	return db.PromoterStatusView{Linked: true, Aged24hReady: true}, nil
+}
+
+func (f *fakePromoterClient) ListAdminChats(_ context.Context) ([]tginternal.AdminChatTarget, error) {
+	return f.chats, nil
+}
+
+func (f *fakePromoterClient) ResolveTokens(_ context.Context, tokens []string) []tginternal.ResolvedBot {
+	var out []tginternal.ResolvedBot
+	for i, tok := range tokens {
+		id, _ := tgcrypto.ParseBotIDFromToken(tok)
+		out = append(out, tginternal.ResolvedBot{
+			Token:    tok,
+			BotID:    id,
+			Username: fmt.Sprintf("worker_bot_%d", i+1),
+			Valid:    true,
+		})
+	}
+	return out
+}
+
+func (f *fakePromoterClient) PromoteBotsInChats(_ context.Context, chatRefs []string, bots []tginternal.ResolvedBot, _ time.Duration) (*tginternal.MultiChatPromoResult, error) {
+	f.mu.Lock()
+	blocked := f.freshBlocked
+	f.mu.Unlock()
+
+	res := &tginternal.MultiChatPromoResult{}
+	for i, ref := range chatRefs {
+		res.ResolvedChats = append(res.ResolvedChats, tginternal.AdminChatTarget{Title: "Chat " + ref})
+		_ = i
+	}
+	for i, b := range bots {
+		if blocked && i > 0 {
+			res.FreshSessionBlocked = true
+			res.PendingPromoBotIDs = append(res.PendingPromoBotIDs, b.BotID)
+		} else {
+			res.PromotedBotIDs = append(res.PromotedBotIDs, b.BotID)
+		}
+	}
+	return res, nil
+}
+
+type fakeVPSProvisioner struct {
+	mu              sync.Mutex
+	firewallBlocked bool
+}
+
+func (p *fakeVPSProvisioner) PreflightDomain(_ context.Context, rawURL string) (provisioner.PreflightResult, error) {
+	return provisioner.PreflightResult{NodeURL: rawURL, Domain: "node7.hxdev.in", ResolvedIPs: []string{"129.154.50.10"}}, nil
+}
+
+func (p *fakeVPSProvisioner) ProvisionNode(_ context.Context, req provisioner.ProvisionRequest, onStep provisioner.StepCallback) (*provisioner.ProvisionOutcome, error) {
+	for _, s := range []string{"dns_preflight", "ssh_connect", "system_prep", "binary_install", "config_caddy_systemd"} {
+		onStep(s, "done", "ok")
+	}
+	p.mu.Lock()
+	blocked := p.firewallBlocked
+	p.mu.Unlock()
+	if blocked {
+		onStep("health_gate", "warning", "firewall waiting")
+		return &provisioner.ProvisionOutcome{
+			NodeURL: req.NodeURL, SSHUser: "root", ServiceName: "tg-dirl.service", Arch: "amd64", Version: "2.3.1", Commit: "deadbee",
+		}, provisioner.ErrCloudFirewallBlocked
+	}
+	onStep("health_gate", "done", "Healthy!")
+	return &provisioner.ProvisionOutcome{
+		NodeURL: req.NodeURL, SSHUser: "root", ServiceName: "tg-dirl.service", Arch: "amd64", Version: "2.3.1", Commit: "deadbee",
+	}, nil
+}
+
+func (p *fakeVPSProvisioner) VerifyPublicHealthz(_ context.Context, nodeURL string) (provisioner.HealthzPayload, error) {
+	p.mu.Lock()
+	blocked := p.firewallBlocked
+	p.mu.Unlock()
+	if blocked {
+		return provisioner.HealthzPayload{}, fmt.Errorf("timeout reaching %s", nodeURL)
+	}
+	return provisioner.HealthzPayload{Status: "ok", Version: "2.3.1", Commit: "deadbee", Mode: "worker"}, nil
+}
+
+func (p *fakeVPSProvisioner) UpgradeNodeFromGitHub(_ context.Context, node db.ClusterVPSNode, _ string) (provisioner.HealthzPayload, string, error) {
+	return provisioner.HealthzPayload{Status: "ok", Version: "2.3.2", Commit: "f00dbab"}, "tg-dirl.service", nil
+}
+
+func (p *fakeVPSProvisioner) RestartNodeService(_ context.Context, node db.ClusterVPSNode, _ string) (provisioner.HealthzPayload, string, error) {
+	return provisioner.HealthzPayload{Status: "ok", Version: "2.3.2", Commit: "f00dbab"}, "tg-dirl.service", nil
+}
+
+func (p *fakeVPSProvisioner) FetchNodeServiceLogs(_ context.Context, _ db.ClusterVPSNode, _ string, _ int) (string, error) {
+	return "line1: aurora worker online\n", nil
+}
+
+func setupOnboardingTestServer(t *testing.T) (*Server, *httptest.Server, *memFullOnboardingStore, *fakePromoterClient, *fakeVPSProvisioner, string) {
+	t.Helper()
+	secret := []byte("0123456789abcdef0123456789abcdef")
+	cfg := &config.Config{
+		Port:           "0",
+		BaseURL:        "https://oracle.hxdev.in",
+		APIID:          25467884,
+		APIHash:        "testhash",
+		LogChannel:     "-1006006405126",
+		SecretKey:      secret,
+		AdminPath:      "/ops",
+		BotPoolEnabled: true,
+		BrandName:      "AuroraPlay",
+	}
+	signer := tgcrypto.NewSigner(secret)
+	store := newMemOnboardingStore()
+	nodes := state.NewElasticNodePool(func() string { return cfg.GetBaseURL() }, nil, nil, nil, true, 15*time.Second, 75, 85)
+	botCtrl := state.NewBotPoolController(store, cfg, signer, nodes, zap.NewNop())
+	promo := &fakePromoterClient{
+		linked:       true,
+		freshBlocked: true,
+		chats: []tginternal.AdminChatTarget{
+			{ChatID: -1006006405126, Title: "Log Group", Kind: "supergroup", Role: "owner"},
+			{ChatID: -100555666777, Title: "Movies Archive", Kind: "channel", Role: "admin"},
+		},
+	}
+	prov := &fakeVPSProvisioner{firewallBlocked: true}
+
+	srv := NewServerWithStreamer(cfg, zap.NewNop(), signer, fakeMetaLookup{}, &fakeRangeStreamer{}, func() bool { return true })
+	srv.AttachAdmin(state.NewStore("", nil), &fakeAdminPool{}, nil, nodes)
+	srv.AttachBotPoolController(botCtrl)
+	srv.AttachOnboarding(store, promo, prov)
+
+	ts := httptest.NewServer(srv.Handler())
+	sessTok, err := signer.SignAdminSession("owner:test", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return srv, ts, store, promo, prov, sessTok
+}
+
+func doAdminJSON(t *testing.T, ts *httptest.Server, sessTok, method, path string, body any) (int, map[string]any) {
+	t.Helper()
+	var buf bytes.Buffer
+	if body != nil {
+		_ = json.NewEncoder(&buf).Encode(body)
+	}
+	req, _ := http.NewRequest(method, ts.URL+"/ops"+path, &buf)
+	req.Header.Set("Content-Type", "application/json")
+	req.AddCookie(&http.Cookie{Name: adminCookieName, Value: sessTok})
+	resp, err := ts.Client().Do(req)
+	if err != nil {
+		t.Fatalf("%s %s failed: %v", method, path, err)
+	}
+	defer resp.Body.Close()
+	var out map[string]any
+	_ = json.NewDecoder(resp.Body).Decode(&out)
+	return resp.StatusCode, out
+}
+
+func TestOnboardingWizardFirewallAndPromoRetriesAndHotReload(t *testing.T) {
+	srv, ts, store, promo, prov, sessTok := setupOnboardingTestServer(t)
+	defer ts.Close()
+
+	// 1. Promoter status & chats include default LOG_CHANNEL and archive source.
+	code, st := doAdminJSON(t, ts, sessTok, http.MethodGet, "/api/onboarding/promoter", nil)
+	if code != http.StatusOK || st["status"] == nil {
+		t.Fatalf("GET promoter status failed: %d %+v", code, st)
+	}
+	code, chatsRes := doAdminJSON(t, ts, sessTok, http.MethodGet, "/api/onboarding/promoter/chats", nil)
+	if code != http.StatusOK {
+		t.Fatalf("GET promoter chats failed: %d %+v", code, chatsRes)
+	}
+
+	// 2. Start Bots + VPS onboarding job (1st bot succeeds promo, 2nd hits fresh-session pending_promo, VPS hits awaiting_firewall).
+	rawTokens := "1111111:AAAAAAAAAAAAAAAAAAAAAAAAAAAAA\n2222222:BBBBBBBBBBBBBBBBBBBBBBBBBBBBB"
+	code, startRes := doAdminJSON(t, ts, sessTok, http.MethodPost, "/api/onboarding/start", map[string]any{
+		"mode":            "bots_and_vps",
+		"raw_tokens":      rawTokens,
+		"target_chat_ids": []string{"-1006006405126", "-100555666777"},
+		"node_url":        "https://node7.hxdev.in",
+		"role":            "hybrid",
+		"ssh_host":        "129.154.50.10",
+		"ssh_port":        22,
+		"ssh_user":        "ubuntu",
+		"ssh_password":    "SuperSecretSSH9990",
+	})
+	if code != http.StatusAccepted {
+		t.Fatalf("POST onboarding/start expected 202, got %d: %+v", code, startRes)
+	}
+	jobID := startRes["job"].(map[string]any)["job_id"].(string)
+
+	// Poll until awaiting_firewall.
+	var finalJob map[string]any
+	deadline := time.Now().Add(4 * time.Second)
+	for time.Now().Before(deadline) {
+		_, jRes := doAdminJSON(t, ts, sessTok, http.MethodGet, "/api/onboarding/jobs/"+jobID, nil)
+		finalJob = jRes["job"].(map[string]any)
+		if finalJob["status"] == "awaiting_firewall" {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if finalJob["status"] != "awaiting_firewall" {
+		t.Fatalf("expected job to pause at awaiting_firewall, got %+v", finalJob)
+	}
+
+	// Security assertion: job payload and fleet list MUST NEVER contain plaintext tokens or SSH password!
+	rawJobJSON, _ := json.Marshal(finalJob)
+	if strings.Contains(string(rawJobJSON), "AAAAAAAAAAAAAAAAAAAAAAAAAAAAA") || strings.Contains(string(rawJobJSON), "SuperSecretSSH9990") {
+		t.Fatalf("SECURITY LEAK: secret leaked in job JSON: %s", string(rawJobJSON))
+	}
+	_, fleetBefore := doAdminJSON(t, ts, sessTok, http.MethodGet, "/api/vps-fleet", nil)
+	fleetRaw, _ := json.Marshal(fleetBefore)
+	if strings.Contains(string(fleetRaw), "SuperSecretSSH9990") {
+		t.Fatalf("SECURITY LEAK: SSH password leaked in /api/vps-fleet: %s", string(fleetRaw))
+	}
+
+	// Verify 1st bot is enabled/ready and 2nd bot is pending_promo (disabled in pool).
+	pending, _ := store.ListPendingPromoBots(context.Background())
+	if len(pending) != 1 || pending[0].BotID != "bot-2222222" {
+		t.Fatalf("expected bot-2222222 pending_promo, got %+v", pending)
+	}
+
+	// 3. Open firewall and trigger Retry TLS Verify -> hot-reloads Main cluster config live!
+	prov.mu.Lock()
+	prov.firewallBlocked = false
+	prov.mu.Unlock()
+	code, retryTLS := doAdminJSON(t, ts, sessTok, http.MethodPost, "/api/onboarding/jobs/"+jobID+"/retry", map[string]any{
+		"action": "retry_tls",
+	})
+	if code != http.StatusOK || retryTLS["job"].(map[string]any)["status"] != "partial_pending_promo" {
+		t.Fatalf("expected retry_tls to activate node & land on partial_pending_promo, got %d %+v", code, retryTLS)
+	}
+
+	hybridNodes := srv.cfg.GetHybridWorkerNodes()
+	if len(hybridNodes) != 1 || hybridNodes[0] != "https://node7.hxdev.in" {
+		t.Fatalf("expected live hot-reload activation of https://node7.hxdev.in in cfg, got %v", hybridNodes)
+	}
+
+	// 4. Retry Telegram Promote after 24h cooldown passes -> activates bot-2222222 and completes job!
+	promo.mu.Lock()
+	promo.freshBlocked = false
+	promo.mu.Unlock()
+	code, retryPromo := doAdminJSON(t, ts, sessTok, http.MethodPost, "/api/onboarding/jobs/"+jobID+"/retry", map[string]any{
+		"action": "retry_promote",
+	})
+	if code != http.StatusOK || retryPromo["job"].(map[string]any)["status"] != "completed" {
+		t.Fatalf("expected retry_promote to complete job, got %d %+v", code, retryPromo)
+	}
+	b2, _ := store.GetClusterBotToken(context.Background(), "bot-2222222")
+	if b2 == nil || !b2.Enabled || b2.PromoStatus != "ready" {
+		t.Fatalf("expected bot-2222222 enabled & ready after retry_promote, got %+v", b2)
+	}
+
+	// 5. Fleet upgrade-all, single restart, logs, and delete cleanup.
+	code, upgAll := doAdminJSON(t, ts, sessTok, http.MethodPost, "/api/vps-fleet/upgrade-all", nil)
+	if code != http.StatusAccepted {
+		t.Fatalf("upgrade-all expected 202, got %d %+v", code, upgAll)
+	}
+	uJobID := upgAll["job"].(map[string]any)["job_id"].(string)
+	for i := 0; i < 40; i++ {
+		_, jRes := doAdminJSON(t, ts, sessTok, http.MethodGet, "/api/onboarding/jobs/"+uJobID, nil)
+		if jRes["job"].(map[string]any)["status"] == "completed" {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+
+	code, logsRes := doAdminJSON(t, ts, sessTok, http.MethodGet, "/api/vps-fleet/nodes/node7.hxdev.in/logs?lines=50", nil)
+	if code != http.StatusOK || !strings.Contains(logsRes["logs"].(string), "aurora worker online") {
+		t.Fatalf("GET fleet logs failed: %d %+v", code, logsRes)
+	}
+	code, rstRes := doAdminJSON(t, ts, sessTok, http.MethodPost, "/api/vps-fleet/nodes/node7.hxdev.in/restart", nil)
+	if code != http.StatusOK || rstRes["service_name"] != "tg-dirl.service" {
+		t.Fatalf("POST fleet restart failed: %d %+v", code, rstRes)
+	}
+	code, _ = doAdminJSON(t, ts, sessTok, http.MethodDelete, "/api/vps-fleet/nodes/node7.hxdev.in?remove_from_cluster=true", nil)
+	if code != http.StatusOK || len(srv.cfg.GetHybridWorkerNodes()) != 0 {
+		t.Fatalf("DELETE fleet node failed to remove from live cluster: %d %v", code, srv.cfg.GetHybridWorkerNodes())
+	}
+
+	// Verify /ops HTML embeds Zero-Touch Onboarding Wizard & VPS Fleet controls cleanly.
+	pageResp, err := ts.Client().Get(ts.URL + "/ops/")
+	if err != nil {
+		t.Fatalf("GET /ops/ failed: %v", err)
+	}
+	defer pageResp.Body.Close()
+	pageBuf := new(bytes.Buffer)
+	_, _ = pageBuf.ReadFrom(pageResp.Body)
+	pageHTML := pageBuf.String()
+	for _, needle := range []string{"onboardWizardCard", "vpsFleetCard", "promoterModal", "attachVpsModal", "obRetryTlsBtn", "upgradeAllFleetBtn"} {
+		if !strings.Contains(pageHTML, needle) {
+			t.Fatalf("/ops/ HTML missing UI anchor %q", needle)
+		}
+	}
+}

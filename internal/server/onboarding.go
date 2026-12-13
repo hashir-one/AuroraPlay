@@ -1,0 +1,1501 @@
+package server
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"os"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"go.uber.org/zap"
+
+	"tg-dirl/internal/config"
+	tgcrypto "tg-dirl/internal/crypto"
+	"tg-dirl/internal/db"
+	"tg-dirl/internal/provisioner"
+	tginternal "tg-dirl/internal/tg"
+	"tg-dirl/internal/version"
+)
+
+// OnboardingStore persists encrypted VPS fleet records, promoter state, jobs, and pending bot promotions.
+type OnboardingStore interface {
+	UpsertClusterVPSNode(ctx context.Context, rec db.ClusterVPSNode) error
+	ListClusterVPSNodes(ctx context.Context) ([]db.ClusterVPSNode, error)
+	ListClusterVPSNodeViews(ctx context.Context) ([]db.ClusterVPSNodeView, error)
+	GetClusterVPSNode(ctx context.Context, nodeURL string) (*db.ClusterVPSNode, error)
+	UpdateClusterVPSNodeStatus(ctx context.Context, nodeURL, status, commit, ver, lastErr string) error
+	DeleteClusterVPSNode(ctx context.Context, nodeURL string) (bool, error)
+	CreateOnboardingJob(ctx context.Context, job db.OnboardingJob) error
+	UpdateOnboardingJob(ctx context.Context, job db.OnboardingJob) error
+	GetOnboardingJob(ctx context.Context, jobID string) (*db.OnboardingJob, error)
+	ListOnboardingJobs(ctx context.Context, limit int) ([]db.OnboardingJob, error)
+	MarkBotsPromoStatus(ctx context.Context, botIDs []string, promoStatus string, enabled bool) error
+	ListPendingPromoBots(ctx context.Context) ([]db.ClusterBotRecord, error)
+	ListCatalogSources(ctx context.Context) ([]db.CatalogSource, error)
+	GetClusterBotToken(ctx context.Context, botID string) (*db.ClusterBotRecord, error)
+	ListClusterBotTokens(ctx context.Context) ([]db.ClusterBotRecord, error)
+}
+
+// PromoterClient abstracts Telegram Bot API resolution + web MTProto owner session/promotion for testability.
+type PromoterClient interface {
+	Status(ctx context.Context) (db.PromoterStatusView, error)
+	Disconnect(ctx context.Context) error
+	StartPhoneAuth(ctx context.Context, phone string) (tginternal.AuthFlowStatus, error)
+	SubmitCode(ctx context.Context, code string) (tginternal.AuthFlowStatus, error)
+	SubmitPassword(ctx context.Context, password string) (tginternal.AuthFlowStatus, error)
+	ImportSessionJSON(ctx context.Context, rawJSON []byte, createdAtHint *time.Time, skipLiveVerify bool) (db.PromoterStatusView, error)
+	ListAdminChats(ctx context.Context) ([]tginternal.AdminChatTarget, error)
+	ResolveTokens(ctx context.Context, tokens []string) []tginternal.ResolvedBot
+	PromoteBotsInChats(ctx context.Context, chatRefs []string, bots []tginternal.ResolvedBot, delay time.Duration) (*tginternal.MultiChatPromoResult, error)
+}
+
+// VPSProvisionerClient abstracts SSH VPS provisioning, GitHub upgrades, and lifecycle controls for testability.
+type VPSProvisionerClient interface {
+	PreflightDomain(ctx context.Context, rawURL string) (provisioner.PreflightResult, error)
+	ProvisionNode(ctx context.Context, req provisioner.ProvisionRequest, onStep provisioner.StepCallback) (*provisioner.ProvisionOutcome, error)
+	VerifyPublicHealthz(ctx context.Context, nodeURL string) (provisioner.HealthzPayload, error)
+	UpgradeNodeFromGitHub(ctx context.Context, node db.ClusterVPSNode, sshPass string) (provisioner.HealthzPayload, string, error)
+	RestartNodeService(ctx context.Context, node db.ClusterVPSNode, sshPass string) (provisioner.HealthzPayload, string, error)
+	FetchNodeServiceLogs(ctx context.Context, node db.ClusterVPSNode, sshPass string, lines int) (string, error)
+}
+
+// AttachOnboarding wires PostgreSQL fleet storage, Telegram promoter, and SSH VPS provisioner onto Server.
+func (s *Server) AttachOnboarding(store OnboardingStore, promoter PromoterClient, prov VPSProvisionerClient) {
+	if s == nil {
+		return
+	}
+	s.onboardStore = store
+	s.promoter = promoter
+	s.provisioner = prov
+}
+
+func (s *Server) registerOnboardingRoutes(adminMux *http.ServeMux) {
+	if adminMux == nil {
+		return
+	}
+	adminMux.HandleFunc("GET /api/onboarding/promoter", s.requireAdmin(s.handleOnboardingPromoterStatus))
+	adminMux.HandleFunc("POST /api/onboarding/promoter/start", s.requireAdmin(s.handleOnboardingPromoterStart))
+	adminMux.HandleFunc("POST /api/onboarding/promoter/verify-code", s.requireAdmin(s.handleOnboardingPromoterVerifyCode))
+	adminMux.HandleFunc("POST /api/onboarding/promoter/verify-password", s.requireAdmin(s.handleOnboardingPromoterVerifyPassword))
+	adminMux.HandleFunc("POST /api/onboarding/promoter/import-session", s.requireAdmin(s.handleOnboardingPromoterImportSession))
+	adminMux.HandleFunc("DELETE /api/onboarding/promoter", s.requireAdmin(s.handleOnboardingPromoterDisconnect))
+	adminMux.HandleFunc("GET /api/onboarding/promoter/chats", s.requireAdmin(s.handleOnboardingPromoterChats))
+
+	adminMux.HandleFunc("POST /api/onboarding/start", s.requireAdmin(s.handleOnboardingStart))
+	adminMux.HandleFunc("GET /api/onboarding/jobs", s.requireAdmin(s.handleOnboardingListJobs))
+	adminMux.HandleFunc("GET /api/onboarding/jobs/{id}", s.requireAdmin(s.handleOnboardingGetJob))
+	adminMux.HandleFunc("POST /api/onboarding/jobs/{id}/retry", s.requireAdmin(s.handleOnboardingRetryJob))
+	adminMux.HandleFunc("POST /api/onboarding/retry-promote", s.requireAdmin(s.handleOnboardingRetryPendingPromote))
+
+	adminMux.HandleFunc("GET /api/vps-fleet", s.requireAdmin(s.handleVPSFleetList))
+	adminMux.HandleFunc("POST /api/vps-fleet/nodes", s.requireAdmin(s.handleVPSFleetAttachNode))
+	adminMux.HandleFunc("POST /api/vps-fleet/upgrade-all", s.requireAdmin(s.handleVPSFleetUpgradeAll))
+	adminMux.HandleFunc("POST /api/vps-fleet/nodes/{host}/upgrade", s.requireAdmin(s.handleVPSFleetUpgradeOne))
+	adminMux.HandleFunc("POST /api/vps-fleet/nodes/{host}/restart", s.requireAdmin(s.handleVPSFleetRestartOne))
+	adminMux.HandleFunc("GET /api/vps-fleet/nodes/{host}/logs", s.requireAdmin(s.handleVPSFleetLogsOne))
+	adminMux.HandleFunc("DELETE /api/vps-fleet/nodes/{host}", s.requireAdmin(s.handleVPSFleetDeleteOne))
+}
+
+func newOnboardingJobID() string {
+	b := make([]byte, 8)
+	_, _ = rand.Read(b)
+	return "job-" + hex.EncodeToString(b)
+}
+
+func randomASCIIPassword(byteLen int) string {
+	b := make([]byte, byteLen)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+func isPrintableASCII(b []byte) bool {
+	for _, c := range b {
+		if c < 33 || c > 126 {
+			return false
+		}
+	}
+	return len(b) > 0
+}
+
+func (s *Server) defaultChatSuggestions(ctx context.Context) []map[string]any {
+	seen := make(map[string]struct{})
+	var out []map[string]any
+	add := func(chatIDStr, title, kind string) {
+		c := strings.TrimSpace(chatIDStr)
+		if c == "" {
+			return
+		}
+		if _, ok := seen[c]; ok {
+			return
+		}
+		seen[c] = struct{}{}
+		out = append(out, map[string]any{
+			"chat_id": c,
+			"title":   title,
+			"kind":    kind,
+			"default": true,
+		})
+	}
+	if s.cfg != nil && strings.TrimSpace(s.cfg.LogChannel) != "" {
+		add(s.cfg.LogChannel, "LOG_CHANNEL (Primary)", "log_channel")
+	}
+	if s.onboardStore != nil {
+		if srcs, err := s.onboardStore.ListCatalogSources(ctx); err == nil {
+			for _, src := range srcs {
+				if src.ChannelID <= 0 {
+					continue
+				}
+				fullID := fmt.Sprintf("-100%d", src.ChannelID)
+				title := strings.TrimSpace(src.Title)
+				if title == "" {
+					title = src.ChannelRef
+				}
+				add(fullID, title+" (Archive)", "archive")
+			}
+		}
+	}
+	return out
+}
+
+func (s *Server) requireOnboardingDeps(w http.ResponseWriter) bool {
+	if s.onboardStore == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "PostgreSQL onboarding store not active on this node (enable BOT_POOL_ENABLED with PostgreSQL on Main)"})
+		return false
+	}
+	return true
+}
+
+// --- Promoter Handlers ---
+
+func (s *Server) handleOnboardingPromoterStatus(w http.ResponseWriter, r *http.Request) {
+	st := db.PromoterStatusView{Linked: false}
+	if s.promoter != nil {
+		var err error
+		st, err = s.promoter.Status(r.Context())
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+			return
+		}
+	}
+	pendingCount := 0
+	if s.onboardStore != nil {
+		if pending, err := s.onboardStore.ListPendingPromoBots(r.Context()); err == nil {
+			pendingCount = len(pending)
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"configured":         s.promoter != nil,
+		"status":             st,
+		"default_chats":      s.defaultChatSuggestions(r.Context()),
+		"pending_promo_bots": pendingCount,
+	})
+}
+
+func (s *Server) handleOnboardingPromoterStart(w http.ResponseWriter, r *http.Request) {
+	if s.promoter == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "Telegram promoter unavailable (PostgreSQL required on Main)"})
+		return
+	}
+	var req struct {
+		Phone string `json:"phone"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4*1024)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid JSON"})
+		return
+	}
+	res, err := s.promoter.StartPhoneAuth(r.Context(), req.Phone)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error(), "stage": res.Stage})
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleOnboardingPromoterVerifyCode(w http.ResponseWriter, r *http.Request) {
+	if s.promoter == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "Telegram promoter unavailable"})
+		return
+	}
+	var req struct {
+		Code string `json:"code"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4*1024)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid JSON"})
+		return
+	}
+	res, err := s.promoter.SubmitCode(r.Context(), req.Code)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error(), "stage": res.Stage})
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleOnboardingPromoterVerifyPassword(w http.ResponseWriter, r *http.Request) {
+	if s.promoter == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "Telegram promoter unavailable"})
+		return
+	}
+	var req struct {
+		Password string `json:"password"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4*1024)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid JSON"})
+		return
+	}
+	res, err := s.promoter.SubmitPassword(r.Context(), req.Password)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error(), "stage": res.Stage})
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleOnboardingPromoterImportSession(w http.ResponseWriter, r *http.Request) {
+	if s.promoter == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "Telegram promoter unavailable"})
+		return
+	}
+	var req struct {
+		SessionJSON string `json:"session_json"`
+		CreatedAtMS int64  `json:"created_at_ms"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 256*1024)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid JSON"})
+		return
+	}
+	var createdHint *time.Time
+	if req.CreatedAtMS > 0 {
+		t := time.UnixMilli(req.CreatedAtMS).UTC()
+		createdHint = &t
+	}
+	st, err := s.promoter.ImportSessionJSON(r.Context(), []byte(req.SessionJSON), createdHint, false)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"status": st})
+}
+
+func (s *Server) handleOnboardingPromoterDisconnect(w http.ResponseWriter, r *http.Request) {
+	if s.promoter == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"status": db.PromoterStatusView{Linked: false}})
+		return
+	}
+	if err := s.promoter.Disconnect(r.Context()); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"status": db.PromoterStatusView{Linked: false}})
+}
+
+func (s *Server) handleOnboardingPromoterChats(w http.ResponseWriter, r *http.Request) {
+	if s.promoter == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "Telegram promoter unavailable"})
+		return
+	}
+	chats, err := s.promoter.ListAdminChats(r.Context())
+	if err != nil {
+		code := http.StatusInternalServerError
+		if errors.Is(err, tginternal.ErrPromoterNotLinked) {
+			code = http.StatusPreconditionFailed
+		}
+		writeJSON(w, code, map[string]any{"error": err.Error()})
+		return
+	}
+	defaults := s.defaultChatSuggestions(r.Context())
+	defaultMap := make(map[string]bool, len(defaults))
+	for _, d := range defaults {
+		if id, ok := d["chat_id"].(string); ok {
+			defaultMap[id] = true
+		}
+	}
+	type chatView struct {
+		ChatID    string `json:"chat_id"`
+		Title     string `json:"title"`
+		Username  string `json:"username,omitempty"`
+		Kind      string `json:"kind"`
+		Role      string `json:"role"`
+		IsDefault bool   `json:"is_default"`
+	}
+	views := make([]chatView, 0, len(chats))
+	for _, c := range chats {
+		cid := strconv.FormatInt(c.ChatID, 10)
+		views = append(views, chatView{
+			ChatID:    cid,
+			Title:     c.Title,
+			Username:  c.Username,
+			Kind:      c.Kind,
+			Role:      c.Role,
+			IsDefault: defaultMap[cid],
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"chats":         views,
+		"default_chats": defaults,
+	})
+}
+
+// --- Async Onboarding Wizard & Jobs ---
+
+type startOnboardingRequest struct {
+	Mode          string   `json:"mode"` // "bots_only" or "bots_and_vps"
+	RawTokens     string   `json:"raw_tokens"`
+	TargetChatIDs []string `json:"target_chat_ids"`
+	SkipPromo     bool     `json:"skip_promo"`
+	PinToNewNode  bool     `json:"pin_to_new_node"`
+	Notes         string   `json:"notes"`
+	NodeURL       string   `json:"node_url"`
+	Role          string   `json:"role"` // "hybrid", "stream_app", "standby"
+	SSHHost       string   `json:"ssh_host"`
+	SSHPort       int      `json:"ssh_port"`
+	SSHUser       string   `json:"ssh_user"`
+	SSHPassword   string   `json:"ssh_password"`
+}
+
+// SafeOnboardingPayload holds ONLY redacted non-secret audit metadata inside PostgreSQL tg_onboarding_jobs.
+type SafeOnboardingPayload struct {
+	Mode          string   `json:"mode"`
+	TokenCount    int      `json:"token_count"`
+	BotIDs        []string `json:"bot_ids,omitempty"`
+	TargetChatIDs []string `json:"target_chat_ids,omitempty"`
+	SkipPromo     bool     `json:"skip_promo,omitempty"`
+	PinToNewNode  bool     `json:"pin_to_new_node,omitempty"`
+	NodeURL       string   `json:"node_url,omitempty"`
+	Role          string   `json:"role,omitempty"`
+	SSHHost       string   `json:"ssh_host,omitempty"`
+	SSHPort       int      `json:"ssh_port,omitempty"`
+	SSHUser       string   `json:"ssh_user,omitempty"`
+}
+
+func buildInitialSteps(mode string, hasTokens bool, doPromo bool) []db.OnboardingStep {
+	now := time.Now().UTC()
+	var steps []db.OnboardingStep
+	add := func(k, l, st string) {
+		steps = append(steps, db.OnboardingStep{Key: k, Label: l, Status: st, UpdatedAt: now})
+	}
+	if hasTokens {
+		add("validate_tokens", "Validate BotFather Tokens (getMe)", "pending")
+		if doPromo {
+			add("tg_promote", "Promote Bots as Admin in Telegram Chats", "pending")
+		}
+		add("import_pool", "Encrypt & Import Bots into Central Pool", "pending")
+	}
+	if mode == "bots_and_vps" {
+		add("dns_preflight", "DNS & Cloudflare Grey-Cloud Preflight", "pending")
+		add("ssh_connect", "SSH Auth (ubuntu -> root fallback) & Probe", "pending")
+		add("system_prep", "Swap <=3GB, Dirs, Caddy & UFW Firewall", "pending")
+		add("binary_install", "Install Static Release Binary + SHA256 Verify", "pending")
+		add("config_caddy_systemd", "Configure Worker Env, Caddy TLS & Systemd", "pending")
+		add("health_gate", "Verify Local :8080 & Public HTTPS /healthz", "pending")
+		add("activate_cluster", "Register Live in Main Cluster & Reconcile Pool", "pending")
+	}
+	return steps
+}
+
+func (s *Server) handleOnboardingStart(w http.ResponseWriter, r *http.Request) {
+	if !s.requireOnboardingDeps(w) {
+		return
+	}
+	var req startOnboardingRequest
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 128*1024)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid JSON payload"})
+		return
+	}
+
+	mode := strings.ToLower(strings.TrimSpace(req.Mode))
+	if mode != "bots_and_vps" {
+		mode = "bots_only"
+	}
+
+	validTokens, invalidTokens := tginternal.ParseBotTokens(req.RawTokens)
+	if len(invalidTokens) > 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]any{
+			"error": fmt.Sprintf("invalid bot token format for %d line(s) (expected <numeric_id>:<secret>)", len(invalidTokens)),
+		})
+		return
+	}
+	if mode == "bots_only" && len(validTokens) == 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "paste at least one BotFather token to onboard"})
+		return
+	}
+
+	var chats []string
+	seenChat := make(map[string]struct{})
+	for _, c := range req.TargetChatIDs {
+		tc := strings.TrimSpace(c)
+		if tc == "" {
+			continue
+		}
+		if _, ok := seenChat[tc]; !ok {
+			seenChat[tc] = struct{}{}
+			chats = append(chats, tc)
+		}
+	}
+	doPromo := len(validTokens) > 0 && !req.SkipPromo && len(chats) > 0
+	if doPromo {
+		if s.promoter == nil {
+			writeJSON(w, http.StatusPreconditionFailed, map[string]any{"error": "Telegram promoter unavailable"})
+			return
+		}
+		st, err := s.promoter.Status(r.Context())
+		if err != nil || !st.Linked {
+			writeJSON(w, http.StatusPreconditionFailed, map[string]any{
+				"error": "Link your owner Telegram account first so Main can promote bots automatically (or check Skip auto-promote).",
+			})
+			return
+		}
+	}
+
+	nodeURL := strings.TrimRight(strings.TrimSpace(req.NodeURL), "/")
+	role := db.NormalizeNodeRole(req.Role)
+	sshHost := strings.TrimSpace(req.SSHHost)
+	sshPort := req.SSHPort
+	if sshPort <= 0 || sshPort > 65535 {
+		sshPort = 22
+	}
+	sshUser := strings.TrimSpace(req.SSHUser)
+	if sshUser == "" {
+		sshUser = "ubuntu"
+	}
+
+	if mode == "bots_and_vps" {
+		if s.provisioner == nil {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "VPS provisioner not configured"})
+			return
+		}
+		if nodeURL == "" || sshHost == "" || strings.TrimSpace(req.SSHPassword) == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "node_url, ssh_host, and ssh_password are required for VPS provisioning"})
+			return
+		}
+		if !strings.HasPrefix(strings.ToLower(nodeURL), "https://") {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "node_url must start with https://"})
+			return
+		}
+	}
+
+	var botIDs []string
+	for _, tok := range validTokens {
+		if id, ok := tgcrypto.ParseBotIDFromToken(tok); ok {
+			botIDs = append(botIDs, id)
+		}
+	}
+	safePayload := SafeOnboardingPayload{
+		Mode:          mode,
+		TokenCount:    len(validTokens),
+		BotIDs:        botIDs,
+		TargetChatIDs: chats,
+		SkipPromo:     req.SkipPromo,
+		PinToNewNode:  req.PinToNewNode && mode == "bots_and_vps",
+		NodeURL:       nodeURL,
+		Role:          role,
+		SSHHost:       sshHost,
+		SSHPort:       sshPort,
+		SSHUser:       sshUser,
+	}
+	payloadBytes, _ := json.Marshal(safePayload)
+
+	job := db.OnboardingJob{
+		JobID:       newOnboardingJobID(),
+		JobType:     mode,
+		Status:      "queued",
+		PayloadJSON: payloadBytes,
+		Steps:       buildInitialSteps(mode, len(validTokens) > 0, doPromo),
+	}
+	if err := s.onboardStore.CreateOnboardingJob(r.Context(), job); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+
+	reqCopy := req
+	reqCopy.Mode = mode
+	reqCopy.TargetChatIDs = chats
+	reqCopy.NodeURL = nodeURL
+	reqCopy.Role = role
+	reqCopy.SSHHost = sshHost
+	reqCopy.SSHPort = sshPort
+	reqCopy.SSHUser = sshUser
+
+	go s.runOnboardingJob(job.JobID, safePayload, reqCopy, validTokens)
+	if s.log != nil {
+		s.log.Info("Started onboarding job",
+			zap.String("job_id", job.JobID),
+			zap.String("mode", mode),
+			zap.Int("token_count", len(validTokens)),
+			zap.String("node_url", nodeURL),
+		)
+	}
+
+	writeJSON(w, http.StatusAccepted, map[string]any{"job": job})
+}
+
+func (s *Server) runOnboardingJob(jobID string, safe SafeOnboardingPayload, req startOnboardingRequest, validTokens []string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Minute)
+	defer cancel()
+
+	var jobMu sync.Mutex
+	steps := buildInitialSteps(safe.Mode, len(validTokens) > 0, len(validTokens) > 0 && !req.SkipPromo && len(req.TargetChatIDs) > 0)
+	job := db.OnboardingJob{
+		JobID:       jobID,
+		JobType:     safe.Mode,
+		Status:      "running",
+		PayloadJSON: mustJSONRaw(safe),
+		Steps:       steps,
+	}
+	saveJob := func(status, lastErr string) {
+		jobMu.Lock()
+		defer jobMu.Unlock()
+		job.Status = status
+		job.LastError = lastErr
+		job.UpdatedAt = time.Now().UTC()
+		_ = s.onboardStore.UpdateOnboardingJob(ctx, job)
+	}
+	setStep := func(key, st, msg string) {
+		jobMu.Lock()
+		defer jobMu.Unlock()
+		now := time.Now().UTC()
+		found := false
+		for i := range job.Steps {
+			if job.Steps[i].Key == key {
+				job.Steps[i].Status = st
+				job.Steps[i].Message = msg
+				job.Steps[i].UpdatedAt = now
+				found = true
+				break
+			}
+		}
+		if !found {
+			job.Steps = append(job.Steps, db.OnboardingStep{Key: key, Label: key, Status: st, Message: msg, UpdatedAt: now})
+		}
+		job.UpdatedAt = now
+		_ = s.onboardStore.UpdateOnboardingJob(ctx, job)
+	}
+
+	saveJob("running", "")
+
+	var resolvedValid []tginternal.ResolvedBot
+	readySet := make(map[string]bool)
+	pendingSet := make(map[string]bool)
+	partialPromoWarning := ""
+
+	if len(validTokens) > 0 {
+		setStep("validate_tokens", "running", fmt.Sprintf("Checking %d bot token(s) via Telegram getMe...", len(validTokens)))
+		if s.promoter == nil {
+			setStep("validate_tokens", "failed", "Promoter service unavailable")
+			saveJob("failed", "promoter service unavailable")
+			return
+		}
+		resolvedAll := s.promoter.ResolveTokens(ctx, validTokens)
+		var failedMsgs []string
+		for _, rb := range resolvedAll {
+			if rb.Valid {
+				resolvedValid = append(resolvedValid, rb)
+				readySet[rb.BotID] = true
+			} else {
+				failedMsgs = append(failedMsgs, fmt.Sprintf("%s (%s)", rb.BotID, rb.Error))
+			}
+		}
+		if len(resolvedValid) == 0 {
+			errTxt := "all bot tokens failed Telegram validation: " + strings.Join(failedMsgs, "; ")
+			setStep("validate_tokens", "failed", errTxt)
+			saveJob("failed", errTxt)
+			return
+		}
+		msg := fmt.Sprintf("Validated %d/%d bot(s)", len(resolvedValid), len(validTokens))
+		if len(failedMsgs) > 0 {
+			msg += fmt.Sprintf(" (skipped invalid: %s)", strings.Join(failedMsgs, "; "))
+		}
+		setStep("validate_tokens", "done", msg)
+
+		if !req.SkipPromo && len(req.TargetChatIDs) > 0 {
+			setStep("tg_promote", "running", fmt.Sprintf("Promoting %d bot(s) across %d chat(s)...", len(resolvedValid), len(req.TargetChatIDs)))
+			promoRes, pErr := s.promoter.PromoteBotsInChats(ctx, req.TargetChatIDs, resolvedValid, 1100*time.Millisecond)
+			if pErr != nil {
+				setStep("tg_promote", "failed", pErr.Error())
+				saveJob("failed", "telegram promotion failed: "+pErr.Error())
+				return
+			}
+			readySet = make(map[string]bool)
+			for _, id := range promoRes.PromotedBotIDs {
+				readySet[id] = true
+			}
+			for _, id := range promoRes.PendingPromoBotIDs {
+				pendingSet[id] = true
+			}
+			for _, id := range promoRes.FailedBotIDs {
+				pendingSet[id] = true
+			}
+			if promoRes.FreshSessionBlocked || len(promoRes.PendingPromoBotIDs) > 0 {
+				partialPromoWarning = fmt.Sprintf("%d bot(s) promoted immediately; %d bot(s) queued as pending_promo (Telegram 24h anti-hijack cooldown or partial failure — click Retry Telegram Promote later).",
+					len(promoRes.PromotedBotIDs), len(promoRes.PendingPromoBotIDs)+len(promoRes.FailedBotIDs))
+				setStep("tg_promote", "warning", partialPromoWarning)
+			} else {
+				setStep("tg_promote", "done", fmt.Sprintf("All %d bot(s) confirmed admin across %d chat(s)", len(promoRes.PromotedBotIDs), len(promoRes.ResolvedChats)))
+			}
+		}
+
+		setStep("import_pool", "running", fmt.Sprintf("Encrypting & importing %d bot(s) into Central Bot Pool...", len(resolvedValid)))
+		if s.botCtrl == nil {
+			setStep("import_pool", "failed", "Central Bot Pool controller not active on Main")
+			saveJob("failed", "bot pool controller not active")
+			return
+		}
+		pinNode := ""
+		if safe.PinToNewNode {
+			pinNode = safe.NodeURL
+		}
+		var readyIDs, pendIDs []string
+		for _, rb := range resolvedValid {
+			isReady := !pendingSet[rb.BotID] && (readySet[rb.BotID] || req.SkipPromo || len(req.TargetChatIDs) == 0)
+			if _, uErr := s.botCtrl.UpsertPlaintextToken(ctx, rb.Token, rb.Username, pinNode, req.Notes, isReady); uErr != nil {
+				setStep("import_pool", "failed", uErr.Error())
+				saveJob("failed", uErr.Error())
+				return
+			}
+			if isReady {
+				readyIDs = append(readyIDs, rb.BotID)
+			} else {
+				pendIDs = append(pendIDs, rb.BotID)
+			}
+		}
+		if len(readyIDs) > 0 {
+			_ = s.onboardStore.MarkBotsPromoStatus(ctx, readyIDs, "ready", true)
+		}
+		if len(pendIDs) > 0 {
+			_ = s.onboardStore.MarkBotsPromoStatus(ctx, pendIDs, "pending_promo", false)
+		}
+		if safe.Mode == "bots_only" {
+			_ = s.botCtrl.ReconcileOnce(ctx)
+		}
+		setStep("import_pool", "done", fmt.Sprintf("Imported %d ready + %d pending_promo bot(s)", len(readyIDs), len(pendIDs)))
+	}
+
+	if safe.Mode == "bots_and_vps" {
+		encPass, eErr := tgcrypto.EncryptSecretAESGCM(s.cfg.SecretKey, req.SSHPassword)
+		if eErr != nil {
+			saveJob("failed", "encrypt SSH password: "+eErr.Error())
+			return
+		}
+		_ = s.onboardStore.UpsertClusterVPSNode(ctx, db.ClusterVPSNode{
+			NodeURL:          safe.NodeURL,
+			SSHHost:          safe.SSHHost,
+			SSHPort:          safe.SSHPort,
+			SSHUser:          safe.SSHUser,
+			EncryptedSSHPass: encPass,
+			Role:             safe.Role,
+			ServiceName:      db.DefaultServiceNameForRole(safe.Role),
+			Status:           "provisioning",
+		})
+
+		envParams := s.buildWorkerEnvParams(safe.NodeURL, safe.Role)
+		provReq := provisioner.ProvisionRequest{
+			NodeURL:     safe.NodeURL,
+			Role:        safe.Role,
+			SSHHost:     safe.SSHHost,
+			SSHPort:     safe.SSHPort,
+			SSHUser:     safe.SSHUser,
+			SSHPassword: req.SSHPassword,
+			Env:         envParams,
+		}
+		outcome, pErr := s.provisioner.ProvisionNode(ctx, provReq, setStep)
+		req.SSHPassword = "" // Wipe plaintext secret from memory promptly.
+
+		if pErr != nil {
+			if errors.Is(pErr, provisioner.ErrCloudFirewallBlocked) && outcome != nil {
+				_ = s.onboardStore.UpsertClusterVPSNode(ctx, db.ClusterVPSNode{
+					NodeURL:          safe.NodeURL,
+					SSHHost:          safe.SSHHost,
+					SSHPort:          safe.SSHPort,
+					SSHUser:          outcome.SSHUser,
+					Role:             safe.Role,
+					ServiceName:      outcome.ServiceName,
+					Arch:             outcome.Arch,
+					InstalledCommit:  outcome.Commit,
+					InstalledVersion: outcome.Version,
+					Status:           "awaiting_firewall",
+					LastError:        pErr.Error(),
+				})
+				saveJob("awaiting_firewall", pErr.Error())
+				return
+			}
+			_ = s.onboardStore.UpdateClusterVPSNodeStatus(ctx, safe.NodeURL, "error", "", "", pErr.Error())
+			saveJob("failed", pErr.Error())
+			return
+		}
+
+		now := time.Now().UTC()
+		_ = s.onboardStore.UpsertClusterVPSNode(ctx, db.ClusterVPSNode{
+			NodeURL:          safe.NodeURL,
+			SSHHost:          safe.SSHHost,
+			SSHPort:          safe.SSHPort,
+			SSHUser:          outcome.SSHUser,
+			Role:             safe.Role,
+			ServiceName:      outcome.ServiceName,
+			Arch:             outcome.Arch,
+			InstalledCommit:  outcome.Commit,
+			InstalledVersion: outcome.Version,
+			Status:           "ready",
+			ProvisionedAt:    &now,
+		})
+
+		setStep("activate_cluster", "running", "Registering node in live Main cluster & reconciling bots...")
+		if err := s.activateNodeInMain(ctx, safe.NodeURL, safe.Role); err != nil {
+			setStep("activate_cluster", "failed", err.Error())
+			saveJob("failed", "activate in Main: "+err.Error())
+			return
+		}
+		if s.botCtrl != nil {
+			_ = s.botCtrl.ReconcileOnce(ctx)
+		}
+		setStep("activate_cluster", "done", fmt.Sprintf("%s live as %s + Central Bot Pool reconciled", safe.NodeURL, safe.Role))
+	}
+
+	if partialPromoWarning != "" {
+		saveJob("partial_pending_promo", partialPromoWarning)
+		return
+	}
+	saveJob("completed", "")
+	if s.log != nil {
+		s.log.Info("Completed onboarding job", zap.String("job_id", jobID), zap.String("mode", safe.Mode), zap.String("node_url", safe.NodeURL))
+	}
+}
+
+func (s *Server) buildWorkerEnvParams(nodeURL, role string) provisioner.WorkerEnvParams {
+	secretEnv := strings.TrimSpace(os.Getenv("SECRET_KEY"))
+	if secretEnv == "" && len(s.cfg.SecretKey) > 0 && isPrintableASCII(s.cfg.SecretKey) {
+		secretEnv = string(s.cfg.SecretKey)
+	}
+	adminPass := strings.TrimSpace(os.Getenv("ADMIN_PASSWORD"))
+	if adminPass == "" {
+		adminPass = strings.TrimSpace(s.cfg.AdminPassword)
+	}
+	if adminPass == "" {
+		adminPass = randomASCIIPassword(12)
+	}
+	return provisioner.WorkerEnvParams{
+		NodeURL:       nodeURL,
+		Role:          role,
+		MainBaseURL:   s.cfg.GetBaseURL(),
+		APIID:         s.cfg.APIID,
+		APIHash:       s.cfg.APIHash,
+		SecretKeyHex:  secretEnv,
+		LogChannel:    s.cfg.LogChannel,
+		BrandName:     s.cfg.GetBrandName(),
+		AdminUser:     s.cfg.AdminUser,
+		AdminPassword: adminPass,
+	}
+}
+
+// activateNodeInMain atomically registers nodeURL into the matching Main cluster tier and persists settings cleanly.
+func (s *Server) activateNodeInMain(ctx context.Context, rawNodeURL, role string) error {
+	if s.cfg == nil {
+		return nil
+	}
+	nodeURL := strings.TrimRight(strings.TrimSpace(rawNodeURL), "/")
+	if nodeURL == "" {
+		return errors.New("empty node URL")
+	}
+	normRole := db.NormalizeNodeRole(role)
+	rt := s.cfg.SnapshotRuntime()
+
+	removeURL := func(list []string, target string) []string {
+		out := make([]string, 0, len(list))
+		for _, item := range list {
+			if strings.TrimRight(strings.TrimSpace(item), "/") != target {
+				out = append(out, item)
+			}
+		}
+		return out
+	}
+	appendUnique := func(list []string, target string) []string {
+		for _, item := range list {
+			if strings.TrimRight(strings.TrimSpace(item), "/") == target {
+				return list
+			}
+		}
+		return append(list, target)
+	}
+
+	hybrid := removeURL(rt.HybridWorkerNodes, nodeURL)
+	stream := removeURL(rt.StreamWorkerNodes, nodeURL)
+	standby := removeURL(rt.StandbyWorkerNodes, nodeURL)
+
+	switch normRole {
+	case "stream_app":
+		stream = appendUnique(stream, nodeURL)
+	case "standby":
+		standby = appendUnique(standby, nodeURL)
+	default:
+		hybrid = appendUnique(hybrid, nodeURL)
+	}
+
+	updated, err := s.cfg.ApplyRuntimePatch(config.RuntimePatch{
+		HybridWorkerNodes:  &hybrid,
+		StreamWorkerNodes:  &stream,
+		StandbyWorkerNodes: &standby,
+	})
+	if err != nil {
+		return err
+	}
+	s.syncRuntimeDeps(updated, true)
+	if s.nodes != nil {
+		pCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+		defer cancel()
+		_ = s.nodes.ProbeAll(pCtx)
+	}
+	return nil
+}
+
+func (s *Server) removeNodeFromMain(rawNodeURL string) error {
+	if s.cfg == nil {
+		return nil
+	}
+	target := strings.TrimRight(strings.TrimSpace(rawNodeURL), "/")
+	rt := s.cfg.SnapshotRuntime()
+	filterOut := func(list []string) []string {
+		out := make([]string, 0, len(list))
+		for _, item := range list {
+			if strings.TrimRight(strings.TrimSpace(item), "/") != target {
+				out = append(out, item)
+			}
+		}
+		return out
+	}
+	hybrid := filterOut(rt.HybridWorkerNodes)
+	stream := filterOut(rt.StreamWorkerNodes)
+	standby := filterOut(rt.StandbyWorkerNodes)
+	legacy := filterOut(rt.WorkerNodes)
+	ka := filterOut(rt.KeepAliveURLs)
+
+	updated, err := s.cfg.ApplyRuntimePatch(config.RuntimePatch{
+		WorkerNodes:        &legacy,
+		HybridWorkerNodes:  &hybrid,
+		StreamWorkerNodes:  &stream,
+		StandbyWorkerNodes: &standby,
+		KeepAliveURLs:      &ka,
+	})
+	if err != nil {
+		return err
+	}
+	s.syncRuntimeDeps(updated, false)
+	return nil
+}
+
+func mustJSONRaw(v any) json.RawMessage {
+	b, _ := json.Marshal(v)
+	return json.RawMessage(b)
+}
+
+func (s *Server) handleOnboardingListJobs(w http.ResponseWriter, r *http.Request) {
+	if !s.requireOnboardingDeps(w) {
+		return
+	}
+	jobs, err := s.onboardStore.ListOnboardingJobs(r.Context(), 20)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	if jobs == nil {
+		jobs = []db.OnboardingJob{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"jobs": jobs})
+}
+
+func (s *Server) handleOnboardingGetJob(w http.ResponseWriter, r *http.Request) {
+	if !s.requireOnboardingDeps(w) {
+		return
+	}
+	jobID := strings.TrimSpace(r.PathValue("id"))
+	job, err := s.onboardStore.GetOnboardingJob(r.Context(), jobID)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	if job == nil {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "job not found"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"job": job})
+}
+
+func (s *Server) handleOnboardingRetryJob(w http.ResponseWriter, r *http.Request) {
+	if !s.requireOnboardingDeps(w) {
+		return
+	}
+	jobID := strings.TrimSpace(r.PathValue("id"))
+	job, err := s.onboardStore.GetOnboardingJob(r.Context(), jobID)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	if job == nil {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "job not found"})
+		return
+	}
+
+	var req struct {
+		Action        string   `json:"action"` // "retry_tls" or "retry_promote"
+		TargetChatIDs []string `json:"target_chat_ids"`
+	}
+	_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 8*1024)).Decode(&req)
+
+	var safe SafeOnboardingPayload
+	_ = json.Unmarshal(job.PayloadJSON, &safe)
+
+	action := strings.ToLower(strings.TrimSpace(req.Action))
+	if action == "" {
+		if job.Status == "awaiting_firewall" {
+			action = "retry_tls"
+		} else {
+			action = "retry_promote"
+		}
+	}
+
+	switch action {
+	case "retry_tls":
+		if s.provisioner == nil || safe.NodeURL == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "job does not have a pending VPS URL"})
+			return
+		}
+		hz, vErr := s.provisioner.VerifyPublicHealthz(r.Context(), safe.NodeURL)
+		if vErr != nil {
+			writeJSON(w, http.StatusBadGateway, map[string]any{
+				"error": fmt.Sprintf("public HTTPS check still failed on %s: %v", safe.NodeURL, vErr),
+			})
+			return
+		}
+		_ = s.onboardStore.UpdateClusterVPSNodeStatus(r.Context(), safe.NodeURL, "ready", hz.Commit, hz.Version, "")
+		if err := s.activateNodeInMain(r.Context(), safe.NodeURL, safe.Role); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+			return
+		}
+		if s.botCtrl != nil {
+			_ = s.botCtrl.ReconcileOnce(r.Context())
+		}
+		now := time.Now().UTC()
+		for i := range job.Steps {
+			switch job.Steps[i].Key {
+			case "health_gate":
+				job.Steps[i].Status = "done"
+				job.Steps[i].Message = fmt.Sprintf("Healthy! v%s (%s) over HTTPS", hz.Version, hz.Commit)
+				job.Steps[i].UpdatedAt = now
+			case "activate_cluster":
+				job.Steps[i].Status = "done"
+				job.Steps[i].Message = fmt.Sprintf("%s live as %s + Central Bot Pool reconciled", safe.NodeURL, safe.Role)
+				job.Steps[i].UpdatedAt = now
+			}
+		}
+		if pending, _ := s.onboardStore.ListPendingPromoBots(r.Context()); len(pending) > 0 && len(safe.BotIDs) > 0 {
+			job.Status = "partial_pending_promo"
+			job.LastError = fmt.Sprintf("%d bot(s) still awaiting Telegram admin promotion retry", len(pending))
+		} else {
+			job.Status = "completed"
+			job.LastError = ""
+		}
+		_ = s.onboardStore.UpdateOnboardingJob(r.Context(), *job)
+		writeJSON(w, http.StatusOK, map[string]any{"job": job, "health": hz})
+
+	case "retry_promote":
+		chats := req.TargetChatIDs
+		if len(chats) == 0 {
+			chats = safe.TargetChatIDs
+		}
+		res, pErr := s.executePendingBotPromotions(r.Context(), chats, safe.BotIDs)
+		if pErr != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": pErr.Error()})
+			return
+		}
+		now := time.Now().UTC()
+		for i := range job.Steps {
+			if job.Steps[i].Key == "tg_promote" {
+				if len(res.PendingPromoBotIDs) > 0 || len(res.FailedBotIDs) > 0 {
+					job.Steps[i].Status = "warning"
+					job.Steps[i].Message = fmt.Sprintf("Promoted %d bot(s); %d still pending_promo", len(res.PromotedBotIDs), len(res.PendingPromoBotIDs)+len(res.FailedBotIDs))
+				} else {
+					job.Steps[i].Status = "done"
+					job.Steps[i].Message = fmt.Sprintf("All %d pending bot(s) promoted as admin!", len(res.PromotedBotIDs))
+				}
+				job.Steps[i].UpdatedAt = now
+			}
+		}
+		if len(res.PendingPromoBotIDs) > 0 || len(res.FailedBotIDs) > 0 {
+			job.Status = "partial_pending_promo"
+			job.LastError = "Some bots still awaiting Telegram admin promotion retry"
+		} else {
+			job.Status = "completed"
+			job.LastError = ""
+		}
+		_ = s.onboardStore.UpdateOnboardingJob(r.Context(), *job)
+		writeJSON(w, http.StatusOK, map[string]any{"job": job, "promotion": res})
+
+	default:
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "unsupported retry action"})
+	}
+}
+
+func (s *Server) handleOnboardingRetryPendingPromote(w http.ResponseWriter, r *http.Request) {
+	if !s.requireOnboardingDeps(w) {
+		return
+	}
+	var req struct {
+		TargetChatIDs []string `json:"target_chat_ids"`
+	}
+	_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 8*1024)).Decode(&req)
+
+	res, err := s.executePendingBotPromotions(r.Context(), req.TargetChatIDs, nil)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"promotion": res})
+}
+
+func (s *Server) executePendingBotPromotions(ctx context.Context, chats []string, filterIDs []string) (*tginternal.MultiChatPromoResult, error) {
+	if s.promoter == nil {
+		return nil, errors.New("Telegram promoter unavailable")
+	}
+	if len(chats) == 0 {
+		for _, def := range s.defaultChatSuggestions(ctx) {
+			if id, ok := def["chat_id"].(string); ok && id != "" {
+				chats = append(chats, id)
+			}
+		}
+	}
+	if len(chats) == 0 {
+		return nil, errors.New("select at least one Telegram channel or group first")
+	}
+	pending, err := s.onboardStore.ListPendingPromoBots(ctx)
+	if err != nil {
+		return nil, err
+	}
+	filterMap := make(map[string]bool, len(filterIDs))
+	for _, id := range filterIDs {
+		filterMap[id] = true
+	}
+
+	var bots []tginternal.ResolvedBot
+	var missingUserTokens []string
+	tokenIdxByID := make(map[string]int)
+
+	for _, rec := range pending {
+		if len(filterMap) > 0 && !filterMap[rec.BotID] {
+			continue
+		}
+		rb := tginternal.ResolvedBot{
+			BotID:    rec.BotID,
+			Username: rec.Username,
+			Valid:    true,
+		}
+		if rb.Username == "" && rec.EncryptedToken != "" && len(s.cfg.SecretKey) > 0 {
+			if rawTok, dErr := tgcrypto.DecryptSecretAESGCM(s.cfg.SecretKey, rec.EncryptedToken); dErr == nil {
+				missingUserTokens = append(missingUserTokens, rawTok)
+				tokenIdxByID[rec.BotID] = len(bots)
+			}
+		}
+		bots = append(bots, rb)
+	}
+	if len(bots) == 0 {
+		return &tginternal.MultiChatPromoResult{}, nil
+	}
+	if len(missingUserTokens) > 0 {
+		resolved := s.promoter.ResolveTokens(ctx, missingUserTokens)
+		for _, r := range resolved {
+			if idx, ok := tokenIdxByID[r.BotID]; ok && r.Valid && r.Username != "" {
+				bots[idx].Username = r.Username
+			}
+		}
+	}
+
+	res, err := s.promoter.PromoteBotsInChats(ctx, chats, bots, 1100*time.Millisecond)
+	if err != nil {
+		return nil, err
+	}
+	if len(res.PromotedBotIDs) > 0 {
+		_ = s.onboardStore.MarkBotsPromoStatus(ctx, res.PromotedBotIDs, "ready", true)
+		if s.botCtrl != nil {
+			_ = s.botCtrl.ReconcileOnce(ctx)
+		}
+	}
+	return res, nil
+}
+
+// --- VPS Fleet Handlers ---
+
+func (s *Server) resolveFleetNodeByHost(ctx context.Context, hostParam string) (*db.ClusterVPSNode, string, error) {
+	target := strings.ToLower(strings.TrimSpace(hostParam))
+	if target == "" {
+		return nil, "", errors.New("missing node host")
+	}
+	nodes, err := s.onboardStore.ListClusterVPSNodes(ctx)
+	if err != nil {
+		return nil, "", err
+	}
+	for i := range nodes {
+		u, uErr := url.Parse(nodes[i].NodeURL)
+		h := strings.ToLower(strings.TrimSpace(nodes[i].SSHHost))
+		uh := ""
+		if uErr == nil {
+			uh = strings.ToLower(u.Hostname())
+		}
+		if target == uh || target == h || target == strings.ToLower(nodes[i].NodeURL) {
+			cp := nodes[i]
+			pass := ""
+			if cp.EncryptedSSHPass != "" && len(s.cfg.SecretKey) > 0 {
+				p, dErr := tgcrypto.DecryptSecretAESGCM(s.cfg.SecretKey, cp.EncryptedSSHPass)
+				if dErr != nil {
+					return nil, "", fmt.Errorf("decrypt stored SSH credential: %w", dErr)
+				}
+				pass = p
+			}
+			return &cp, pass, nil
+		}
+	}
+	return nil, "", nil
+}
+
+func (s *Server) handleVPSFleetList(w http.ResponseWriter, r *http.Request) {
+	if !s.requireOnboardingDeps(w) {
+		return
+	}
+	views, err := s.onboardStore.ListClusterVPSNodeViews(r.Context())
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	if views == nil {
+		views = []db.ClusterVPSNodeView{}
+	}
+	bi := version.Current()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"nodes":       views,
+		"github_repo": provisioner.DefaultGitHubRepo,
+		"primary": map[string]any{
+			"node_url":      s.cfg.GetBaseURL(),
+			"version":       bi.Version,
+			"commit":        bi.Commit,
+			"version_label": bi.Label,
+		},
+	})
+}
+
+func (s *Server) handleVPSFleetAttachNode(w http.ResponseWriter, r *http.Request) {
+	if !s.requireOnboardingDeps(w) {
+		return
+	}
+	var req struct {
+		NodeURL           string `json:"node_url"`
+		SSHHost           string `json:"ssh_host"`
+		SSHPort           int    `json:"ssh_port"`
+		SSHUser           string `json:"ssh_user"`
+		SSHPassword       string `json:"ssh_password"`
+		Role              string `json:"role"`
+		ServiceName       string `json:"service_name"`
+		RegisterInCluster bool   `json:"register_in_cluster"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16*1024)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid JSON"})
+		return
+	}
+	nodeURL := strings.TrimRight(strings.TrimSpace(req.NodeURL), "/")
+	if !strings.HasPrefix(strings.ToLower(nodeURL), "https://") {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "node_url must start with https://"})
+		return
+	}
+	if strings.TrimSpace(req.SSHHost) == "" {
+		if u, err := url.Parse(nodeURL); err == nil {
+			req.SSHHost = u.Hostname()
+		}
+	}
+	if strings.TrimSpace(req.SSHHost) == "" || strings.TrimSpace(req.SSHPassword) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "ssh_host and ssh_password are required"})
+		return
+	}
+	port := req.SSHPort
+	if port <= 0 || port > 65535 {
+		port = 22
+	}
+	user := strings.TrimSpace(req.SSHUser)
+	if user == "" {
+		user = "root"
+	}
+	role := db.NormalizeNodeRole(req.Role)
+	svcName := strings.TrimSpace(req.ServiceName)
+	if svcName == "" {
+		svcName = db.DefaultServiceNameForRole(role)
+	}
+	encPass, err := tgcrypto.EncryptSecretAESGCM(s.cfg.SecretKey, req.SSHPassword)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+
+	ver := ""
+	commit := ""
+	status := "attached"
+	lastErr := ""
+	if s.provisioner != nil {
+		if hz, hErr := s.provisioner.VerifyPublicHealthz(r.Context(), nodeURL); hErr == nil {
+			ver = hz.Version
+			commit = hz.Commit
+			status = "ready"
+		} else {
+			lastErr = hErr.Error()
+		}
+	}
+
+	rec := db.ClusterVPSNode{
+		NodeURL:          nodeURL,
+		SSHHost:          strings.TrimSpace(req.SSHHost),
+		SSHPort:          port,
+		SSHUser:          user,
+		EncryptedSSHPass: encPass,
+		Role:             role,
+		ServiceName:      svcName,
+		Arch:             "amd64",
+		InstalledCommit:  commit,
+		InstalledVersion: ver,
+		Status:           status,
+		LastError:        lastErr,
+	}
+	if err := s.onboardStore.UpsertClusterVPSNode(r.Context(), rec); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	if req.RegisterInCluster {
+		_ = s.activateNodeInMain(r.Context(), nodeURL, role)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"node": rec.View()})
+}
+
+func (s *Server) handleVPSFleetUpgradeAll(w http.ResponseWriter, r *http.Request) {
+	if !s.requireOnboardingDeps(w) || s.provisioner == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "fleet provisioner unavailable"})
+		return
+	}
+	nodes, err := s.onboardStore.ListClusterVPSNodes(r.Context())
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	// Sort predictably so worker fleet rolls deterministically.
+	sort.Slice(nodes, func(i, j int) bool { return nodes[i].NodeURL < nodes[j].NodeURL })
+
+	var targets []db.ClusterVPSNode
+	var steps []db.OnboardingStep
+	now := time.Now().UTC()
+	for _, n := range nodes {
+		if n.EncryptedSSHPass == "" || n.SSHHost == "" {
+			continue
+		}
+		targets = append(targets, n)
+		steps = append(steps, db.OnboardingStep{
+			Key:       n.NodeURL,
+			Label:     "Upgrade " + n.NodeURL,
+			Status:    "pending",
+			UpdatedAt: now,
+		})
+	}
+	if len(targets) == 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "no fleet nodes with saved SSH credentials to upgrade"})
+		return
+	}
+
+	payloadBytes, _ := json.Marshal(map[string]any{"node_count": len(targets), "job_type": "upgrade_all"})
+	job := db.OnboardingJob{
+		JobID:       newOnboardingJobID(),
+		JobType:     "upgrade_all",
+		Status:      "running",
+		PayloadJSON: payloadBytes,
+		Steps:       steps,
+	}
+	if err := s.onboardStore.CreateOnboardingJob(r.Context(), job); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+
+	go func(j db.OnboardingJob, list []db.ClusterVPSNode) {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
+		defer cancel()
+		failures := 0
+		for i, node := range list {
+			j.Steps[i].Status = "running"
+			j.Steps[i].Message = "Downloading GitHub Release latest & verifying SHA256..."
+			j.Steps[i].UpdatedAt = time.Now().UTC()
+			_ = s.onboardStore.UpdateOnboardingJob(ctx, j)
+
+			pass, dErr := tgcrypto.DecryptSecretAESGCM(s.cfg.SecretKey, node.EncryptedSSHPass)
+			if dErr != nil {
+				failures++
+				j.Steps[i].Status = "failed"
+				j.Steps[i].Message = dErr.Error()
+				j.Steps[i].UpdatedAt = time.Now().UTC()
+				_ = s.onboardStore.UpdateOnboardingJob(ctx, j)
+				continue
+			}
+
+			hz, svcName, uErr := s.provisioner.UpgradeNodeFromGitHub(ctx, node, pass)
+			pass = ""
+			if uErr != nil {
+				failures++
+				_ = s.onboardStore.UpdateClusterVPSNodeStatus(ctx, node.NodeURL, "error", "", "", uErr.Error())
+				j.Steps[i].Status = "failed"
+				j.Steps[i].Message = uErr.Error()
+			} else {
+				if svcName != "" && svcName != node.ServiceName {
+					node.ServiceName = svcName
+				}
+				_ = s.onboardStore.UpdateClusterVPSNodeStatus(ctx, node.NodeURL, "ready", hz.Commit, hz.Version, "")
+				j.Steps[i].Status = "done"
+				j.Steps[i].Message = fmt.Sprintf("Upgraded %s -> v%s (%s)", svcName, hz.Version, hz.Commit)
+			}
+			j.Steps[i].UpdatedAt = time.Now().UTC()
+			_ = s.onboardStore.UpdateOnboardingJob(ctx, j)
+		}
+		if failures > 0 {
+			j.Status = "failed"
+			j.LastError = fmt.Sprintf("%d node(s) failed rolling upgrade", failures)
+		} else {
+			j.Status = "completed"
+			j.LastError = ""
+		}
+		_ = s.onboardStore.UpdateOnboardingJob(ctx, j)
+		if s.nodes != nil {
+			pCtx, cancelProbe := context.WithTimeout(ctx, 8*time.Second)
+			_ = s.nodes.ProbeAll(pCtx)
+			cancelProbe()
+		}
+	}(job, targets)
+
+	writeJSON(w, http.StatusAccepted, map[string]any{"job": job})
+}
+
+func (s *Server) handleVPSFleetUpgradeOne(w http.ResponseWriter, r *http.Request) {
+	if !s.requireOnboardingDeps(w) || s.provisioner == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "fleet provisioner unavailable"})
+		return
+	}
+	node, pass, err := s.resolveFleetNodeByHost(r.Context(), r.PathValue("host"))
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	if node == nil {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "fleet node not found"})
+		return
+	}
+	if pass == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "node has no saved SSH password"})
+		return
+	}
+	hz, svcName, uErr := s.provisioner.UpgradeNodeFromGitHub(r.Context(), *node, pass)
+	if uErr != nil {
+		_ = s.onboardStore.UpdateClusterVPSNodeStatus(r.Context(), node.NodeURL, "error", "", "", uErr.Error())
+		writeJSON(w, http.StatusBadGateway, map[string]any{"error": uErr.Error()})
+		return
+	}
+	node.ServiceName = svcName
+	node.InstalledCommit = hz.Commit
+	node.InstalledVersion = hz.Version
+	node.Status = "ready"
+	node.LastError = ""
+	_ = s.onboardStore.UpsertClusterVPSNode(r.Context(), *node)
+	if s.nodes != nil {
+		go func() {
+			pCtx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+			defer cancel()
+			_ = s.nodes.ProbeAll(pCtx)
+		}()
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"node": node.View(), "health": hz})
+}
+
+func (s *Server) handleVPSFleetRestartOne(w http.ResponseWriter, r *http.Request) {
+	if !s.requireOnboardingDeps(w) || s.provisioner == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "fleet provisioner unavailable"})
+		return
+	}
+	node, pass, err := s.resolveFleetNodeByHost(r.Context(), r.PathValue("host"))
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	if node == nil {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "fleet node not found"})
+		return
+	}
+	if pass == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "node has no saved SSH password"})
+		return
+	}
+	hz, svcName, rErr := s.provisioner.RestartNodeService(r.Context(), *node, pass)
+	if rErr != nil {
+		_ = s.onboardStore.UpdateClusterVPSNodeStatus(r.Context(), node.NodeURL, "error", "", "", rErr.Error())
+		writeJSON(w, http.StatusBadGateway, map[string]any{"error": rErr.Error()})
+		return
+	}
+	_ = s.onboardStore.UpdateClusterVPSNodeStatus(r.Context(), node.NodeURL, "ready", hz.Commit, hz.Version, "")
+	writeJSON(w, http.StatusOK, map[string]any{"service_name": svcName, "health": hz})
+}
+
+func (s *Server) handleVPSFleetLogsOne(w http.ResponseWriter, r *http.Request) {
+	if !s.requireOnboardingDeps(w) || s.provisioner == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "fleet provisioner unavailable"})
+		return
+	}
+	node, pass, err := s.resolveFleetNodeByHost(r.Context(), r.PathValue("host"))
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	if node == nil {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "fleet node not found"})
+		return
+	}
+	if pass == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "node has no saved SSH password"})
+		return
+	}
+	lines := 120
+	if lq, qErr := strconv.Atoi(r.URL.Query().Get("lines")); qErr == nil && lq > 0 {
+		lines = lq
+	}
+	logs, lErr := s.provisioner.FetchNodeServiceLogs(r.Context(), *node, pass, lines)
+	if lErr != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]any{"error": lErr.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"node_url": node.NodeURL, "logs": logs})
+}
+
+func (s *Server) handleVPSFleetDeleteOne(w http.ResponseWriter, r *http.Request) {
+	if !s.requireOnboardingDeps(w) {
+		return
+	}
+	node, _, err := s.resolveFleetNodeByHost(r.Context(), r.PathValue("host"))
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	if node == nil {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "fleet node not found"})
+		return
+	}
+	_, dErr := s.onboardStore.DeleteClusterVPSNode(r.Context(), node.NodeURL)
+	if dErr != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": dErr.Error()})
+		return
+	}
+	if r.URL.Query().Get("remove_from_cluster") == "true" {
+		_ = s.removeNodeFromMain(node.NodeURL)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"removed": node.NodeURL})
+}

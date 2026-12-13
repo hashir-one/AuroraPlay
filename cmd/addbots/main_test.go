@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"reflect"
 	"testing"
+
+	tginternal "tg-dirl/internal/tg"
 )
 
 func TestParseChannelReference(t *testing.T) {
@@ -15,8 +17,9 @@ func TestParseChannelReference(t *testing.T) {
 		wantVal  string
 		wantErr  bool
 	}{
-		{"-1001912625578", "id", "1912625578", false},
-		{"1912625578", "id", "1912625578", false},
+		{"-1001912625578", "channel_id", "1912625578", false},
+		{"1912625578", "channel_id", "1912625578", false},
+		{"-987654321", "chat_id", "987654321", false},
 		{"@aurora_archive", "username", "aurora_archive", false},
 		{"https://t.me/aurora_archive", "username", "aurora_archive", false},
 		{"https://t.me/+AbCdEf123", "invite", "AbCdEf123", false},
@@ -25,7 +28,7 @@ func TestParseChannelReference(t *testing.T) {
 		{"not_a_number", "", "", true},
 	}
 	for _, tc := range tests {
-		kind, val, err := parseChannelReference(tc.raw)
+		kind, val, err := tginternal.ParseChannelReference(tc.raw)
 		if (err != nil) != tc.wantErr {
 			t.Fatalf("parseChannelReference(%q) err=%v wantErr=%v", tc.raw, err, tc.wantErr)
 		}
