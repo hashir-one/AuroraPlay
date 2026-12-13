@@ -111,6 +111,7 @@ type Server struct {
 	onboardStore       OnboardingStore
 	promoter           PromoterClient
 	provisioner        VPSProvisionerClient
+	iptv               IPTVProvider
 	bytesServed        atomic.Int64
 	totalRequests   atomic.Int64
 
@@ -209,6 +210,8 @@ func NewServerWithStreamer(
 	adminMux.HandleFunc("DELETE /api/catalog/sources/{id}", s.requireAdmin(s.handleAdminDeleteCatalogSource))
 	adminMux.HandleFunc("GET /api/app-users", s.requireAdmin(s.handleAdminListAppUsers))
 	adminMux.HandleFunc("POST /api/app-users/{username}/toggle", s.requireAdmin(s.handleAdminToggleAppUser))
+	adminMux.HandleFunc("GET /api/live/status", s.requireAdmin(s.handleAdminLiveStatus))
+	adminMux.HandleFunc("POST /api/live/sync", s.requireAdmin(s.handleAdminLiveSync))
 	s.registerBotPoolRoutes(mux, adminMux)
 	s.registerOnboardingRoutes(adminMux)
 	s.adminMux = adminMux
@@ -232,6 +235,10 @@ func NewServerWithStreamer(
 	mux.HandleFunc("POST /api/app/profiles/{id}/verify-pin", s.requireApp(s.handleAppVerifyProfilePIN))
 	mux.HandleFunc("POST /api/app/password", s.requireApp(s.handleAppChangePassword))
 	mux.HandleFunc("POST /api/app/sync", s.requireApp(s.handleAppSync))
+	mux.HandleFunc("GET /api/app/live/filters", s.requireApp(s.handleAppLiveFilters))
+	mux.HandleFunc("GET /api/app/live/channels", s.requireApp(s.handleAppLiveChannels))
+	mux.HandleFunc("POST /api/app/live/favorites/{channelId}", s.requireApp(s.handleAppLiveFavorite))
+	mux.HandleFunc("DELETE /api/app/live/favorites/{channelId}", s.requireApp(s.handleAppLiveFavorite))
 
 	topHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		adminBase := s.cfg.GetAdminPath()

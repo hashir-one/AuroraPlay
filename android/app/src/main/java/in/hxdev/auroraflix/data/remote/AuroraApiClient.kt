@@ -1,5 +1,6 @@
 package `in`.hxdev.auroraflix.data.remote
 
+import android.net.Uri
 import `in`.hxdev.auroraflix.BuildConfig
 import `in`.hxdev.auroraflix.data.local.AuthStorage
 import `in`.hxdev.auroraflix.data.local.StoredSession
@@ -10,6 +11,9 @@ import `in`.hxdev.auroraflix.data.model.CatalogSearchResponse
 import `in`.hxdev.auroraflix.data.model.CatalogTitleDetailDto
 import `in`.hxdev.auroraflix.data.model.ChangePasswordRequest
 import `in`.hxdev.auroraflix.data.model.CreateProfileRequest
+import `in`.hxdev.auroraflix.data.model.LiveChannelsResponse
+import `in`.hxdev.auroraflix.data.model.LiveFavoriteResponse
+import `in`.hxdev.auroraflix.data.model.LiveFiltersResponse
 import `in`.hxdev.auroraflix.data.model.LoginRequest
 import `in`.hxdev.auroraflix.data.model.LoginResponse
 import `in`.hxdev.auroraflix.data.model.ProfileMutationResponse
@@ -94,6 +98,16 @@ class AuroraApiClient(
         }
         .build()
 
+    // Dedicated direct CDN client for Live TV HLS/DASH playback (bypasses cluster interceptor)
+    val liveOkHttpClient: OkHttpClient = OkHttpClient.Builder()
+        .connectionPool(ConnectionPool(10, 2, TimeUnit.MINUTES))
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(20, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .followSslRedirects(true)
+        .retryOnConnectionFailure(true)
+        .build()
+
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
 
     fun activeServerUrl(): String =
@@ -111,7 +125,9 @@ class AuroraApiClient(
                 apiClient.newCall(req).execute().use { resp ->
                     if (!resp.isSuccessful) throw IOException("HTTP ${resp.code}")
                     val raw = resp.body?.string().orEmpty()
-                    json.decodeFromString<AppInfoResponse>(raw)
+                    json.decodeFromString<AppInfoResponse>(raw).also { info ->
+                        userPreferences.setLiveTvEnabled(info.liveTvEnabled)
+                    }
                 }
             }
         }
@@ -172,6 +188,7 @@ class AuroraApiClient(
 
     suspend fun getHome(): Result<CatalogHomeDto> =
         authedCall<CatalogHomeDto>("GET", "/api/app/home").onSuccess { home ->
+            userPreferences.setLiveTvEnabled(home.liveTvEnabled)
             val fallbackMirrors = if (home.mirrorUrls.isNotEmpty()) {
                 home.mirrorUrls
             } else {
@@ -285,6 +302,39 @@ class AuroraApiClient(
             parsed
         }
     }
+
+    suspend fun getLiveFilters(): Result<LiveFiltersResponse> =
+        authedCall<LiveFiltersResponse>("GET", "/api/app/live/filters").onSuccess { res ->
+            userPreferences.setLiveTvEnabled(res.enabled)
+        }
+
+    suspend fun getLiveChannels(
+        category: String = "",
+        country: String = "",
+        language: String = "",
+        query: String = "",
+        favoritesOnly: Boolean = false,
+        hideGeoBlocked: Boolean = false,
+        limit: Int = 60,
+        offset: Int = 0,
+    ): Result<LiveChannelsResponse> {
+        val qs = buildString {
+            append("?limit=").append(limit).append("&offset=").append(offset)
+            if (category.isNotBlank()) append("&category=").append(enc(category.trim()))
+            if (country.isNotBlank()) append("&country=").append(enc(country.trim()))
+            if (language.isNotBlank()) append("&lang=").append(enc(language.trim()))
+            if (query.isNotBlank()) append("&q=").append(enc(query.trim()))
+            if (favoritesOnly) append("&favorites=1")
+            if (hideGeoBlocked) append("&hide_geo=1")
+        }
+        return authedCall("GET", "/api/app/live/channels$qs")
+    }
+
+    suspend fun setLiveFavorite(channelId: String, add: Boolean): Result<Boolean> =
+        authedCall<LiveFavoriteResponse>(
+            method = if (add) "POST" else "DELETE",
+            path = "/api/app/live/favorites/${Uri.encode(channelId)}",
+        ).map { it.isFavorite }
 
     private suspend inline fun <reified T> authedCall(
         method: String,

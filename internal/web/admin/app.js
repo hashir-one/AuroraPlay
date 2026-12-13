@@ -290,6 +290,7 @@
         break;
       case 'catalog':
         loadCatalogSources();
+        loadLiveTvStatus();
         loadSettings();
         loadAppUsers();
         break;
@@ -321,6 +322,7 @@
         loadOnboardingJobs();
       } else if (currentPage === 'catalog') {
         loadCatalogSources();
+        loadLiveTvStatus();
       } else if (currentPage === 'files') {
         loadFiles();
       }
@@ -1812,6 +1814,47 @@
     } catch (_) {}
   }
 
+  async function loadLiveTvStatus() {
+    const badge = $('liveTvStatusBadge');
+    const hint = $('liveTvMetaHint');
+    if (!badge && !hint) return;
+    try {
+      const d = await api(`${ADMIN_BASE}/api/live/status`);
+      const st = d.sync || {};
+      const ch = Number(st.channel_count || 0);
+      const streams = Number(st.stream_count || 0);
+      const syncing = !!d.syncing;
+      if (badge) {
+        if (!d.enabled) {
+          badge.textContent = 'Disabled';
+          badge.className = 'badge badge-warn';
+        } else if (syncing) {
+          badge.textContent = 'Syncing...';
+          badge.className = 'badge badge-info';
+        } else if (st.last_status === 'error') {
+          badge.textContent = `Error (${ch} ch)`;
+          badge.className = 'badge badge-err';
+        } else if (ch > 0) {
+          badge.textContent = `${ch} Channels • ${streams} Streams`;
+          badge.className = 'badge badge-ok';
+        } else {
+          badge.textContent = 'Never Synced';
+          badge.className = 'badge';
+        }
+      }
+      if (hint) {
+        const lastSync = st.last_sync_at ? safeTime(st.last_sync_at) : 'never';
+        hint.textContent = st.last_error
+          ? `Last error: ${st.last_error} (cached: ${ch} channels, ${streams} streams)`
+          : `Last sync: ${lastSync} • ${ch} channels (${streams} streams). Video streams directly from broadcaster CDNs to client phones.`;
+      }
+      if ($('syncLiveTvBtn')) {
+        $('syncLiveTvBtn').disabled = syncing;
+        $('syncLiveTvBtn').textContent = syncing ? 'Syncing Live TV...' : 'Sync Live TV Now';
+      }
+    } catch (_) {}
+  }
+
   async function loadAppUsers() {
     const tbody = $('appUsersTable');
     const mob = $('appUsersMobile');
@@ -2074,12 +2117,17 @@
     if ($('sAdminUser')) $('sAdminUser').value = (d.boot && d.boot.admin_user) || 'admin';
     if ($('sAdminPass')) $('sAdminPass').value = '';
 
-    // Catalog Prefs
+    // Catalog Prefs & Live TV Prefs
     if ($('sTmdbKey')) $('sTmdbKey').value = rt.tmdb_api_key || '';
     if ($('sAppAccessKey')) $('sAppAccessKey').value = rt.app_access_key || '';
     if ($('sDupPolicy')) $('sDupPolicy').value = rt.duplicate_edition_policy || 'keep_best';
     if ($('sAppSignup')) $('sAppSignup').checked = !!rt.enable_app_signup;
     if ($('sAutoDeleteDups')) $('sAutoDeleteDups').checked = !!rt.auto_delete_duplicates;
+    if ($('sLiveTvEnabled')) $('sLiveTvEnabled').checked = rt.enable_live_tv !== false;
+    if ($('sLiveSourceMode')) $('sLiveSourceMode').value = rt.iptv_source_mode || 'iptv_org';
+    if ($('sLiveCustomM3U')) $('sLiveCustomM3U').value = rt.iptv_custom_m3u_url || '';
+    if ($('sLiveSyncHours')) $('sLiveSyncHours').value = rt.iptv_sync_interval_hours ?? 12;
+    if ($('sLiveIncludeUnlisted')) $('sLiveIncludeUnlisted').checked = !!rt.iptv_include_unlisted;
 
     // Android Release Fields
     updateReleaseUI({
@@ -2866,6 +2914,38 @@
     });
 
     $('refreshAppUsersBtn')?.addEventListener('click', () => loadAppUsers());
+
+    const saveLiveTvPatch = async () => {
+      const patch = {
+        enable_live_tv: !!$('sLiveTvEnabled')?.checked,
+        iptv_source_mode: $('sLiveSourceMode')?.value || 'iptv_org',
+        iptv_custom_m3u_url: ($('sLiveCustomM3U')?.value || '').trim(),
+        iptv_sync_interval_hours: parseInt($('sLiveSyncHours')?.value || '12', 10) || 12,
+        iptv_include_unlisted: !!$('sLiveIncludeUnlisted')?.checked,
+      };
+      await api(`${ADMIN_BASE}/api/settings`, { method: 'PUT', body: JSON.stringify(patch) });
+    };
+
+    $('saveLiveTvBtn')?.addEventListener('click', async () => {
+      try {
+        await saveLiveTvPatch();
+        showToast('Live TV preferences saved!');
+        loadLiveTvStatus();
+      } catch (err) {
+        showToast(err.message);
+      }
+    });
+
+    $('syncLiveTvBtn')?.addEventListener('click', async () => {
+      try {
+        await saveLiveTvPatch();
+        await api(`${ADMIN_BASE}/api/live/sync`, { method: 'POST' });
+        showToast('Started Live TV sync from iptv-org / playlist...');
+        loadLiveTvStatus();
+      } catch (err) {
+        showToast(`Live TV sync: ${err.message}`);
+      }
+    });
 
     // Android Releases
     $('saveReleaseMetaBtn')?.addEventListener('click', async () => {

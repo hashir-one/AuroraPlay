@@ -242,6 +242,7 @@ func (s *Store) DeleteProfile(ctx context.Context, ownerUserKey string, profileI
 	_, _ = s.pool.Exec(ctx, `DELETE FROM tg_watch_progress WHERE user_key = $1`, scopedKey)
 	_, _ = s.pool.Exec(ctx, `DELETE FROM tg_episode_progress WHERE user_key = $1`, scopedKey)
 	_, _ = s.pool.Exec(ctx, `DELETE FROM tg_user_watchlist WHERE user_key = $1`, scopedKey)
+	_, _ = s.pool.Exec(ctx, `DELETE FROM tg_iptv_favorites WHERE user_key = $1`, scopedKey)
 	_, err = s.pool.Exec(ctx, `DELETE FROM tg_user_profiles WHERE id = $1 AND owner_user_key = $2`, profileID, ownerUserKey)
 	return err
 }

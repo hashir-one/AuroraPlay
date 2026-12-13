@@ -20,6 +20,7 @@ data class RegisterRequest(
 data class AppInfoResponse(
     val ok: Boolean = false,
     @SerialName("brand_name") val brandName: String = "AuroraPlay",
+    @SerialName("live_tv_enabled") val liveTvEnabled: Boolean = true,
     @SerialName("signup_enabled") val signupEnabled: Boolean = true,
     @SerialName("app_version") val appVersion: String = "",
     @SerialName("apk_download_url") val apkDownloadUrl: String = "",
@@ -111,6 +112,7 @@ data class WatchProgressDto(
 @Serializable
 data class CatalogHomeDto(
     @SerialName("brand_name") val brandName: String = "AuroraPlay",
+    @SerialName("live_tv_enabled") val liveTvEnabled: Boolean = true,
     @SerialName("cluster_workers") val clusterWorkers: Int = 1,
     @SerialName("cluster_nodes") val clusterNodes: List<String> = emptyList(),
     @SerialName("mirror_urls") val mirrorUrls: List<String> = emptyList(),
@@ -269,5 +271,87 @@ data class SyncSummaryDto(
 data class SyncResponse(
     val ok: Boolean = false,
     val summary: SyncSummaryDto? = null,
+    val error: String? = null,
+)
+
+@Serializable
+data class LiveStreamDto(
+    val url: String = "",
+    @SerialName("feed_id") val feedId: String = "",
+    val title: String = "",
+    val quality: String = "",
+    val labels: List<String> = emptyList(),
+    @SerialName("user_agent") val userAgent: String = "",
+    val referrer: String = "",
+    val languages: List<String> = emptyList(),
+)
+
+@Serializable
+data class LiveChannelDto(
+    @SerialName("channel_id") val channelId: String = "",
+    val name: String = "",
+    @SerialName("country_code") val countryCode: String = "",
+    @SerialName("country_name") val countryName: String = "",
+    @SerialName("country_flag") val countryFlag: String = "",
+    val categories: List<String> = emptyList(),
+    val languages: List<String> = emptyList(),
+    @SerialName("logo_url") val logoUrl: String = "",
+    val network: String = "",
+    val website: String = "",
+    @SerialName("is_kids_safe") val isKidsSafe: Boolean = false,
+    @SerialName("is_geo_blocked") val isGeoBlocked: Boolean = false,
+    @SerialName("stream_count") val streamCount: Int = 0,
+    @SerialName("primary_quality") val primaryQuality: String = "",
+    @SerialName("is_favorite") val isFavorite: Boolean = false,
+    val source: String = "iptv_org",
+    val streams: List<LiveStreamDto> = emptyList(),
+)
+
+@Serializable
+data class LiveCategoryFacetDto(
+    val id: String = "",
+    val name: String = "",
+    val count: Int = 0,
+)
+
+@Serializable
+data class LiveCountryFacetDto(
+    val code: String = "",
+    val name: String = "",
+    val flag: String = "",
+    val count: Int = 0,
+)
+
+@Serializable
+data class LiveSyncStatusDto(
+    @SerialName("last_sync_at") val lastSyncAt: String? = null,
+    @SerialName("last_status") val lastStatus: String = "never",
+    @SerialName("last_error") val lastError: String? = null,
+    @SerialName("channel_count") val channelCount: Int = 0,
+    @SerialName("stream_count") val streamCount: Int = 0,
+)
+
+@Serializable
+data class LiveFiltersResponse(
+    val enabled: Boolean = true,
+    val categories: List<LiveCategoryFacetDto> = emptyList(),
+    val countries: List<LiveCountryFacetDto> = emptyList(),
+    val sync: LiveSyncStatusDto = LiveSyncStatusDto(),
+    val syncing: Boolean = false,
+)
+
+@Serializable
+data class LiveChannelsResponse(
+    val enabled: Boolean = true,
+    val items: List<LiveChannelDto> = emptyList(),
+    val total: Int = 0,
+    @SerialName("has_more") val hasMore: Boolean = false,
+)
+
+@Serializable
+data class LiveFavoriteResponse(
+    val ok: Boolean = false,
+    @SerialName("channel_id") val channelId: String = "",
+    @SerialName("is_favorite") val isFavorite: Boolean = false,
     val error: String? = null,
 )

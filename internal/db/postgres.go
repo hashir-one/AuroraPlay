@@ -441,7 +441,78 @@ CREATE TABLE IF NOT EXISTS tg_onboarding_jobs (
 );
 
 ALTER TABLE cluster_bot_tokens ADD COLUMN IF NOT EXISTS promo_status TEXT NOT NULL DEFAULT 'ready';
-ALTER TABLE cluster_vps_nodes ADD COLUMN IF NOT EXISTS encrypted_ssh_key TEXT NOT NULL DEFAULT '';`
+ALTER TABLE cluster_vps_nodes ADD COLUMN IF NOT EXISTS encrypted_ssh_key TEXT NOT NULL DEFAULT '';
+
+CREATE TABLE IF NOT EXISTS tg_iptv_channels (
+	channel_id TEXT PRIMARY KEY,
+	name TEXT NOT NULL,
+	search_text TEXT NOT NULL DEFAULT '',
+	country_code TEXT NOT NULL DEFAULT '',
+	country_name TEXT NOT NULL DEFAULT '',
+	country_flag TEXT NOT NULL DEFAULT '',
+	categories TEXT[] NOT NULL DEFAULT '{}',
+	languages TEXT[] NOT NULL DEFAULT '{}',
+	logo_url TEXT NOT NULL DEFAULT '',
+	network TEXT NOT NULL DEFAULT '',
+	website TEXT NOT NULL DEFAULT '',
+	is_kids_safe BOOLEAN NOT NULL DEFAULT FALSE,
+	is_geo_blocked BOOLEAN NOT NULL DEFAULT FALSE,
+	stream_count INT NOT NULL DEFAULT 0,
+	primary_quality TEXT NOT NULL DEFAULT '',
+	source TEXT NOT NULL DEFAULT 'iptv_org',
+	updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS tg_iptv_streams (
+	id BIGSERIAL PRIMARY KEY,
+	channel_id TEXT NOT NULL REFERENCES tg_iptv_channels(channel_id) ON DELETE CASCADE,
+	url TEXT NOT NULL,
+	feed_id TEXT NOT NULL DEFAULT '',
+	title TEXT NOT NULL DEFAULT '',
+	quality TEXT NOT NULL DEFAULT '',
+	quality_score INT NOT NULL DEFAULT 0,
+	labels TEXT[] NOT NULL DEFAULT '{}',
+	user_agent TEXT NOT NULL DEFAULT '',
+	referrer TEXT NOT NULL DEFAULT '',
+	languages TEXT[] NOT NULL DEFAULT '{}',
+	sort_order INT NOT NULL DEFAULT 0,
+	updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+	UNIQUE (channel_id, url)
+);
+
+CREATE TABLE IF NOT EXISTS tg_iptv_favorites (
+	user_key TEXT NOT NULL,
+	channel_id TEXT NOT NULL REFERENCES tg_iptv_channels(channel_id) ON DELETE CASCADE,
+	created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+	PRIMARY KEY (user_key, channel_id)
+);
+
+CREATE TABLE IF NOT EXISTS tg_iptv_sync_meta (
+	id SMALLINT PRIMARY KEY DEFAULT 1,
+	last_sync_at TIMESTAMPTZ NULL,
+	last_status TEXT NOT NULL DEFAULT 'never',
+	last_error TEXT NOT NULL DEFAULT '',
+	channel_count INT NOT NULL DEFAULT 0,
+	stream_count INT NOT NULL DEFAULT 0,
+	categories_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+	countries_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+	updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_tg_iptv_channels_country ON tg_iptv_channels (country_code, name);
+CREATE INDEX IF NOT EXISTS idx_tg_iptv_channels_kids ON tg_iptv_channels (is_kids_safe, name);
+CREATE INDEX IF NOT EXISTS idx_tg_iptv_channels_cats ON tg_iptv_channels USING GIN (categories);
+CREATE INDEX IF NOT EXISTS idx_tg_iptv_channels_langs ON tg_iptv_channels USING GIN (languages);
+CREATE INDEX IF NOT EXISTS idx_tg_iptv_streams_ch ON tg_iptv_streams (channel_id, sort_order ASC, id ASC);
+CREATE INDEX IF NOT EXISTS idx_tg_iptv_favorites_user ON tg_iptv_favorites (user_key, created_at DESC);
+
+DO $$
+BEGIN
+	CREATE INDEX IF NOT EXISTS idx_tg_iptv_channels_trgm_name ON tg_iptv_channels USING GIN (name gin_trgm_ops);
+	CREATE INDEX IF NOT EXISTS idx_tg_iptv_channels_trgm_search ON tg_iptv_channels USING GIN (search_text gin_trgm_ops);
+EXCEPTION WHEN OTHERS THEN
+	NULL;
+END $$;`
 	_, err := s.pool.Exec(ctx, ddl)
 	return err
 }

@@ -59,6 +59,13 @@ type Config struct {
 	DuplicateEditionPolicy string // "keep_best" (default) or "keep_all_versions"
 	AutoDeleteDuplicates   bool
 
+	// Live TV (IPTV-Org & custom M3U) configuration
+	EnableLiveTV          bool
+	IPTVSourceMode        string // "iptv_org" (default), "merged", or "custom_only"
+	IPTVCustomM3UURL      string
+	IPTVSyncIntervalHours int
+	IPTVIncludeUnlisted   bool
+
 	// AuroraPlay Android app release & APK delivery configuration
 	AppVersion      string
 	AppAPKMsgID     int
@@ -178,6 +185,11 @@ func Load(envFile string) (*Config, error) {
 		EnableAppSignup:            getEnvBool("ENABLE_APP_SIGNUP", true),
 		DuplicateEditionPolicy:     strings.ToLower(getEnvDefault("DUPLICATE_EDITION_POLICY", "keep_best")),
 		AutoDeleteDuplicates:       getEnvBool("AUTO_DELETE_DUPLICATES", false),
+		EnableLiveTV:               getEnvBool("ENABLE_LIVE_TV", true),
+		IPTVSourceMode:             strings.ToLower(getEnvDefault("IPTV_SOURCE_MODE", "iptv_org")),
+		IPTVCustomM3UURL:           strings.TrimSpace(os.Getenv("IPTV_CUSTOM_M3U_URL")),
+		IPTVSyncIntervalHours:      clampInt(getEnvInt("IPTV_SYNC_INTERVAL_HOURS", 12), 1, 168),
+		IPTVIncludeUnlisted:        getEnvBool("IPTV_INCLUDE_UNLISTED", false),
 		AppVersion:                 getEnvDefault("APP_VERSION", "1.0.0"),
 		AppAPKMsgID:                getEnvInt("APP_APK_MSG_ID", 0),
 		AppAPKURL:                  strings.TrimSpace(os.Getenv("APP_APK_URL")),
@@ -281,6 +293,9 @@ func Load(envFile string) (*Config, error) {
 	}
 	if cfg.DuplicateEditionPolicy != "keep_best" && cfg.DuplicateEditionPolicy != "keep_all_versions" {
 		cfg.DuplicateEditionPolicy = "keep_best"
+	}
+	if cfg.IPTVSourceMode != "iptv_org" && cfg.IPTVSourceMode != "merged" && cfg.IPTVSourceMode != "custom_only" {
+		cfg.IPTVSourceMode = "iptv_org"
 	}
 	if cfg.AdminPath == "" {
 		cfg.AdminPath = DefaultAdminPath

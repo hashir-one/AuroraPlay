@@ -67,6 +67,50 @@
 
   <div class="card">
     <div class="card-title">
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+        <span>Live TV (IPTV-Org &amp; Custom M3U)</span>
+        <span id="liveTvStatusBadge" class="badge">Never Synced</span>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;">
+        <button type="button" class="btn btn-sm" id="saveLiveTvBtn">Save Live TV Prefs</button>
+        <button type="button" class="btn btn-sm btn-primary" id="syncLiveTvBtn">Sync Live TV Now</button>
+      </div>
+    </div>
+    <div class="form-grid">
+      <div class="field">
+        <label for="sLiveSourceMode">IPTV Source Mode</label>
+        <select id="sLiveSourceMode">
+          <option value="iptv_org">iptv-org Official API (Default)</option>
+          <option value="merged">iptv-org + Custom M3U Overlay</option>
+          <option value="custom_only">Custom M3U Playlist Only</option>
+        </select>
+        <div class="hint">Channels stream directly from broadcaster CDNs to user phones (zero VPS/worker streaming bandwidth).</div>
+      </div>
+      <div class="field">
+        <label for="sLiveCustomM3U">Custom M3U / M3U8 URL (Optional)</label>
+        <input id="sLiveCustomM3U" class="input mono" type="url" placeholder="https://example.com/playlist.m3u">
+        <div class="hint">Used when Source Mode is merged or custom_only. Supports #EXTINF headers &amp; #EXTVLCOPT.</div>
+      </div>
+      <div class="field">
+        <label for="sLiveSyncHours">Auto-Refresh Interval (Hours)</label>
+        <input id="sLiveSyncHours" class="input" type="number" min="1" max="168" value="12">
+      </div>
+      <div class="field" style="display:flex;flex-direction:column;gap:8px;justify-content:flex-end;">
+        <label class="toggle-row">
+          <span>Enable Live TV Tab in AuroraPlay</span>
+          <input id="sLiveTvEnabled" type="checkbox">
+        </label>
+        <label class="toggle-row">
+          <span>Include Unlinked Streams (channel == null)</span>
+          <input id="sLiveIncludeUnlisted" type="checkbox">
+        </label>
+      </div>
+    </div>
+    <div id="liveTvMetaHint" class="hint" style="margin-top:8px;">NSFW/XXX channels and vector SVGs are filtered automatically; Kids profiles only receive Kids/Animation/Family/Education channels.</div>
+  </div>
+
+  <div class="card">
+    <div class="card-title">
       <span>AuroraPlay Viewer Accounts (App-Only, No Admin Access)</span>
       <button type="button" class="btn btn-sm" id="refreshAppUsersBtn">Refresh</button>
     </div>

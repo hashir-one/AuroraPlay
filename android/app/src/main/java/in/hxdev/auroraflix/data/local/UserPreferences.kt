@@ -18,6 +18,9 @@ data class PlaybackPreferences(
     val themeId: String = THEME_GOLD,
     val dismissedUpdateVersion: String = "",
     val dismissedUpdateAtMs: Long = 0L,
+    val liveTvEnabled: Boolean = true,
+    val liveCountryCode: String = "",
+    val liveHideGeoBlocked: Boolean = false,
 )
 
 const val THEME_CRIMSON = "crimson_cinema"
@@ -108,6 +111,22 @@ class UserPreferences(context: Context) {
         _state.value = readState()
     }
 
+    fun setLiveTvEnabled(enabled: Boolean) {
+        if (prefs.getBoolean(KEY_LIVE_TV_ENABLED, true) == enabled) return
+        prefs.edit().putBoolean(KEY_LIVE_TV_ENABLED, enabled).apply()
+        _state.value = readState()
+    }
+
+    fun setLiveCountryCode(code: String) {
+        prefs.edit().putString(KEY_LIVE_COUNTRY, code.trim().uppercase()).apply()
+        _state.value = readState()
+    }
+
+    fun setLiveHideGeoBlocked(hide: Boolean) {
+        prefs.edit().putBoolean(KEY_LIVE_HIDE_GEO, hide).apply()
+        _state.value = readState()
+    }
+
     private fun readState(): PlaybackPreferences = PlaybackPreferences(
         activeProfileId = prefs.getLong(KEY_PROFILE_ID, 0L),
         activeProfileName = prefs.getString(KEY_PROFILE_NAME, "").orEmpty(),
@@ -120,6 +139,9 @@ class UserPreferences(context: Context) {
         themeId = prefs.getString(KEY_THEME_ID, THEME_GOLD).orEmpty().ifBlank { THEME_GOLD },
         dismissedUpdateVersion = prefs.getString(KEY_DISMISSED_UPDATE_VER, "").orEmpty(),
         dismissedUpdateAtMs = prefs.getLong(KEY_DISMISSED_UPDATE_AT, 0L),
+        liveTvEnabled = prefs.getBoolean(KEY_LIVE_TV_ENABLED, true),
+        liveCountryCode = prefs.getString(KEY_LIVE_COUNTRY, "").orEmpty(),
+        liveHideGeoBlocked = prefs.getBoolean(KEY_LIVE_HIDE_GEO, false),
     )
 
     companion object {
@@ -135,5 +157,8 @@ class UserPreferences(context: Context) {
         private const val KEY_THEME_ID = "theme_id"
         private const val KEY_DISMISSED_UPDATE_VER = "dismissed_update_version"
         private const val KEY_DISMISSED_UPDATE_AT = "dismissed_update_at_ms"
+        private const val KEY_LIVE_TV_ENABLED = "live_tv_enabled"
+        private const val KEY_LIVE_COUNTRY = "live_country_code"
+        private const val KEY_LIVE_HIDE_GEO = "live_hide_geo_blocked"
     }
 }

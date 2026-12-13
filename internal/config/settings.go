@@ -22,7 +22,7 @@ import (
 
 const (
 	settingsFileName       = "settings.json"
-	currentSettingsVersion = 4
+	currentSettingsVersion = 5
 	// DefaultAdminPath relocates the Admin Panel away from the legacy /admin endpoint.
 	DefaultAdminPath = "/ops"
 )
@@ -82,6 +82,11 @@ type RuntimeSettings struct {
 	AppAPKSize              int64    `json:"app_apk_size"`
 	AppAPKSHA256            string   `json:"app_apk_sha256"`
 	AppReleaseNotes         string   `json:"app_release_notes"`
+	EnableLiveTV            bool     `json:"enable_live_tv"`
+	IPTVSourceMode          string   `json:"iptv_source_mode"`
+	IPTVCustomM3UURL        string   `json:"iptv_custom_m3u_url"`
+	IPTVSyncIntervalHours   int      `json:"iptv_sync_interval_hours"`
+	IPTVIncludeUnlisted     bool     `json:"iptv_include_unlisted"`
 }
 
 // RuntimePatch updates any non-nil runtime field atomically.
@@ -133,6 +138,11 @@ type RuntimePatch struct {
 	AppAPKSize              *int64    `json:"app_apk_size,omitempty"`
 	AppAPKSHA256            *string   `json:"app_apk_sha256,omitempty"`
 	AppReleaseNotes         *string   `json:"app_release_notes,omitempty"`
+	EnableLiveTV            *bool     `json:"enable_live_tv,omitempty"`
+	IPTVSourceMode          *string   `json:"iptv_source_mode,omitempty"`
+	IPTVCustomM3UURL        *string   `json:"iptv_custom_m3u_url,omitempty"`
+	IPTVSyncIntervalHours   *int      `json:"iptv_sync_interval_hours,omitempty"`
+	IPTVIncludeUnlisted     *bool     `json:"iptv_include_unlisted,omitempty"`
 	AdminUser               *string   `json:"admin_user,omitempty"`
 	NewAdminPassword     *string   `json:"new_admin_password,omitempty"`
 }
@@ -445,6 +455,17 @@ func (c *Config) applyRuntimeWithVersionLocked(rt *RuntimeSettings, version int)
 		c.AppAPKSHA256 = strings.TrimSpace(rt.AppAPKSHA256)
 		c.AppReleaseNotes = strings.TrimSpace(rt.AppReleaseNotes)
 	}
+	if version >= 5 {
+		c.EnableLiveTV = rt.EnableLiveTV
+		if mode := strings.ToLower(strings.TrimSpace(rt.IPTVSourceMode)); mode == "iptv_org" || mode == "merged" || mode == "custom_only" {
+			c.IPTVSourceMode = mode
+		}
+		c.IPTVCustomM3UURL = strings.TrimSpace(rt.IPTVCustomM3UURL)
+		if rt.IPTVSyncIntervalHours >= 1 && rt.IPTVSyncIntervalHours <= 168 {
+			c.IPTVSyncIntervalHours = rt.IPTVSyncIntervalHours
+		}
+		c.IPTVIncludeUnlisted = rt.IPTVIncludeUnlisted
+	}
 	return nil
 }
 
@@ -508,7 +529,31 @@ func (c *Config) snapshotRuntimeLocked() RuntimeSettings {
 		AppAPKSize:              c.AppAPKSize,
 		AppAPKSHA256:            c.AppAPKSHA256,
 		AppReleaseNotes:         c.AppReleaseNotes,
+		EnableLiveTV:            c.EnableLiveTV,
+		IPTVSourceMode:          c.effectiveIPTVSourceModeLocked(),
+		IPTVCustomM3UURL:        c.IPTVCustomM3UURL,
+		IPTVSyncIntervalHours:   c.effectiveIPTVSyncIntervalLocked(),
+		IPTVIncludeUnlisted:     c.IPTVIncludeUnlisted,
 	}
+}
+
+func (c *Config) effectiveIPTVSourceModeLocked() string {
+	switch strings.ToLower(strings.TrimSpace(c.IPTVSourceMode)) {
+	case "merged", "custom_only":
+		return strings.ToLower(strings.TrimSpace(c.IPTVSourceMode))
+	default:
+		return "iptv_org"
+	}
+}
+
+func (c *Config) effectiveIPTVSyncIntervalLocked() int {
+	if c.IPTVSyncIntervalHours < 1 {
+		return 12
+	}
+	if c.IPTVSyncIntervalHours > 168 {
+		return 168
+	}
+	return c.IPTVSyncIntervalHours
 }
 
 func (c *Config) effectiveAdminPathLocked() string {
@@ -864,6 +909,32 @@ func (c *Config) ApplyRuntimePatch(p RuntimePatch) (RuntimeSettings, error) {
 		}
 		next.AppReleaseNotes = notes
 	}
+	if p.EnableLiveTV != nil {
+		next.EnableLiveTV = *p.EnableLiveTV
+	}
+	if p.IPTVSourceMode != nil {
+		mode := strings.ToLower(strings.TrimSpace(*p.IPTVSourceMode))
+		if mode != "iptv_org" && mode != "merged" && mode != "custom_only" {
+			return next, errors.New("iptv_source_mode must be iptv_org, merged, or custom_only")
+		}
+		next.IPTVSourceMode = mode
+	}
+	if p.IPTVCustomM3UURL != nil {
+		u := strings.TrimSpace(*p.IPTVCustomM3UURL)
+		if u != "" && !strings.HasPrefix(u, "https://") && !strings.HasPrefix(u, "http://") {
+			return next, errors.New("iptv_custom_m3u_url must start with http:// or https://")
+		}
+		next.IPTVCustomM3UURL = u
+	}
+	if p.IPTVSyncIntervalHours != nil {
+		if *p.IPTVSyncIntervalHours < 1 || *p.IPTVSyncIntervalHours > 168 {
+			return next, errors.New("iptv_sync_interval_hours must be between 1 and 168")
+		}
+		next.IPTVSyncIntervalHours = *p.IPTVSyncIntervalHours
+	}
+	if p.IPTVIncludeUnlisted != nil {
+		next.IPTVIncludeUnlisted = *p.IPTVIncludeUnlisted
+	}
 
 	if err := c.applyRuntimeLocked(&next); err != nil {
 		return next, err
@@ -1049,6 +1120,41 @@ func (c *Config) IsAppSignupEnabled() bool {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	return c.EnableAppSignup
+}
+
+// IsLiveTVEnabled reports whether Live TV (IPTV) is enabled for AuroraPlay users.
+func (c *Config) IsLiveTVEnabled() bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.EnableLiveTV
+}
+
+// GetIPTVSourceMode returns "iptv_org" (default), "merged", or "custom_only".
+func (c *Config) GetIPTVSourceMode() string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.effectiveIPTVSourceModeLocked()
+}
+
+// GetIPTVCustomM3UURL returns the optional custom M3U playlist URL configured by the admin.
+func (c *Config) GetIPTVCustomM3UURL() string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return strings.TrimSpace(c.IPTVCustomM3UURL)
+}
+
+// GetIPTVSyncIntervalHours returns the Live TV refresh interval in hours (default 12h).
+func (c *Config) GetIPTVSyncIntervalHours() int {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.effectiveIPTVSyncIntervalLocked()
+}
+
+// GetIPTVIncludeUnlisted reports whether channel==null streams from streams.json should be imported.
+func (c *Config) GetIPTVIncludeUnlisted() bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.IPTVIncludeUnlisted
 }
 
 // HashPassword hashes a plaintext password with a random 16-byte salt using SHA-256.
@@ -1609,6 +1715,13 @@ func (c *Config) RenderEnvExport() string {
 	fmt.Fprintf(&sb, "ENABLE_APP_SIGNUP=%t\n", rt.EnableAppSignup)
 	fmt.Fprintf(&sb, "DUPLICATE_EDITION_POLICY=%s\n", rt.DuplicateEditionPolicy)
 	fmt.Fprintf(&sb, "AUTO_DELETE_DUPLICATES=%t\n", rt.AutoDeleteDuplicates)
+	fmt.Fprintf(&sb, "ENABLE_LIVE_TV=%t\n", rt.EnableLiveTV)
+	fmt.Fprintf(&sb, "IPTV_SOURCE_MODE=%s\n", rt.IPTVSourceMode)
+	if rt.IPTVCustomM3UURL != "" {
+		fmt.Fprintf(&sb, "IPTV_CUSTOM_M3U_URL=%s\n", rt.IPTVCustomM3UURL)
+	}
+	fmt.Fprintf(&sb, "IPTV_SYNC_INTERVAL_HOURS=%d\n", rt.IPTVSyncIntervalHours)
+	fmt.Fprintf(&sb, "IPTV_INCLUDE_UNLISTED=%t\n", rt.IPTVIncludeUnlisted)
 	fmt.Fprintf(&sb, "ADMIN_PATH=%s\n", rt.AdminPath)
 	fmt.Fprintf(&sb, "ADMIN_STEALTH=%t\n", rt.AdminStealth)
 	if rt.AppVersion != "" {

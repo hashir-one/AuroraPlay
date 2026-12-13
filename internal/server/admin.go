@@ -519,6 +519,9 @@ func (s *Server) syncRuntimeDeps(updated config.RuntimeSettings, immediate bool)
 			wake.TriggerTMDBEnricher()
 		}
 	}
+	if s.iptv != nil {
+		s.iptv.WakeScheduler()
+	}
 	if s.keepAlive != nil {
 		s.keepAlive.Configure(updated.KeepAliveEnabled, updated.KeepAliveIntervalSec, s.cfg.GetKeepAliveTargets())
 		if immediate && updated.KeepAliveEnabled {

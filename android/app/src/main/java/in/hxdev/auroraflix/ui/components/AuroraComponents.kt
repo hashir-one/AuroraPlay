@@ -46,6 +46,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Diamond
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.LiveTv
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -724,15 +725,19 @@ private data class DockTabItem(
 fun AuroraBottomNavBar(
     currentBaseRoute: String,
     activeDownloadCount: Int,
+    showLiveTv: Boolean = true,
     onSelectTab: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val tabs = listOf(
-        DockTabItem("home", "Home", Icons.Rounded.Home),
-        DockTabItem("search", "Search", Icons.Rounded.Search),
-        DockTabItem("downloads", "Saved", Icons.Rounded.Download, activeDownloadCount),
-        DockTabItem("profile", "Profile", Icons.Rounded.Person),
-    )
+    val tabs = buildList {
+        add(DockTabItem("home", "Home", Icons.Rounded.Home))
+        if (showLiveTv) {
+            add(DockTabItem("live", "Live TV", Icons.Rounded.LiveTv))
+        }
+        add(DockTabItem("search", "Search", Icons.Rounded.Search))
+        add(DockTabItem("downloads", "Saved", Icons.Rounded.Download, activeDownloadCount))
+        add(DockTabItem("profile", "Profile", Icons.Rounded.Person))
+    }
     val dockShape = RoundedCornerShape(26.dp)
 
     Box(
@@ -751,12 +756,12 @@ fun AuroraBottomNavBar(
     ) {
         Row(
             modifier = Modifier
-                .widthIn(max = 520.dp)
+                .widthIn(max = 540.dp)
                 .fillMaxWidth()
                 .height(64.dp)
                 .auroraPureGlass(shape = dockShape, strong = true)
-                .padding(horizontal = 6.dp, vertical = 5.dp),
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                .padding(horizontal = 5.dp, vertical = 5.dp),
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             tabs.forEach { tab ->
@@ -831,9 +836,10 @@ fun AuroraBottomNavBar(
                         Text(
                             text = tab.label,
                             color = tintColor,
-                            fontSize = 11.sp,
+                            fontSize = if (tabs.size >= 5) 10.sp else 11.sp,
                             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                             maxLines = 1,
+                            softWrap = false,
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
@@ -969,6 +975,121 @@ fun AuroraExitConfirmDialog(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+fun AuroraPlayerDockButton(
+    icon: ImageVector,
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        Icon(icon, contentDescription = label, tint = GoldBright, modifier = Modifier.size(18.dp))
+        Text(label, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+    }
+}
+
+@Composable
+fun AuroraVerticalEdgeMeter(
+    icon: ImageVector,
+    percent: Int,
+    label: String,
+) {
+    Column(
+        modifier = Modifier
+            .clip(RoundedCornerShape(16.dp))
+            .background(Color(0xCC0B0B10))
+            .border(1.dp, GoldBorder, RoundedCornerShape(16.dp))
+            .padding(horizontal = 10.dp, vertical = 12.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Icon(icon, contentDescription = label, tint = GoldBright, modifier = Modifier.size(18.dp))
+        Box(
+            modifier = Modifier
+                .width(6.dp)
+                .height(92.dp)
+                .clip(RoundedCornerShape(4.dp))
+                .background(Color(0x44FFFFFF)),
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .fillMaxHeight(percent.coerceIn(0, 100) / 100f)
+                    .align(Alignment.BottomCenter)
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(GoldPrimary),
+            )
+        }
+        Text("$percent%", color = TextPrimary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+    }
+}
+
+@Composable
+fun LiveChannelLogoBox(
+    logoUrl: String,
+    channelName: String,
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    val initials = remember(channelName) {
+        channelName.trim()
+            .split(" ", "-", ".")
+            .filter { it.isNotBlank() }
+            .take(2)
+            .joinToString("") { it.take(1).uppercase(Locale.US) }
+            .ifBlank { "TV" }
+    }
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(12.dp))
+            .background(if (logoUrl.isNotBlank()) Color(0xEAF1F4F8) else ObsidianElevated)
+            .border(1.dp, GoldBorder.copy(alpha = 0.45f), RoundedCornerShape(12.dp)),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (logoUrl.isBlank()) {
+            Text(
+                text = initials,
+                color = GoldBright,
+                fontWeight = FontWeight.Black,
+                fontSize = 15.sp,
+                maxLines = 1,
+            )
+        } else {
+            SubcomposeAsyncImage(
+                model = ImageRequest.Builder(context)
+                    .data(logoUrl)
+                    .crossfade(true)
+                    .build(),
+                contentDescription = channelName,
+                contentScale = ContentScale.Fit,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(6.dp),
+                loading = {
+                    Text(initials, color = Color(0xFF475569), fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                },
+                error = {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(ObsidianElevated),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(initials, color = GoldBright, fontWeight = FontWeight.Black, fontSize = 14.sp)
+                    }
+                },
+            )
         }
     }
 }

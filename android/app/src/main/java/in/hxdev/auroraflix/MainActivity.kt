@@ -45,6 +45,8 @@ import `in`.hxdev.auroraflix.ui.components.AuroraSplashOverlay
 import `in`.hxdev.auroraflix.ui.screens.DetailScreen
 import `in`.hxdev.auroraflix.ui.screens.DownloadsScreen
 import `in`.hxdev.auroraflix.ui.screens.HomeScreen
+import `in`.hxdev.auroraflix.ui.screens.LivePlayerScreen
+import `in`.hxdev.auroraflix.ui.screens.LiveTvScreen
 import `in`.hxdev.auroraflix.ui.screens.LoginScreen
 import `in`.hxdev.auroraflix.ui.screens.MyProfileScreen
 import `in`.hxdev.auroraflix.ui.screens.ProfilePickerScreen
@@ -120,12 +122,13 @@ class MainActivity : ComponentActivity() {
                 val backStack by navController.currentBackStackEntryAsState()
                 val currentRoute = backStack?.destination?.route.orEmpty()
                 LaunchedEffect(currentRoute) {
-                    if (!currentRoute.startsWith("player/")) {
+                    if (!currentRoute.startsWith("player/") && !currentRoute.startsWith("live_player/")) {
                         requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
                     }
                 }
                 val currentBaseRoute = when {
                     currentRoute.startsWith("home") -> "home"
+                    currentRoute == "live" -> "live"
                     currentRoute.startsWith("search") -> "search"
                     currentRoute.startsWith("downloads") -> "downloads"
                     currentRoute.startsWith("profile") && !currentRoute.startsWith("profiles") -> "profile"
@@ -146,6 +149,7 @@ class MainActivity : ComponentActivity() {
                 val canPromptAppExit = backStack != null &&
                     navController.previousBackStackEntry == null &&
                     !currentRoute.startsWith("player/") &&
+                    !currentRoute.startsWith("live_player/") &&
                     !showSplashOverlay
 
                 BackHandler(enabled = canPromptAppExit) {
@@ -162,7 +166,7 @@ class MainActivity : ComponentActivity() {
                 }
 
                 LaunchedEffect(showSplashOverlay, currentRoute) {
-                    if (!showSplashOverlay && !currentRoute.startsWith("player/")) {
+                    if (!showSplashOverlay && !currentRoute.startsWith("player/") && !currentRoute.startsWith("live_player/")) {
                         container.appUpdateManager.checkForUpdate(force = false)
                     }
                 }
@@ -256,6 +260,36 @@ class MainActivity : ComponentActivity() {
                                     onOpenProfiles = {
                                         navController.navigate("profiles")
                                     },
+                                )
+                            }
+
+                            composable("live") {
+                                LiveTvScreen(
+                                    apiClient = container.apiClient,
+                                    userPreferences = container.userPreferences,
+                                    sessionStore = container.liveSessionStore,
+                                    onPlayChannel = { ch ->
+                                        navController.navigate("live_player/${Uri.encode(ch.channelId)}")
+                                    },
+                                )
+                            }
+
+                            composable(
+                                route = "live_player/{channelId}",
+                                arguments = listOf(navArgument("channelId") { type = NavType.StringType }),
+                                popExitTransition = {
+                                    fadeOut(tween(200)) + scaleOut(targetScale = 0.90f, animationSpec = tween(200))
+                                },
+                            ) { entry ->
+                                val rawCh = entry.arguments?.getString("channelId").orEmpty()
+                                val chId = Uri.decode(rawCh)
+                                LivePlayerScreen(
+                                    initialChannelId = chId,
+                                    isInPictureInPicture = inPipState,
+                                    apiClient = container.apiClient,
+                                    sessionStore = container.liveSessionStore,
+                                    liveDataSourceFactoryBuilder = container::createDynamicLiveDataSourceFactory,
+                                    onBack = { navController.popBackStack() },
                                 )
                             }
 
@@ -376,6 +410,7 @@ class MainActivity : ComponentActivity() {
                         AuroraBottomNavBar(
                             currentBaseRoute = currentBaseRoute,
                             activeDownloadCount = activeDownloads,
+                            showLiveTv = userPrefs.liveTvEnabled,
                             onSelectTab = { tab ->
                                 val dest = if (tab == "search") "search?genre=" else tab
                                 navController.navigate(dest) {
@@ -427,7 +462,7 @@ class MainActivity : ComponentActivity() {
                         },
                     )
 
-                    if (!showSplashOverlay && !currentRoute.startsWith("player/")) {
+                    if (!showSplashOverlay && !currentRoute.startsWith("player/") && !currentRoute.startsWith("live_player/")) {
                         AppUpdateDialog(
                             uiState = updateUi,
                             onStartUpdate = { info -> container.appUpdateManager.startUpdateFlow(info) },

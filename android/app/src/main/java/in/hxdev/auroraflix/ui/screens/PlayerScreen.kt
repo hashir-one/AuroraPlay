@@ -155,7 +155,9 @@ import `in`.hxdev.auroraflix.data.remote.AuroraApiClient
 import `in`.hxdev.auroraflix.player.ClusterRangeDataSource
 import `in`.hxdev.auroraflix.player.MultiTapSeekCalculator
 import `in`.hxdev.auroraflix.ui.components.AuroraExitConfirmDialog
+import `in`.hxdev.auroraflix.ui.components.AuroraPlayerDockButton
 import `in`.hxdev.auroraflix.ui.components.AuroraPosterImage
+import `in`.hxdev.auroraflix.ui.components.AuroraVerticalEdgeMeter
 import `in`.hxdev.auroraflix.ui.components.GoldQualityBadge
 import `in`.hxdev.auroraflix.ui.components.PlayPauseMorphIcon
 import `in`.hxdev.auroraflix.ui.theme.ObsidianBg
@@ -915,7 +917,7 @@ fun PlayerScreen(
                 .align(Alignment.CenterStart)
                 .padding(start = 24.dp),
         ) {
-            VerticalEdgeMeter(
+            AuroraVerticalEdgeMeter(
                 icon = Icons.Rounded.Brightness6,
                 percent = meterPercent,
                 label = "Brightness",
@@ -930,7 +932,7 @@ fun PlayerScreen(
                 .align(Alignment.CenterEnd)
                 .padding(end = 24.dp),
         ) {
-            VerticalEdgeMeter(
+            AuroraVerticalEdgeMeter(
                 icon = Icons.AutoMirrored.Rounded.VolumeUp,
                 percent = meterPercent,
                 label = "Volume",
@@ -1467,28 +1469,28 @@ fun PlayerScreen(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             if (detail?.seasons.orEmpty().isNotEmpty()) {
-                                DockButton(
+                                AuroraPlayerDockButton(
                                     icon = Icons.AutoMirrored.Rounded.PlaylistPlay,
                                     label = "Episodes",
                                     onClick = { activeSheet = PlayerSheetType.EPISODES; hudInteractionTick++ },
                                 )
                             }
-                            DockButton(
+                            AuroraPlayerDockButton(
                                 icon = Icons.Rounded.HighQuality,
                                 label = activeFile?.resolution?.ifBlank { "Quality" } ?: "Quality",
                                 onClick = { activeSheet = PlayerSheetType.QUALITY; hudInteractionTick++ },
                             )
-                            DockButton(
+                            AuroraPlayerDockButton(
                                 icon = Icons.Rounded.Subtitles,
                                 label = "Audio & Subs",
                                 onClick = { activeSheet = PlayerSheetType.TRACKS; hudInteractionTick++ },
                             )
-                            DockButton(
+                            AuroraPlayerDockButton(
                                 icon = Icons.Rounded.Speed,
                                 label = if (playbackSpeed == 1.0f) "1.0x" else "${playbackSpeed}x",
                                 onClick = { activeSheet = PlayerSheetType.SPEED; hudInteractionTick++ },
                             )
-                            DockButton(
+                            AuroraPlayerDockButton(
                                 icon = Icons.Rounded.AspectRatio,
                                 label = when (resizeMode) {
                                     AspectRatioFrameLayout.RESIZE_MODE_FILL -> "Stretch"
@@ -1635,61 +1637,6 @@ private fun subtitleMimeType(fileName: String): String = when {
     fileName.endsWith(".vtt", ignoreCase = true) -> MimeTypes.TEXT_VTT
     fileName.endsWith(".ass", ignoreCase = true) || fileName.endsWith(".ssa", ignoreCase = true) -> MimeTypes.TEXT_SSA
     else -> MimeTypes.APPLICATION_SUBRIP
-}
-
-@Composable
-private fun DockButton(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    label: String,
-    onClick: () -> Unit,
-) {
-    Row(
-        modifier = Modifier
-            .clip(RoundedCornerShape(10.dp))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(5.dp),
-    ) {
-        Icon(icon, contentDescription = label, tint = GoldBright, modifier = Modifier.size(18.dp))
-        Text(label, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-    }
-}
-
-@Composable
-private fun VerticalEdgeMeter(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    percent: Int,
-    label: String,
-) {
-    Column(
-        modifier = Modifier
-            .clip(RoundedCornerShape(16.dp))
-            .background(Color(0xCC0B0B10))
-            .border(1.dp, GoldBorder, RoundedCornerShape(16.dp))
-            .padding(horizontal = 10.dp, vertical = 12.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Icon(icon, contentDescription = label, tint = GoldBright, modifier = Modifier.size(18.dp))
-        Box(
-            modifier = Modifier
-                .width(6.dp)
-                .height(92.dp)
-                .clip(RoundedCornerShape(4.dp))
-                .background(Color(0x44FFFFFF)),
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .fillMaxHeight(percent.coerceIn(0, 100) / 100f)
-                    .align(Alignment.BottomCenter)
-                    .clip(RoundedCornerShape(4.dp))
-                    .background(GoldPrimary),
-            )
-        }
-        Text("$percent%", color = TextPrimary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-    }
 }
 
 @Composable

@@ -132,6 +132,7 @@ type catalogFileDTO struct {
 
 type catalogHomeDTO struct {
 	BrandName        string            `json:"brand_name"`
+	LiveTVEnabled    bool              `json:"live_tv_enabled"`
 	ClusterWorkers   int               `json:"cluster_workers"`
 	ClusterNodes     []string          `json:"cluster_nodes,omitempty"`
 	MirrorURLs       []string          `json:"mirror_urls,omitempty"`
@@ -186,6 +187,7 @@ func (s *Server) handleAppInfo(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":               true,
 		"brand_name":       s.cfg.GetBrandName(),
+		"live_tv_enabled":  s.cfg.IsLiveTVEnabled() && s.iptv != nil,
 		"signup_enabled":   s.cfg.IsAppSignupEnabled() && s.appDB != nil,
 		"app_version":      rel.Version,
 		"apk_download_url": apkDownloadURL,
@@ -431,6 +433,7 @@ func (s *Server) handleAppHome(w http.ResponseWriter, r *http.Request, auth appA
 	}
 	resp := catalogHomeDTO{
 		BrandName:        s.cfg.GetBrandName(),
+		LiveTVEnabled:    s.cfg.IsLiveTVEnabled() && s.iptv != nil,
 		ClusterWorkers:   s.totalClusterBots(),
 		ClusterNodes:     s.healthyClusterHostLabels(),
 		MirrorURLs:       mirrorURLs,

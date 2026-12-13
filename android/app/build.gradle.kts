@@ -15,8 +15,8 @@ android {
         applicationId = "in.hxdev.auroraflix"
         minSdk = 26
         targetSdk = 35
-        versionCode = 13
-        versionName = "1.1.2"
+        versionCode = 14
+        versionName = "1.1.3"
 
         buildConfigField("String", "DEFAULT_SERVER_URL", "\"https://oracle.hxdev.in\"")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
@@ -98,8 +98,10 @@ dependencies {
     // Image loading & disk caching
     implementation("io.coil-kt:coil-compose:2.7.0")
 
-    // Native ExoPlayer (AndroidX Media3 1.9.3) + OkHttp + NextLib FFmpeg/dav1d (Audio & Video fallback codecs)
+    // Native ExoPlayer (AndroidX Media3 1.9.3) + OkHttp + HLS/DASH + NextLib FFmpeg/dav1d (Audio & Video fallback codecs)
     implementation("androidx.media3:media3-exoplayer:1.9.3")
+    implementation("androidx.media3:media3-exoplayer-hls:1.9.3")
+    implementation("androidx.media3:media3-exoplayer-dash:1.9.3")
     implementation("androidx.media3:media3-ui:1.9.3")
     implementation("androidx.media3:media3-datasource-okhttp:1.9.3")
     implementation("androidx.media3:media3-common:1.9.3")

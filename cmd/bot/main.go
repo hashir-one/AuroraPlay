@@ -23,6 +23,7 @@ import (
 	"tg-dirl/internal/config"
 	tgcrypto "tg-dirl/internal/crypto"
 	"tg-dirl/internal/db"
+	"tg-dirl/internal/iptv"
 	"tg-dirl/internal/provisioner"
 	"tg-dirl/internal/server"
 	"tg-dirl/internal/state"
@@ -212,6 +213,7 @@ func runServer(envPath string) error {
 		}
 	}
 	var catSvc *catalog.Service
+	var iptvSvc *iptv.Service
 	if cfg.IsWorkerMode() {
 		log.Info("Starting in HTTP worker-only mode (Telegram command polling disabled; sharing SECRET_KEY and LOG_CHANNEL)")
 	} else {
@@ -237,6 +239,8 @@ func runServer(envPath string) error {
 			catSvc.AttachDispatcher(dispatcher)
 			h.AttachCatalog(catSvc)
 			httpSrv.AttachCatalog(catSvc)
+			iptvSvc = iptv.NewService(cfg, log, pgStore)
+			httpSrv.AttachIPTV(iptvSvc)
 		}
 	}
 
@@ -316,6 +320,9 @@ func runServer(envPath string) error {
 				)
 			}
 		}()
+	}
+	if iptvSvc != nil {
+		iptvSvc.StartBackgroundSync(ctx)
 	}
 
 	select {
