@@ -597,16 +597,22 @@ func (p *Provisioner) installBinaryRemote(
 	binURL := releaseBase + "/" + assetName
 	sumURL := releaseBase + "/SHA256SUMS.txt"
 
-	// Try direct GitHub Releases latest download + SHA256SUMS verification on VPS first.
+	// Try direct GitHub Releases latest download + SHA256SUMS verification on VPS first (prefer IPv4 first, fallback dual-stack).
 	dlScript := fmt.Sprintf(`set -e
 tmpdir="$(mktemp -d /tmp/tgdirl_rel.XXXXXX)"
 trap 'rm -rf "$tmpdir"' EXIT
-curl -fsSL --retry 2 --connect-timeout 10 %s -o "$tmpdir/SHA256SUMS.txt"
-curl -fsSL --retry 2 --connect-timeout 15 %s -o "$tmpdir/%s"
+SUM_URL=%s
+BIN_URL=%s
+if curl -4 -fsSL --retry 3 --connect-timeout 10 "$SUM_URL" -o "$tmpdir/SHA256SUMS.txt" 2>/dev/null; then
+  curl -4 -fsSL --retry 3 --connect-timeout 15 "$BIN_URL" -o "$tmpdir/%s"
+else
+  curl -fsSL --retry 3 --connect-timeout 10 "$SUM_URL" -o "$tmpdir/SHA256SUMS.txt"
+  curl -fsSL --retry 3 --connect-timeout 15 "$BIN_URL" -o "$tmpdir/%s"
+fi
 (cd "$tmpdir" && grep -E "[[:space:]]%s$" SHA256SUMS.txt | sha256sum -c -)
 systemctl stop %s 2>/dev/null || true
 install -m 0755 "$tmpdir/%s" /usr/local/bin/tg-dirl
-`, shellQuote(sumURL), shellQuote(binURL), assetName, assetName, shellQuote(svcName), assetName)
+`, shellQuote(sumURL), shellQuote(binURL), assetName, assetName, assetName, shellQuote(svcName), assetName)
 
 	if _, dlErr := runSSHCommand(ctx, cli, needSudo, pass, dlScript); dlErr == nil {
 		return "github_release", nil
@@ -627,6 +633,179 @@ install -m 0755 "$tmpdir/%s" /usr/local/bin/tg-dirl
 		return "", fmt.Errorf("stream self binary fallback: %w", uErr)
 	}
 	return "self_binary", nil
+}
+
+func buildSystemPrepScript(maxSwapMiB int) string {
+	return fmt.Sprintf("set -e\nSWAP_MAX=%d\n", maxSwapMiB) + `mkdir -p /opt/tg-dirl/data/sessions /etc/tg-dirl /etc/caddy /var/lib/caddy
+chmod 755 /opt/tg-dirl /opt/tg-dirl/data /opt/tg-dirl/data/sessions /etc/tg-dirl /etc/caddy
+
+CUR_SWAP=$(free -m | awk '/^Swap:/{print $2}')
+if [ "${CUR_SWAP:-0}" -lt 512 ] && [ ! -f /swapfile ]; then
+  SWAP_SIZE=2048
+  if [ "$SWAP_SIZE" -gt "$SWAP_MAX" ]; then SWAP_SIZE="$SWAP_MAX"; fi
+  fallocate -l ${SWAP_SIZE}M /swapfile 2>/dev/null || dd if=/dev/zero of=/swapfile bs=1M count=${SWAP_SIZE} status=none
+  chmod 600 /swapfile && mkswap /swapfile >/dev/null && swapon /swapfile
+  grep -q '/swapfile' /etc/fstab || echo '/swapfile none swap sw 0 0' >> /etc/fstab
+fi
+
+wait_apt_lock() {
+  _i=0
+  while [ "$_i" -lt 45 ]; do
+    if command -v fuser >/dev/null 2>&1; then
+      if ! fuser /var/lib/dpkg/lock-frontend /var/lib/apt/lists/lock >/dev/null 2>&1; then
+        return 0
+      fi
+    else
+      return 0
+    fi
+    _i=$((_i + 1))
+    sleep 1
+  done
+}
+
+APT_OPTS="-o Acquire::Retries=4 -o Acquire::ForceIPv4=true -o Acquire::http::Pipeline-Depth=0 -o Acquire::http::Timeout=20"
+switch_ubuntu_mirror_fallback() {
+  _changed=0
+  for _f in /etc/apt/sources.list /etc/apt/sources.list.d/ubuntu.sources; do
+    if [ -f "$_f" ] && grep -Eq '[a-z0-9-]+\.ec2\.archive\.ubuntu\.com' "$_f" 2>/dev/null; then
+      sed -i -E 's#https?://[a-z0-9-]+\.ec2\.archive\.ubuntu\.com/ubuntu#http://archive.ubuntu.com/ubuntu#g' "$_f"
+      _changed=1
+    fi
+  done
+  [ "$_changed" = "1" ]
+}
+
+apt_run_resilient() {
+  if ! command -v apt-get >/dev/null 2>&1; then
+    return 1
+  fi
+  wait_apt_lock
+  if ! DEBIAN_FRONTEND=noninteractive apt-get update -qq $APT_OPTS >/dev/null 2>&1; then
+    if switch_ubuntu_mirror_fallback; then
+      DEBIAN_FRONTEND=noninteractive apt-get update -qq $APT_OPTS >/dev/null 2>&1 || return 1
+    else
+      return 1
+    fi
+  fi
+  if [ "$#" -gt 0 ]; then
+    if ! DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --fix-missing $APT_OPTS "$@" >/dev/null 2>&1; then
+      if switch_ubuntu_mirror_fallback; then
+        DEBIAN_FRONTEND=noninteractive apt-get update -qq $APT_OPTS >/dev/null 2>&1 || true
+        DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --fix-missing $APT_OPTS "$@" >/dev/null 2>&1 || return 1
+      else
+        return 1
+      fi
+    fi
+  fi
+  return 0
+}
+
+install_caddy_static() {
+  _arch=$(uname -m)
+  case "$_arch" in
+    x86_64|amd64) _carch="amd64" ;;
+    aarch64|arm64) _carch="arm64" ;;
+    *) return 1 ;;
+  esac
+  _tmpd=$(mktemp -d /tmp/caddy_dl.XXXXXX)
+  _dl() {
+    if command -v curl >/dev/null 2>&1; then
+      curl -4 -fsSL --retry 3 --connect-timeout 15 "$1" -o "$2" 2>/dev/null || curl -fsSL --retry 3 --connect-timeout 15 "$1" -o "$2" 2>/dev/null
+    elif command -v wget >/dev/null 2>&1; then
+      wget -4 -qO "$2" "$1" 2>/dev/null || wget -qO "$2" "$1" 2>/dev/null
+    else
+      return 1
+    fi
+  }
+  _ok=0
+  if _dl "https://caddyserver.com/api/download?os=linux&arch=${_carch}" "${_tmpd}/caddy"; then
+    chmod 0755 "${_tmpd}/caddy" 2>/dev/null || true
+    if "${_tmpd}/caddy" version >/dev/null 2>&1; then
+      _ok=1
+    fi
+  fi
+  if [ "$_ok" != "1" ]; then
+    rm -f "${_tmpd}/caddy"
+    if _dl "https://api.github.com/repos/caddyserver/caddy/releases/latest" "${_tmpd}/rel.json"; then
+      _tar_url=$(grep -Eo "https://github\.com/caddyserver/caddy/releases/download/[^\"]+/caddy_[^\"]+_linux_${_carch}\.tar\.gz" "${_tmpd}/rel.json" | head -n1 || true)
+      if [ -n "$_tar_url" ] && _dl "$_tar_url" "${_tmpd}/caddy.tar.gz"; then
+        tar -xzf "${_tmpd}/caddy.tar.gz" -C "$_tmpd" 2>/dev/null || true
+        _bin=$(find "$_tmpd" -maxdepth 3 -type f -name caddy 2>/dev/null | head -n1 || true)
+        if [ -n "$_bin" ]; then
+          [ "$_bin" != "${_tmpd}/caddy" ] && mv "$_bin" "${_tmpd}/caddy" 2>/dev/null || true
+          chmod 0755 "${_tmpd}/caddy" 2>/dev/null || true
+          if "${_tmpd}/caddy" version >/dev/null 2>&1; then
+            _ok=1
+          fi
+        fi
+      fi
+    fi
+  fi
+  if [ "$_ok" != "1" ]; then
+    rm -rf "$_tmpd"
+    return 1
+  fi
+  install -m 0755 "${_tmpd}/caddy" /usr/bin/caddy
+  rm -rf "$_tmpd"
+  return 0
+}
+
+ensure_caddy_service_unit() {
+  getent group caddy >/dev/null 2>&1 || groupadd --system caddy
+  id caddy >/dev/null 2>&1 || useradd --system --gid caddy --create-home --home-dir /var/lib/caddy --shell /usr/sbin/nologin caddy
+  chown -R caddy:caddy /var/lib/caddy
+  if [ ! -f /etc/systemd/system/caddy.service ] && [ ! -f /lib/systemd/system/caddy.service ]; then
+    cat > /etc/systemd/system/caddy.service <<'EOF'
+[Unit]
+Description=Caddy
+Documentation=https://caddyserver.com/docs/
+After=network.target network-online.target
+Wants=network-online.target
+
+[Service]
+Type=notify
+User=caddy
+Group=caddy
+ExecStart=/usr/bin/caddy run --environ --config /etc/caddy/Caddyfile
+ExecReload=/usr/bin/caddy reload --config /etc/caddy/Caddyfile --force
+TimeoutStopSec=5s
+LimitNOFILE=1048576
+AmbientCapabilities=CAP_NET_ADMIN CAP_NET_BIND_SERVICE
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target
+EOF
+    systemctl daemon-reload >/dev/null 2>&1 || true
+  fi
+}
+
+if ! command -v curl >/dev/null 2>&1 || [ ! -s /etc/ssl/certs/ca-certificates.crt ]; then
+  apt_run_resilient curl ca-certificates || true
+fi
+
+if ! command -v caddy >/dev/null 2>&1; then
+  if ! apt_run_resilient caddy; then
+    if ! install_caddy_static; then
+      apt_run_resilient gnupg apt-transport-https && \
+        curl -4 -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/gpg.key' | gpg --dearmor -o /usr/share/keyrings/caddy-stable-archive-keyring.gpg --yes && \
+        curl -4 -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/debian.deb.txt' > /etc/apt/sources.list.d/caddy-stable.list && \
+        apt_run_resilient caddy
+    fi
+  fi
+fi
+
+command -v caddy >/dev/null 2>&1 || { echo "failed to install caddy"; exit 1; }
+ensure_caddy_service_unit
+
+if command -v ufw >/dev/null 2>&1; then
+  if ufw status 2>/dev/null | grep -qi "Status: active"; then
+    ufw allow 22/tcp >/dev/null || true
+    ufw allow 80/tcp >/dev/null || true
+    ufw allow 443/tcp >/dev/null || true
+  fi
+fi
+`
 }
 
 // ProvisionNode executes the full unattended zero-touch setup pipeline on a fresh Ubuntu/Debian VPS.
@@ -664,36 +843,7 @@ func (p *Provisioner) ProvisionNode(ctx context.Context, req ProvisionRequest, o
 	emit("ssh_connect", "done", fmt.Sprintf("Connected as %s (%s, %d MiB RAM)", connectedUser, arch, ramMiB))
 
 	emit("system_prep", "running", "Configuring swap <=3GB, dirs, curl, Caddy, and UFW 80/443...")
-	prepScript := fmt.Sprintf(`set -e
-mkdir -p /opt/tg-dirl/data/sessions /etc/tg-dirl
-chmod 755 /opt/tg-dirl /opt/tg-dirl/data /opt/tg-dirl/data/sessions /etc/tg-dirl
-CUR_SWAP=$(free -m | awk '/^Swap:/{print $2}')
-if [ "${CUR_SWAP:-0}" -lt 512 ] && [ ! -f /swapfile ]; then
-  SWAP_SIZE=2048
-  if [ "$SWAP_SIZE" -gt %d ]; then SWAP_SIZE=%d; fi
-  fallocate -l ${SWAP_SIZE}M /swapfile 2>/dev/null || dd if=/dev/zero of=/swapfile bs=1M count=${SWAP_SIZE} status=none
-  chmod 600 /swapfile && mkswap /swapfile >/dev/null && swapon /swapfile
-  grep -q '/swapfile' /etc/fstab || echo '/swapfile none swap sw 0 0' >> /etc/fstab
-fi
-if command -v apt-get >/dev/null 2>&1; then
-  DEBIAN_FRONTEND=noninteractive apt-get update -qq
-  DEBIAN_FRONTEND=noninteractive apt-get install -y -qq curl ca-certificates gnupg apt-transport-https debian-keyring debian-archive-keyring >/dev/null
-  if ! command -v caddy >/dev/null 2>&1; then
-    if ! DEBIAN_FRONTEND=noninteractive apt-get install -y -qq caddy >/dev/null 2>&1; then
-      curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/gpg.key' | gpg --dearmor -o /usr/share/keyrings/caddy-stable-archive-keyring.gpg --yes
-      curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/debian.deb.txt' > /etc/apt/sources.list.d/caddy-stable.list
-      apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq caddy >/dev/null
-    fi
-  fi
-fi
-if command -v ufw >/dev/null 2>&1; then
-  if ufw status 2>/dev/null | grep -qi "Status: active"; then
-    ufw allow 22/tcp >/dev/null || true
-    ufw allow 80/tcp >/dev/null || true
-    ufw allow 443/tcp >/dev/null || true
-  fi
-fi
-`, maxSwapMiB, maxSwapMiB)
+	prepScript := buildSystemPrepScript(maxSwapMiB)
 
 	if _, pErr := runSSHCommand(ctx, cli, needSudo, req.SSHPassword, prepScript); pErr != nil {
 		emit("system_prep", "failed", pErr.Error())

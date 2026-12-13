@@ -99,6 +99,29 @@ func TestRenderWorkerEnvCaddyfileAndSystemdUnit(t *testing.T) {
 	}
 }
 
+func TestBuildSystemPrepScriptResilience(t *testing.T) {
+	script := buildSystemPrepScript(3072)
+	for _, want := range []string{
+		"SWAP_MAX=3072",
+		"/etc/caddy",
+		"Acquire::ForceIPv4=true",
+		"Acquire::Retries=4",
+		"ec2\\.archive\\.ubuntu\\.com",
+		"/etc/apt/sources.list.d/ubuntu.sources",
+		"install_caddy_static",
+		"https://caddyserver.com/api/download",
+		"https://api.github.com/repos/caddyserver/caddy/releases/latest",
+		"/etc/systemd/system/caddy.service",
+	} {
+		if !strings.Contains(script, want) {
+			t.Fatalf("expected buildSystemPrepScript to contain %q", want)
+		}
+	}
+	if strings.Contains(script, "debian-keyring debian-archive-keyring") {
+		t.Fatalf("unexpected mandatory heavy debian-keyring install in prep script")
+	}
+}
+
 type mockSSHServer struct {
 	addr         string
 	closeFn      func()
