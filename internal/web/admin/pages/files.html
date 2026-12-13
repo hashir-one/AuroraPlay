@@ -1,0 +1,20 @@
+<section id="page-files" class="admin-page hidden">
+  <div class="card">
+    <div class="card-title">
+      <span>Recent Direct-Linked Files</span>
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+        <input id="fileSearchInput" class="input" type="search" style="width:220px;max-width:100%;" placeholder="Filter filenames...">
+        <button type="button" class="btn btn-sm" id="refreshFilesBtn">Refresh</button>
+      </div>
+    </div>
+    <div class="table-wrap desktop-table">
+      <table>
+        <thead>
+          <tr><th>File Name</th><th>Size</th><th>Type</th><th>Tier</th><th>Downloads</th><th>Created</th><th>Links</th></tr>
+        </thead>
+        <tbody id="filesTable"></tbody>
+      </table>
+    </div>
+    <div id="filesMobile" class="mobile-cards"></div>
+  </div>
+</section>

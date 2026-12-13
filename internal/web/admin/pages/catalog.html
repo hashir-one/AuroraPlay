@@ -1,0 +1,83 @@
+<section id="page-catalog" class="admin-page hidden">
+  <div class="card">
+    <div class="card-title">
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+        <span>Archive Channels (550k+ Multi-Channel Bulk Ingestion)</span>
+        <span id="tmdbPendingBadge" class="badge badge-warn">TMDB Queue: 0</span>
+      </div>
+      <button type="button" class="btn btn-sm" id="refreshSourcesBtn">Refresh</button>
+    </div>
+    <div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:10px;">
+      <input id="newSourceChannel" class="input mono" type="text" style="flex:1;min-width:220px;" placeholder="-1001234567890 or @channel_username (Add cluster bots as Admins first)">
+      <button type="button" class="btn btn-primary" id="addSourceBtn">Add &amp; Start Scan</button>
+    </div>
+    <div class="hint" style="margin-bottom:12px;">Stage 1 scans newest-to-oldest (100 msgs/batch, resumable cursor) so newest titles go live immediately without waiting for TMDB. Stage 2 enriches metadata &amp; posters in the background.</div>
+
+    <div class="table-wrap desktop-table">
+      <table>
+        <thead>
+          <tr><th>Channel</th><th>ID</th><th>Status</th><th>Scan Progress</th><th>Indexed Files</th><th>Actions</th></tr>
+        </thead>
+        <tbody id="catalogSourcesTable"></tbody>
+      </table>
+    </div>
+    <div id="catalogSourcesMobile" class="mobile-cards"></div>
+  </div>
+
+  <div class="card">
+    <div class="card-title">
+      <span>TMDB Metadata, Duplicate Policy &amp; App Controls</span>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;">
+        <button type="button" class="btn btn-sm" id="saveCatalogPrefsBtn">Save Prefs</button>
+        <button type="button" class="btn btn-sm btn-primary" id="syncCatalogBtn">Save Key &amp; Re-Sync Catalog</button>
+      </div>
+    </div>
+    <div class="form-grid">
+      <div class="field">
+        <label for="sTmdbKey">TMDB API Key (v3 Key or v4 Bearer Token)</label>
+        <div style="display:flex;gap:8px;">
+          <input id="sTmdbKey" class="input mono" type="password" placeholder="Optional — enables HD posters, backdrops, ratings &amp; genres">
+          <button type="button" class="btn btn-sm" id="toggleTmdbBtn">Show</button>
+        </div>
+        <div class="hint">Free key from themoviedb.org. Telegram video thumbnails still work automatically when blank.</div>
+      </div>
+      <div class="field">
+        <label for="sAppAccessKey">Shared App Passcode (APP_ACCESS_KEY, optional)</label>
+        <input id="sAppAccessKey" class="input mono" type="password" placeholder="Optional shared key alongside registered viewer logins">
+      </div>
+      <div class="field">
+        <label for="sDupPolicy">Duplicate Movie Policy</label>
+        <select id="sDupPolicy">
+          <option value="keep_best">keep_best (1 best edition per movie/episode &amp; resolution)</option>
+          <option value="keep_all_versions">keep_all_versions (List all same-resolution files under 1 card)</option>
+        </select>
+      </div>
+      <div class="field" style="display:flex;flex-direction:column;gap:8px;justify-content:flex-end;">
+        <label class="toggle-row">
+          <span>Allow App User Sign-Up (Watch-Only Accounts)</span>
+          <input id="sAppSignup" type="checkbox">
+        </label>
+        <label class="toggle-row">
+          <span>Auto-Delete Replaced Duplicate Channel Messages</span>
+          <input id="sAutoDeleteDups" type="checkbox">
+        </label>
+      </div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="card-title">
+      <span>AuroraPlay Viewer Accounts (App-Only, No Admin Access)</span>
+      <button type="button" class="btn btn-sm" id="refreshAppUsersBtn">Refresh</button>
+    </div>
+    <div class="table-wrap desktop-table">
+      <table>
+        <thead>
+          <tr><th>Username</th><th>Display Name</th><th>Status</th><th>Last Login</th><th>Action</th></tr>
+        </thead>
+        <tbody id="appUsersTable"></tbody>
+      </table>
+    </div>
+    <div id="appUsersMobile" class="mobile-cards"></div>
+  </div>
+</section>

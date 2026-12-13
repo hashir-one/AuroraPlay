@@ -1,0 +1,33 @@
+<section id="page-releases" class="admin-page hidden">
+  <div class="card">
+    <div class="card-title">
+      <span>AuroraPlay Android App Distribution (Website + Telegram /app + In-App OTA)</span>
+      <span id="appApkStatusBadge" class="badge">Not Uploaded</span>
+    </div>
+    <div class="form-grid" style="margin-bottom:12px;">
+      <div class="field">
+        <label for="sAppVersion">App Version Label</label>
+        <input id="sAppVersion" class="input mono" type="text" maxlength="32" placeholder="1.1.2">
+      </div>
+      <div class="field">
+        <label for="sAppApkMsgId">Telegram LOG_CHANNEL APK Msg ID</label>
+        <input id="sAppApkMsgId" class="input mono" type="number" min="0" placeholder="0 (auto-filled by /setapp or Upload)">
+      </div>
+      <div class="field">
+        <label for="sAppApkUrl">External Fallback APK URL (optional CDN / GitHub Release)</label>
+        <input id="sAppApkUrl" class="input mono" type="url" placeholder="https://...">
+      </div>
+      <div class="field">
+        <label for="sAppReleaseNotes">Release Notes (Website, Telegram /app &amp; In-App Updater)</label>
+        <input id="sAppReleaseNotes" class="input" type="text" maxlength="1000" placeholder="e.g. Multi-page /ops + bounded ExoPlayer buffer">
+      </div>
+    </div>
+
+    <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;padding:14px;border:1px dashed var(--border);border-radius:12px;background:var(--surface-2);">
+      <input id="sAppApkFile" class="input" type="file" accept=".apk,application/vnd.android.package-archive" style="flex:1;min-width:220px;">
+      <button type="button" class="btn btn-sm" id="saveReleaseMetaBtn">Save Metadata Only</button>
+      <button type="button" class="btn btn-primary" id="uploadApkBtn">Upload APK to Server &amp; Telegram</button>
+    </div>
+    <div id="appApkMetaHint" class="hint" style="margin-top:8px;">Users download via /download/auroraplay.apk, /api/app/info OTA, or /app inside Telegram.</div>
+  </div>
+</section>

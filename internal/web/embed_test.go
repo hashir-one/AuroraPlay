@@ -122,4 +122,56 @@ func TestRenderHomeHTMLStatsEscapingAndNoAdminLeak(t *testing.T) {
 	if strings.Contains(adminStr, `'/admin/api/`) || strings.Contains(adminStr, `"/admin/api/`) {
 		t.Fatalf("hardcoded /admin/api path remained in admin HTML")
 	}
+	if strings.Count(adminStr, `id="sKeepAliveEnabled"`) != 1 {
+		t.Fatalf("expected exactly 1 Keep-Alive checkbox ID in settings page, got %d", strings.Count(adminStr, `id="sKeepAliveEnabled"`))
+	}
+	for _, placeholder := range []string{"__ADMIN_CSS__", "__ADMIN_PAGES__", "__ADMIN_JS__", "__JS_ADMIN_BASE__", "__JS_INITIAL_PAGE__", "__ADMIN_BRAND__", "__ADMIN_BASE__"} {
+		if strings.Contains(adminStr, placeholder) {
+			t.Fatalf("unreplaced admin template placeholder remained: %s", placeholder)
+		}
+	}
+	for _, anchor := range []string{`id="mobileDock"`, `id="moreSheet"`, `id="remoteWorkersMobile"`, `id="vpsFleetMobile"`, `id="botPoolMobile"`, `data-page="settings"`} {
+		if !strings.Contains(adminStr, anchor) {
+			t.Fatalf("expected responsive Studio anchor %q in admin HTML", anchor)
+		}
+	}
+}
+
+func TestResolveAdminPageSlugAndRenderPages(t *testing.T) {
+	cases := []struct {
+		in   string
+		want string
+		ok   bool
+	}{
+		{"/", "overview", true},
+		{"", "overview", true},
+		{"/overview", "overview", true},
+		{"/cluster/", "cluster", true},
+		{"/ONBOARDING", "onboarding", true},
+		{"/bots", "bots", true},
+		{"/catalog", "catalog", true},
+		{"/releases", "releases", true},
+		{"/files", "files", true},
+		{"/logs", "logs", true},
+		{"/settings", "settings", true},
+		{"/unknown", "", false},
+		{"/cluster/extra", "", false},
+	}
+	for _, tc := range cases {
+		got, ok := ResolveAdminPageSlug(tc.in)
+		if got != tc.want || ok != tc.ok {
+			t.Fatalf("ResolveAdminPageSlug(%q) = (%q, %v), want (%q, %v)", tc.in, got, ok, tc.want, tc.ok)
+		}
+	}
+
+	clusterHTML := string(AdminHTMLPageWithBase("cluster", "/vault-99", "AuroraPlay"))
+	if !strings.Contains(clusterHTML, `const ADMIN_INITIAL_PAGE = "cluster";`) {
+		t.Fatalf("expected initial page slug injection for cluster")
+	}
+	if !strings.Contains(clusterHTML, `<section id="page-cluster" class="admin-page">`) {
+		t.Fatalf("expected cluster section to be visible on initial render")
+	}
+	if !strings.Contains(clusterHTML, `<section id="page-overview" class="admin-page hidden">`) {
+		t.Fatalf("expected overview section to be hidden when rendering cluster page")
+	}
 }

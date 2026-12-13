@@ -626,3 +626,65 @@ func TestOnboardingWizardFirewallAndPromoRetriesAndHotReload(t *testing.T) {
 		}
 	}
 }
+
+func TestAdminMultiPageRoutesAndStealth(t *testing.T) {
+	srv, ts, _, _, _, sessTok := setupOnboardingTestServer(t)
+	defer ts.Close()
+
+	pages := []string{"overview", "cluster", "onboarding", "bots", "catalog", "releases", "files", "logs", "settings"}
+	for _, slug := range pages {
+		resp, err := ts.Client().Get(ts.URL + "/ops/" + slug)
+		if err != nil {
+			t.Fatalf("GET /ops/%s failed: %v", slug, err)
+		}
+		buf := new(bytes.Buffer)
+		_, _ = buf.ReadFrom(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET /ops/%s returned %d, want 200", slug, resp.StatusCode)
+		}
+		body := buf.String()
+		if !strings.Contains(body, `const ADMIN_INITIAL_PAGE = "`+slug+`";`) {
+			t.Fatalf("GET /ops/%s missing ADMIN_INITIAL_PAGE=%q", slug, slug)
+		}
+		if !strings.Contains(body, `<section id="page-`+slug+`" class="admin-page">`) {
+			t.Fatalf("GET /ops/%s missing active section page-%s", slug, slug)
+		}
+	}
+
+	// Unknown subpath under /ops returns 404.
+	nfResp, err := ts.Client().Get(ts.URL + "/ops/does-not-exist")
+	if err != nil {
+		t.Fatalf("GET unknown admin page failed: %v", err)
+	}
+	nfResp.Body.Close()
+	if nfResp.StatusCode != http.StatusNotFound {
+		t.Fatalf("expected 404 for unknown admin page, got %d", nfResp.StatusCode)
+	}
+
+	// Stealth mode blocks unauthenticated /ops/onboarding with 404, allows authenticated cookie with 200.
+	stealthTrue := true
+	if _, err := srv.cfg.ApplyRuntimePatch(config.RuntimePatch{AdminStealth: &stealthTrue}); err != nil {
+		t.Fatalf("ApplyRuntimePatch AdminStealth failed: %v", err)
+	}
+
+	unauthResp, err := ts.Client().Get(ts.URL + "/ops/onboarding")
+	if err != nil {
+		t.Fatalf("GET stealth unauthenticated failed: %v", err)
+	}
+	unauthResp.Body.Close()
+	if unauthResp.StatusCode != http.StatusNotFound {
+		t.Fatalf("expected 404 in stealth mode without session cookie, got %d", unauthResp.StatusCode)
+	}
+
+	authReq, _ := http.NewRequest(http.MethodGet, ts.URL+"/ops/onboarding", nil)
+	authReq.AddCookie(&http.Cookie{Name: adminCookieName, Value: sessTok})
+	authResp, err := ts.Client().Do(authReq)
+	if err != nil {
+		t.Fatalf("GET stealth authenticated failed: %v", err)
+	}
+	authResp.Body.Close()
+	if authResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 in stealth mode with valid cookie, got %d", authResp.StatusCode)
+	}
+}

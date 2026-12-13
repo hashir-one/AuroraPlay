@@ -15,26 +15,127 @@ var watchTemplateHTML string
 //go:embed home.html
 var homeTemplateHTML string
 
-//go:embed admin.html
-var adminHTML []byte
+//go:embed admin/layout.html
+var adminLayoutHTML string
 
-// AdminHTML returns the embedded Admin Dashboard single-page application bytes.
+//go:embed admin/admin.css
+var adminCSS string
+
+//go:embed admin/app.js
+var adminJS string
+
+//go:embed admin/pages/overview.html
+var adminPageOverview string
+
+//go:embed admin/pages/cluster.html
+var adminPageCluster string
+
+//go:embed admin/pages/onboarding.html
+var adminPageOnboarding string
+
+//go:embed admin/pages/bots.html
+var adminPageBots string
+
+//go:embed admin/pages/catalog.html
+var adminPageCatalog string
+
+//go:embed admin/pages/releases.html
+var adminPageReleases string
+
+//go:embed admin/pages/files.html
+var adminPageFiles string
+
+//go:embed admin/pages/logs.html
+var adminPageLogs string
+
+//go:embed admin/pages/settings.html
+var adminPageSettings string
+
+type embeddedAdminPage struct {
+	slug string
+	html string
+}
+
+var embeddedAdminPages = []embeddedAdminPage{
+	{slug: "overview", html: adminPageOverview},
+	{slug: "cluster", html: adminPageCluster},
+	{slug: "onboarding", html: adminPageOnboarding},
+	{slug: "bots", html: adminPageBots},
+	{slug: "catalog", html: adminPageCatalog},
+	{slug: "releases", html: adminPageReleases},
+	{slug: "files", html: adminPageFiles},
+	{slug: "logs", html: adminPageLogs},
+	{slug: "settings", html: adminPageSettings},
+}
+
+// ResolveAdminPageSlug maps a relative path under the admin mount (e.g. "/", "/overview", "/cluster")
+// to a canonical Admin Studio page slug, returning false for unknown paths.
+func ResolveAdminPageSlug(subPath string) (string, bool) {
+	clean := strings.Trim(strings.TrimSpace(subPath), "/")
+	if clean == "" {
+		return "overview", true
+	}
+	clean = strings.ToLower(clean)
+	for _, p := range embeddedAdminPages {
+		if p.slug == clean {
+			return p.slug, true
+		}
+	}
+	return "", false
+}
+
+// AdminHTML returns the embedded Admin Studio HTML bytes mounted at /ops.
 func AdminHTML() ([]byte, error) {
 	return AdminHTMLWithBase("/ops", "tg-dirl"), nil
 }
 
-// AdminHTMLWithBase returns admin.html with dynamic ADMIN_BASE and brand injected.
+// AdminHTMLWithBase returns the Admin Studio HTML rendered for the overview page with ADMIN_BASE and brand injected.
 func AdminHTMLWithBase(adminPath, brandName string) []byte {
-	jsBase, _ := json.Marshal(adminPath)
+	return AdminHTMLPageWithBase("overview", adminPath, brandName)
+}
+
+// AdminHTMLPageWithBase returns the Admin Studio HTML with the requested initial page slug active on first paint.
+func AdminHTMLPageWithBase(pageSlug, adminPath, brandName string) []byte {
+	resolvedSlug, ok := ResolveAdminPageSlug(pageSlug)
+	if !ok {
+		resolvedSlug = "overview"
+	}
+	trimmedBase := strings.TrimRight(strings.TrimSpace(adminPath), "/")
+	if trimmedBase == "" {
+		trimmedBase = "/ops"
+	}
+	jsBase, _ := json.Marshal(trimmedBase)
+	jsPage, _ := json.Marshal(resolvedSlug)
 	safeBrand := html.EscapeString(brandName)
 	if strings.TrimSpace(safeBrand) == "" {
 		safeBrand = "tg-dirl"
 	}
+	safeBase := html.EscapeString(trimmedBase)
+
+	var pagesBuilder strings.Builder
+	for _, p := range embeddedAdminPages {
+		sec := p.html
+		hiddenTag := `<section id="page-` + p.slug + `" class="admin-page hidden">`
+		visibleTag := `<section id="page-` + p.slug + `" class="admin-page">`
+		if p.slug == resolvedSlug {
+			sec = strings.Replace(sec, hiddenTag, visibleTag, 1)
+		} else if strings.Contains(sec, visibleTag) {
+			sec = strings.Replace(sec, visibleTag, hiddenTag, 1)
+		}
+		pagesBuilder.WriteString(sec)
+		pagesBuilder.WriteByte('\n')
+	}
+
 	replacer := strings.NewReplacer(
 		"__JS_ADMIN_BASE__", string(jsBase),
+		"__JS_INITIAL_PAGE__", string(jsPage),
+		"__ADMIN_BASE__", safeBase,
 		"__ADMIN_BRAND__", safeBrand,
+		"__ADMIN_CSS__", adminCSS,
+		"__ADMIN_PAGES__", pagesBuilder.String(),
+		"__ADMIN_JS__", adminJS,
 	)
-	return []byte(replacer.Replace(string(adminHTML)))
+	return []byte(replacer.Replace(adminLayoutHTML))
 }
 
 // PublicIndexItem describes one sanitized recently indexed movie or series for the homepage feed.

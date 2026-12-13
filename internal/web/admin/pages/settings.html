@@ -1,0 +1,244 @@
+<section id="page-settings" class="admin-page hidden">
+  <form id="settingsForm">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:12px;">
+      <div class="pill-bar" style="margin-bottom:0;" id="settingsSubNav">
+        <button type="button" class="pill-btn active" data-st="streaming">Streaming &amp; Cache</button>
+        <button type="button" class="pill-btn" data-st="routing">Routing &amp; Keep-Alive</button>
+        <button type="button" class="pill-btn" data-st="access">Bot &amp; Access</button>
+        <button type="button" class="pill-btn" data-st="security">Stealth &amp; Auth</button>
+        <button type="button" class="pill-btn" data-st="boot">Container Env</button>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;">
+        <button type="button" class="btn btn-sm" id="exportEnvBtn">Export .env</button>
+        <button type="button" class="btn btn-sm" id="resetEnvBtn">Reset Defaults</button>
+        <button type="submit" class="btn btn-sm btn-primary" id="saveSettingsBtn">Save &amp; Apply Live</button>
+      </div>
+    </div>
+
+    <div class="card settings-panel" data-st-panel="streaming">
+      <div class="card-title"><span>Streaming &amp; Performance (Applies Live)</span></div>
+      <div class="form-grid">
+        <div class="field">
+          <label for="sPrefetch">Stream Prefetch Chunks (1 MiB each)</label>
+          <input id="sPrefetch" class="input" type="number" min="1" max="32" required>
+          <div class="hint">Recommended: 2 with MULTI_TOKENS (or 3 with 1 bot) for max speed without FLOOD_WAIT.</div>
+        </div>
+        <div class="field">
+          <label for="sStripeBots">Stream Stripe Bots (0 = Auto)</label>
+          <input id="sStripeBots" class="input" type="number" min="0" max="8" required>
+          <div class="hint">Bots striped per &ge;8 MiB stream. 0 auto-picks 2 on Koyeb / 3 on 2 GB VPS.</div>
+        </div>
+        <div class="field">
+          <label for="sMaxStreams">Max Concurrent Streams</label>
+          <input id="sMaxStreams" class="input" type="number" min="1" max="2048" required>
+        </div>
+        <div class="field">
+          <label for="sMaxIP">Max Streams Per IP</label>
+          <input id="sMaxIP" class="input" type="number" min="1" max="512" required>
+        </div>
+        <div class="field">
+          <label for="sCacheMB">Chunk Cache Size (MB)</label>
+          <input id="sCacheMB" class="input" type="number" min="0" max="2048" required>
+        </div>
+        <div class="field">
+          <label for="sLogLevel">Log Level</label>
+          <select id="sLogLevel">
+            <option value="debug">debug</option>
+            <option value="info">info</option>
+            <option value="warn">warn</option>
+            <option value="error">error</option>
+          </select>
+        </div>
+      </div>
+    </div>
+
+    <div class="settings-panel hidden" data-st-panel="routing">
+      <div class="card">
+        <div class="card-title"><span>Remote Worker Nodes (3-Tier Elastic Offloading)</span></div>
+        <div class="form-grid">
+          <div class="field">
+            <label for="sStreamWorkerNodes">Tier-1 App Stream Nodes (STREAM_WORKER_NODES)</label>
+            <textarea id="sStreamWorkerNodes" class="input mono" rows="2" placeholder="https://node3.hxdev.in"></textarea>
+            <div class="hint">Dedicated AuroraPlay app playback nodes first until full.</div>
+          </div>
+          <div class="field">
+            <label for="sStreamOverflowPct">Tier-1 Soft Overflow Threshold (%)</label>
+            <input id="sStreamOverflowPct" class="input" type="number" min="10" max="100" required>
+            <div class="hint">Overflow app streams to Tier-2 once Tier-1 + borrowed reach this % (default 85%).</div>
+          </div>
+          <div class="field">
+            <label for="sHybridWorkerNodes">Tier-2 Hybrid VPS Nodes (HYBRID_WORKER_NODES)</label>
+            <textarea id="sHybridWorkerNodes" class="input mono" rows="2" placeholder="https://node6.hxdev.in&#10;https://node5.hxdev.in&#10;https://node4.hxdev.in"></textarea>
+          </div>
+          <div class="field">
+            <label for="sStandbyWorkerNodes">Tier-3 Cold Standby Nodes (STANDBY_WORKER_NODES)</label>
+            <textarea id="sStandbyWorkerNodes" class="input mono" rows="2" placeholder="https://files.hxdev.in&#10;https://wa.hxdev.in"></textarea>
+          </div>
+          <div class="field">
+            <label class="toggle-row" style="margin-top:4px;">
+              <span>Enable Hybrid Idle Borrowing (ENABLE_IDLE_STREAM_BORROW)</span>
+              <input id="sEnableIdleBorrow" type="checkbox">
+            </label>
+            <div class="row-2" style="margin-top:8px;">
+              <div class="field">
+                <label for="sDLQuietHold">DL Preemption Quiet Hold (sec)</label>
+                <input id="sDLQuietHold" class="input" type="number" min="1" max="300" required>
+              </div>
+              <div class="field">
+                <label for="sBotReleaseHold">Idle Bot Release Hold (sec)</label>
+                <input id="sBotReleaseHold" class="input" type="number" min="10" max="3600" required>
+              </div>
+            </div>
+            <div class="row-2">
+              <div class="field">
+                <label for="sStandbyPrearmPct">Standby Pre-Arm Load (%)</label>
+                <input id="sStandbyPrearmPct" class="input" type="number" min="10" max="99" required>
+              </div>
+              <div class="field">
+                <label for="sStandbySpillPct">Standby Active Spillover (%)</label>
+                <input id="sStandbySpillPct" class="input" type="number" min="10" max="100" required>
+              </div>
+            </div>
+          </div>
+          <div class="field">
+            <label for="sWorkerNodes">Legacy WORKER_NODES (merged with Hybrid)</label>
+            <textarea id="sWorkerNodes" class="input mono" rows="2" placeholder="Optional legacy fallback URLs"></textarea>
+            <label for="sWorkerRouting" style="margin-top:8px;">Worker Routing Mode</label>
+            <select id="sWorkerRouting">
+              <option value="mirror">mirror (Add Mirror links + Metalink in bot replies)</option>
+              <option value="split">split (Per-Range 307 split across workers + Metalink)</option>
+              <option value="redirect">redirect (307 load-balance /dl &amp; /watch to healthy workers)</option>
+              <option value="off">off (Disable remote workers)</option>
+            </select>
+            <label class="toggle-row" style="margin-top:8px;">
+              <span>Include Main Server in Redirect Pool</span>
+              <input id="sWorkerSelf" type="checkbox">
+            </label>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-title"><span>Built-In Keep-Alive Pinger (UptimeRobot Replacement)</span></div>
+        <div class="form-grid">
+          <div class="field">
+            <label class="toggle-row" style="margin-bottom:10px;">
+              <span>Enable Automatic Keep-Alive Pinger</span>
+              <input id="sKeepAliveEnabled" type="checkbox">
+            </label>
+            <label class="toggle-row">
+              <span>Auto-ping all configured active WORKER_NODES</span>
+              <input id="sKeepAliveWorkers" type="checkbox">
+            </label>
+          </div>
+          <div class="field">
+            <label for="sKeepAliveInterval">Ping Interval (seconds)</label>
+            <input id="sKeepAliveInterval" class="input" type="number" min="30" max="3600" required>
+            <div class="hint">Default 240s (4m) keeps active worker instances warm cleanly.</div>
+          </div>
+          <div class="field">
+            <label for="sKeepAliveURLs">Extra Keep-Alive URLs (optional)</label>
+            <textarea id="sKeepAliveURLs" class="input mono" rows="2" placeholder="https://extra-worker.koyeb.app"></textarea>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="card settings-panel hidden" data-st-panel="access">
+      <div class="card-title"><span>Bot, Links &amp; Access Control</span></div>
+      <div class="form-grid">
+        <div class="field">
+          <label for="sBaseURL">Base URL</label>
+          <input id="sBaseURL" class="input" type="url" required>
+        </div>
+        <div class="field">
+          <label for="sLinkTTL">Link TTL (e.g. 0, 24h, 168h)</label>
+          <input id="sLinkTTL" class="input" type="text" required>
+        </div>
+        <div class="field">
+          <label for="sRateLimit">User Rate Limit (/min, 0 = off)</label>
+          <input id="sRateLimit" class="input" type="number" min="0" max="10000" required>
+        </div>
+        <div class="field">
+          <label for="sBrand">Brand / Player Title</label>
+          <input id="sBrand" class="input" type="text" maxlength="64" required>
+        </div>
+        <div class="field">
+          <label for="sOwners">Owner Telegram IDs (comma-separated)</label>
+          <input id="sOwners" class="input mono" type="text" placeholder="e.g. 2139560486">
+        </div>
+        <div class="field">
+          <label for="sAllowed">Allowed User IDs (blank = public access)</label>
+          <input id="sAllowed" class="input mono" type="text" placeholder="Leave blank for public bot">
+        </div>
+        <div class="field">
+          <label for="sBanned">Banned User IDs (comma-separated)</label>
+          <input id="sBanned" class="input mono" type="text" placeholder="e.g. 123456789">
+        </div>
+        <div class="field" style="display:flex;flex-direction:column;gap:8px;justify-content:flex-end;">
+          <label class="toggle-row">
+            <span>Enable /watch Video Player</span>
+            <input id="sWatch" type="checkbox">
+          </label>
+          <label class="toggle-row">
+            <span>Enable Batch /link &lt;count&gt;</span>
+            <input id="sBatch" type="checkbox">
+          </label>
+          <label class="toggle-row">
+            <span>Strip Author on Forward (LOG_DROP_AUTHOR)</span>
+            <input id="sDropAuthor" type="checkbox">
+          </label>
+          <label class="toggle-row">
+            <span>Maintenance Mode (Owners only)</span>
+            <input id="sMaint" type="checkbox">
+          </label>
+        </div>
+      </div>
+    </div>
+
+    <div class="card settings-panel hidden" data-st-panel="security">
+      <div class="card-title"><span>Admin Route, Stealth Security &amp; Credentials</span></div>
+      <div class="form-grid">
+        <div class="field">
+          <label for="sAdminPath">Secret Admin URL Path (ADMIN_PATH)</label>
+          <input id="sAdminPath" class="input mono" type="text" maxlength="64" placeholder="/ops">
+          <div class="hint">Moves panel away from /admin. Browser redirects cleanly after saving.</div>
+        </div>
+        <div class="field">
+          <label class="toggle-row" style="margin-top:20px;">
+            <span>Stealth Mode (404 unless opened via dynamic /sso link)</span>
+            <input id="sAdminStealth" type="checkbox">
+          </label>
+        </div>
+        <div class="field">
+          <label for="sAdminUser">Admin Username</label>
+          <input id="sAdminUser" class="input" type="text" maxlength="64">
+        </div>
+        <div class="field">
+          <label for="sAdminPass">New Admin Password (leave blank to keep current)</label>
+          <input id="sAdminPass" class="input" type="password" placeholder="Min 6 characters">
+        </div>
+      </div>
+    </div>
+
+    <div class="card settings-panel hidden" data-st-panel="boot">
+      <div class="card-title"><span>Bootstrap / Container Configuration (Env)</span></div>
+      <div class="table-wrap">
+        <table>
+          <tbody id="bootSummaryTable"></tbody>
+        </table>
+      </div>
+    </div>
+  </form>
+
+  <div id="stickySaveBar" class="sticky-save hidden">
+    <div>
+      <strong>Unsaved runtime edits</strong>
+      <div class="muted">Changes apply immediately across Main and worker sync.</div>
+    </div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;">
+      <button type="button" class="btn btn-sm" id="discardSettingsBtn">Discard</button>
+      <button type="button" class="btn btn-sm btn-primary" id="stickySaveBtn">Save &amp; Apply Live</button>
+    </div>
+  </div>
+</section>

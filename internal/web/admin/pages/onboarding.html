@@ -1,0 +1,139 @@
+<section id="page-onboarding" class="admin-page hidden">
+  <div class="card" id="onboardWizardCard">
+    <div class="card-title">
+      <span>Zero-Touch Onboarding Wizard (Bots + Auto-Admin + VPS)</span>
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+        <span id="promoterStatusBadge" class="badge badge-warn">Telegram Not Linked</span>
+        <span id="promoterAgeBadge" class="badge hidden"></span>
+        <button type="button" class="btn btn-sm" id="openPromoterModalBtn">Link Owner Telegram</button>
+        <button type="button" class="btn btn-sm btn-danger hidden" id="disconnectPromoterBtn">Disconnect</button>
+        <button type="button" class="btn btn-sm hidden" id="retryPendingPromoGlobalBtn">Retry Pending Promo</button>
+      </div>
+    </div>
+
+    <div class="split-2" style="margin-bottom:12px;">
+      <label class="toggle-row" style="justify-content:flex-start;gap:10px;">
+        <input type="radio" name="obMode" value="bots_only" checked />
+        <div>
+          <div style="font-size:0.86rem;font-weight:700;">Bots-Only (Add + Auto-Promote)</div>
+          <div class="hint" style="margin:2px 0 0;">Validate getMe -&gt; Promote Admin -&gt; Encrypt into Pool</div>
+        </div>
+      </label>
+      <label class="toggle-row" style="justify-content:flex-start;gap:10px;">
+        <input type="radio" name="obMode" value="bots_and_vps" />
+        <div>
+          <div style="font-size:0.86rem;font-weight:700;">Bots + Provision New VPS (Full Stack)</div>
+          <div class="hint" style="margin:2px 0 0;">Grey-Cloud DNS -&gt; SSH -&gt; Caddy TLS + GitHub -&gt; Hot-Reload</div>
+        </div>
+      </label>
+    </div>
+
+    <div class="form-grid" style="margin-bottom:12px;">
+      <div>
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
+          <label for="obRawTokens" style="font-size:0.78rem;color:var(--muted);font-weight:600;">BotFather Tokens (one per line or comma-separated)</label>
+          <span class="badge mono" id="obTokenCountBadge">0 tokens</span>
+        </div>
+        <textarea id="obRawTokens" class="mono" rows="4" placeholder="1234567890:AAF...&#10;9876543210:AAG..."></textarea>
+        <div style="display:flex;gap:12px;flex-wrap:wrap;margin-top:8px;align-items:center;">
+          <label style="display:flex;align-items:center;gap:6px;font-size:0.82rem;cursor:pointer;">
+            <input type="checkbox" id="obSkipPromo" />
+            <span>Skip auto-promote (bots already admin)</span>
+          </label>
+          <label id="obPinWrap" class="hidden" style="display:flex;align-items:center;gap:6px;font-size:0.82rem;cursor:pointer;">
+            <input type="checkbox" id="obPinToNewNode" />
+            <span>Pin bots strictly to new VPS</span>
+          </label>
+        </div>
+        <div class="field" style="margin-top:8px;margin-bottom:0;">
+          <label for="obNotes">Pool Notes (Optional)</label>
+          <input id="obNotes" class="input" type="text" placeholder="Node7 batch" />
+        </div>
+      </div>
+
+      <div>
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;gap:8px;">
+          <span style="font-size:0.78rem;color:var(--muted);font-weight:600;">Target Telegram Channels / Groups</span>
+          <button type="button" class="btn btn-sm" id="loadPromoterChatsBtn">Load My Admin Chats</button>
+        </div>
+        <div id="obChatList" style="border:1px solid var(--border);border-radius:10px;background:var(--surface-2);padding:10px;max-height:135px;overflow-y:auto;font-size:0.83rem;"></div>
+        <div style="display:flex;gap:6px;margin-top:8px;">
+          <input id="obExtraChatInput" class="input mono" type="text" placeholder="-100..., -groupID, @username or t.me/+invite" />
+          <button type="button" class="btn btn-sm" id="obAddChatBtn">Add</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="obVpsFields" class="hidden" style="border:1px solid var(--border);border-radius:12px;background:var(--surface-2);padding:12px;margin-bottom:12px;">
+      <div style="font-weight:700;font-size:0.88rem;margin-bottom:8px;">New VPS Target &amp; SSH Credentials</div>
+      <div class="form-grid">
+        <div class="field">
+          <label for="obNodeUrl">Public HTTPS Domain (Cloudflare Grey Cloud Required)</label>
+          <input id="obNodeUrl" class="input mono" type="text" placeholder="https://node7.hxdev.in" />
+        </div>
+        <div class="field">
+          <label for="obRole">Worker Tier / Role</label>
+          <select id="obRole">
+            <option value="hybrid">Tier-2 Hybrid (App Overflow + Direct DL)</option>
+            <option value="stream_app">Tier-1 App Dedicated Stream (STREAM_APP_ONLY)</option>
+            <option value="standby">Tier-3 Cold Standby</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="obSshHost">VPS Public IP / Hostname</label>
+          <input id="obSshHost" class="input mono" type="text" placeholder="129.154.xx.xx" />
+        </div>
+        <div class="row-2">
+          <div class="field">
+            <label for="obSshPort">Port</label>
+            <input id="obSshPort" class="input mono" type="number" value="22" />
+          </div>
+          <div class="field">
+            <label for="obSshUser">SSH User (auto tries ubuntu -&gt; root)</label>
+            <input id="obSshUser" class="input mono" type="text" value="ubuntu" />
+          </div>
+        </div>
+        <div class="field">
+          <label for="obSshPass">SSH Password (stored AES-256-GCM encrypted)</label>
+          <input id="obSshPass" class="input" type="password" autocomplete="new-password" placeholder="VPS SSH password" />
+        </div>
+      </div>
+    </div>
+
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+      <span class="hint" id="obHintText" style="margin:0;">Bot tokens are validated via Bot API getMe, promoted cleanly across selected chats, and encrypted in PostgreSQL.</span>
+      <button type="button" class="btn btn-primary" id="obStartBtn">Launch Zero-Touch Onboarding</button>
+    </div>
+
+    <div id="obLiveJobPanel" class="hidden" style="margin-top:14px;border:1px solid var(--border);border-radius:12px;padding:12px;background:var(--surface-2);">
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px;">
+        <div>
+          <strong id="obJobTitle" class="mono">Job</strong>
+          <span id="obJobBadge" class="badge badge-info" style="margin-left:8px;">running</span>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button type="button" class="btn btn-sm btn-primary hidden" id="obRetryTlsBtn">Retry TLS Verify</button>
+          <button type="button" class="btn btn-sm hidden" id="obRetryPromoBtn">Retry Telegram Promote</button>
+        </div>
+      </div>
+      <div id="obJobAlert" class="hidden" style="font-size:0.83rem;margin-bottom:8px;padding:8px 10px;border-radius:8px;border:1px solid rgba(245,158,11,0.4);background:rgba(245,158,11,0.1);color:var(--warn);"></div>
+      <div id="obStepsList" style="display:flex;flex-direction:column;gap:6px;"></div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="card-title">
+      <span>Recent Onboarding &amp; Fleet Jobs</span>
+      <button type="button" class="btn btn-sm" id="refreshJobsBtn">Refresh</button>
+    </div>
+    <div class="table-wrap desktop-table">
+      <table>
+        <thead>
+          <tr><th>Job ID</th><th>Type</th><th>Target / Summary</th><th>Status</th><th>Updated</th><th>Action</th></tr>
+        </thead>
+        <tbody id="obRecentJobsTable"></tbody>
+      </table>
+    </div>
+    <div id="obRecentJobsMobile" class="mobile-cards"></div>
+  </div>
+</section>

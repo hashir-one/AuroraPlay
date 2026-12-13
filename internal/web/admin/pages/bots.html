@@ -1,0 +1,53 @@
+<section id="page-bots" class="admin-page hidden">
+  <div class="card">
+    <div class="card-title">
+      <span>Central Bot Pool Manager (Encrypted PostgreSQL Leases)</span>
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+        <span id="botPoolVpsLoadBadge" class="badge badge-info">VPS Load: 0%</span>
+        <span id="botPoolCountsBadge" class="badge">Free: 0 / Total: 0</span>
+        <button type="button" class="btn btn-sm btn-primary" id="reconcileBotPoolBtn">Reconcile Pool</button>
+      </div>
+    </div>
+
+    <div style="margin-bottom:12px;">
+      <div class="track" style="height:10px;margin-bottom:8px;">
+        <div id="bpBarLeased" class="track-fill" style="width:0%;background:var(--ok);"></div>
+        <div id="bpBarFree" class="track-fill" style="width:0%;background:var(--primary);"></div>
+        <div id="bpBarPending" class="track-fill" style="width:0%;background:var(--warn);"></div>
+      </div>
+      <div class="pill-bar" style="margin-bottom:0;" id="botPoolFilterBar">
+        <button type="button" class="pill-btn active" data-bp-filter="all">All Tokens</button>
+        <button type="button" class="pill-btn" data-bp-filter="leased">Leased Active</button>
+        <button type="button" class="pill-btn" data-bp-filter="free">Free Warm</button>
+        <button type="button" class="pill-btn" data-bp-filter="pending_promo">Pending Promo</button>
+        <button type="button" class="pill-btn" data-bp-filter="disabled">Disabled</button>
+      </div>
+    </div>
+
+    <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end;margin-bottom:14px;padding:12px;border:1px solid var(--border);border-radius:12px;background:var(--surface-2);">
+      <div style="flex:2;min-width:220px;">
+        <label for="bpRawTokens" style="display:block;font-size:0.78rem;color:var(--muted);margin-bottom:4px;font-weight:600;">Quick Import Bot Token(s) (without auto-promote)</label>
+        <textarea id="bpRawTokens" class="input mono" rows="2" placeholder="5768391364:AAF..."></textarea>
+      </div>
+      <div style="flex:1;min-width:160px;">
+        <label for="bpPinnedNode" style="display:block;font-size:0.78rem;color:var(--muted);margin-bottom:4px;font-weight:600;">Optional Pinned Node URL</label>
+        <input id="bpPinnedNode" class="input mono" type="text" placeholder="https://node3.hxdev.in">
+      </div>
+      <div style="flex:1;min-width:130px;">
+        <label for="bpNotes" style="display:block;font-size:0.78rem;color:var(--muted);margin-bottom:4px;font-weight:600;">Notes</label>
+        <input id="bpNotes" class="input" type="text" placeholder="VPS batch">
+      </div>
+      <button type="button" class="btn btn-primary btn-sm" id="addBotPoolBtn">Import Tokens</button>
+    </div>
+
+    <div class="table-wrap desktop-table">
+      <table>
+        <thead>
+          <tr><th>Bot ID</th><th>Pinned Node</th><th>Leased To</th><th>Last Cache Node</th><th>Lease Expires</th><th>Status</th><th>Actions</th></tr>
+        </thead>
+        <tbody id="botPoolTable"></tbody>
+      </table>
+    </div>
+    <div id="botPoolMobile" class="mobile-cards"></div>
+  </div>
+</section>

@@ -1,0 +1,69 @@
+<section id="page-overview" class="admin-page">
+  <div class="kpi-grid">
+    <div class="kpi-card">
+      <div class="kpi-label"><span>Live Bandwidth</span><span class="mono" id="kpiBwShare">0 Mbps</span></div>
+      <div class="kpi-val" id="kpiBw">0.00 MiB/s</div>
+      <div class="track"><div class="track-fill" id="kpiBwBar" style="width:0%;background:var(--primary);"></div></div>
+      <div class="kpi-sub" id="kpiBwMbps">0.0 Mbps (3s avg)</div>
+    </div>
+    <div class="kpi-card">
+      <div class="kpi-label"><span>Active Streams</span><span class="mono" id="kpiActiveUtil">0%</span></div>
+      <div class="kpi-val" id="kpiActive">0</div>
+      <div class="track"><div class="track-fill" id="kpiActiveBar" style="width:0%;background:var(--ok);"></div></div>
+      <div class="kpi-sub" id="kpiActiveCap">Max 48</div>
+    </div>
+    <div class="kpi-card">
+      <div class="kpi-label"><span>Total Streamed</span></div>
+      <div class="kpi-val" id="kpiBytes">0 B</div>
+      <div class="kpi-sub" id="kpiReqs">0 requests</div>
+    </div>
+    <div class="kpi-card">
+      <div class="kpi-label"><span>Local Bots Ready</span></div>
+      <div class="kpi-val" id="kpiWorkers">0 / 0</div>
+      <div class="kpi-sub" id="kpiWorkersSub">Bots (0-4 GB)</div>
+    </div>
+    <div class="kpi-card">
+      <div class="kpi-label"><span>Uptime &amp; Cache</span></div>
+      <div class="kpi-val" id="kpiUptime">0s</div>
+      <div class="kpi-sub" id="kpiCache">0/0 MB | 0 hits</div>
+    </div>
+  </div>
+
+  <div class="two-col">
+    <div class="card">
+      <div class="card-title">
+        <span>Live Throughput (Last 60s)</span>
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+          <span class="badge mono" id="chartHoverBadge">Peak: 0.00 MiB/s</span>
+          <span class="mono muted" id="chartPeak">Peak: 0.00 MiB/s</span>
+        </div>
+      </div>
+      <div class="chart-box">
+        <svg id="bwChart" class="bw-chart" viewBox="0 0 600 160" preserveAspectRatio="none"></svg>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-title"><span>Runtime &amp; Memory</span></div>
+      <table>
+        <tbody id="runtimeMemTable"></tbody>
+      </table>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="card-title">
+      <span>Active Streams by Client IP</span>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;">
+        <button type="button" class="btn btn-sm" data-jump="logs">Inspect Logs</button>
+        <button type="button" class="btn btn-sm" data-jump="settings">Tuning</button>
+      </div>
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Client IP</th><th>Active Connections</th></tr></thead>
+        <tbody id="activeIPsTable"></tbody>
+      </table>
+    </div>
+  </div>
+</section>

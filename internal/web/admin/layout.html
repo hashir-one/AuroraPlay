@@ -1,0 +1,363 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <title>__ADMIN_BRAND__ — Ops Studio</title>
+  <style>__ADMIN_CSS__</style>
+</head>
+<body>
+  <!-- LOGIN -->
+  <section id="loginView" class="login-wrap">
+    <div class="login-card">
+      <div style="display:flex;align-items:center;gap:10px;margin-bottom:10px;">
+        <div class="brand-emblem">
+          <svg width="20" height="20" viewBox="0 0 108 108" fill="none">
+            <path d="M26 28C44 16 66 24 85 48C70 40 50 35 34 42Z" fill="#38BDF8"/>
+            <path d="M34 31L84 54L34 77C39 63 39 45 34 31Z" fill="#E6C35A"/>
+            <path d="M26 80C44 92 66 84 85 60C70 68 50 73 34 66Z" fill="#D4AF37"/>
+          </svg>
+        </div>
+        <div>
+          <h1 style="margin:0;">__ADMIN_BRAND__ Ops</h1>
+          <div class="muted">Stealth Control Plane</div>
+        </div>
+      </div>
+      <p>Sign in with your admin credentials, run <code>/admin</code> in Telegram, or run <code>aurora-admin</code> on the VPS.</p>
+      <form id="loginForm">
+        <div class="field">
+          <label for="loginUser">Username</label>
+          <input id="loginUser" class="input" type="text" value="admin" autocomplete="username" required>
+        </div>
+        <div class="field">
+          <label for="loginPass">Password</label>
+          <input id="loginPass" class="input" type="password" autocomplete="current-password" required>
+        </div>
+        <button type="submit" class="btn btn-primary" style="width:100%;">Sign In to Studio</button>
+        <div id="loginErr" class="err-msg"></div>
+      </form>
+    </div>
+  </section>
+
+  <!-- APP SHELL -->
+  <div id="appView" class="app-shell hidden">
+    <header class="studio-header">
+      <div class="brand-row">
+        <div class="brand-emblem">
+          <svg width="20" height="20" viewBox="0 0 108 108" fill="none">
+            <path d="M26 28C44 16 66 24 85 48C70 40 50 35 34 42Z" fill="#38BDF8"/>
+            <path d="M34 31L84 54L34 77C39 63 39 45 34 31Z" fill="#E6C35A"/>
+            <path d="M26 80C44 92 66 84 85 60C70 68 50 73 34 66Z" fill="#D4AF37"/>
+          </svg>
+        </div>
+        <div class="brand-meta">
+          <div class="brand-title-line">
+            <span id="hdrBrand">__ADMIN_BRAND__</span>
+            <span id="hdrReadyBadge" class="badge badge-ok">Ready</span>
+            <span id="hdrVersionBadge" class="badge badge-info mono hidden"></span>
+            <span id="hdrMaintBadge" class="badge badge-warn hidden">Maintenance</span>
+          </div>
+          <div class="brand-sub" id="hdrSubMeta">Multi-Page Cluster Ops, Onboarding &amp; Elastic Control</div>
+        </div>
+      </div>
+
+      <div class="hdr-actions">
+        <button type="button" class="btn btn-sm" id="openJumpBtn" title="Switch System">Jump</button>
+        <button type="button" class="btn btn-sm" id="quickMaintBtn">Maint</button>
+        <button type="button" class="btn btn-sm" id="themeToggleBtn">Theme</button>
+        <button type="button" class="btn btn-sm btn-danger" id="logoutBtn">Logout</button>
+      </div>
+    </header>
+
+    <div class="shell-body">
+      <!-- DESKTOP LEFT NAVIGATION RAIL -->
+      <aside class="sidebar-rail" id="sidebarRail">
+        <div>
+          <div class="nav-group-title">Monitoring</div>
+          <div class="nav-stack">
+            <a class="nav-link" data-page="overview" href="__ADMIN_BASE__/overview">
+              <span class="nav-link-left"><span>Overview</span></span>
+              <span class="nav-badge" id="navBadgeStreams">0</span>
+            </a>
+            <a class="nav-link" data-page="logs" href="__ADMIN_BASE__/logs">
+              <span class="nav-link-left"><span>System Logs</span></span>
+              <span class="nav-badge">250</span>
+            </a>
+          </div>
+        </div>
+
+        <div>
+          <div class="nav-group-title">Infrastructure</div>
+          <div class="nav-stack">
+            <a class="nav-link" data-page="cluster" href="__ADMIN_BASE__/cluster">
+              <span class="nav-link-left"><span>Cluster &amp; Fleet</span></span>
+              <span class="nav-badge" id="navBadgeNodes">0</span>
+            </a>
+            <a class="nav-link" data-page="onboarding" href="__ADMIN_BASE__/onboarding">
+              <span class="nav-link-left"><span>Onboarding Wizard</span></span>
+              <span class="nav-badge" id="navBadgePromo">Auto</span>
+            </a>
+            <a class="nav-link" data-page="bots" href="__ADMIN_BASE__/bots">
+              <span class="nav-link-left"><span>Central Bot Pool</span></span>
+              <span class="nav-badge" id="navBadgeBots">0</span>
+            </a>
+          </div>
+        </div>
+
+        <div>
+          <div class="nav-group-title">Media &amp; Delivery</div>
+          <div class="nav-stack">
+            <a class="nav-link" data-page="catalog" href="__ADMIN_BASE__/catalog">
+              <span class="nav-link-left"><span>Catalog &amp; Viewers</span></span>
+              <span class="nav-badge" id="navBadgeCatalog">DB</span>
+            </a>
+            <a class="nav-link" data-page="releases" href="__ADMIN_BASE__/releases">
+              <span class="nav-link-left"><span>Android Releases</span></span>
+              <span class="nav-badge" id="navBadgeApk">APK</span>
+            </a>
+            <a class="nav-link" data-page="files" href="__ADMIN_BASE__/files">
+              <span class="nav-link-left"><span>Recent Files</span></span>
+            </a>
+          </div>
+        </div>
+
+        <div>
+          <div class="nav-group-title">System</div>
+          <div class="nav-stack">
+            <a class="nav-link" data-page="settings" href="__ADMIN_BASE__/settings">
+              <span class="nav-link-left"><span>Settings &amp; Security</span></span>
+            </a>
+          </div>
+        </div>
+
+        <div class="rail-health">
+          <div style="display:flex;justify-content:space-between;font-weight:700;">
+            <span>Postgres &amp; Pool</span>
+            <span id="railDbStatus" style="color:var(--ok);">-</span>
+          </div>
+          <div style="display:flex;justify-content:space-between;color:var(--muted);">
+            <span>Warm Bots</span>
+            <span class="mono" id="railWarmBots" style="color:var(--text);">-</span>
+          </div>
+          <div style="display:flex;justify-content:space-between;color:var(--muted);">
+            <span>VPS Load</span>
+            <span class="mono" id="railVpsLoad" style="color:var(--text);">0%</span>
+          </div>
+          <div class="track">
+            <div id="railPoolLeased" class="track-fill" style="width:0%;background:var(--ok);"></div>
+            <div id="railPoolFree" class="track-fill" style="width:0%;background:var(--primary);"></div>
+          </div>
+        </div>
+      </aside>
+
+      <!-- ACTIVE PAGE WORKSPACE -->
+      <main class="main-canvas">
+        <div class="page-head">
+          <div>
+            <div class="breadcrumbs">
+              <span>__ADMIN_BASE__</span>
+              <span>&rsaquo;</span>
+              <span id="crumbGroup">Monitoring</span>
+              <span>&rsaquo;</span>
+              <span class="route-pill" id="crumbRoute">__ADMIN_BASE__/overview</span>
+            </div>
+            <h1 class="page-title" id="pageTitle">Live Cluster Overview</h1>
+            <p class="page-desc" id="pageDesc">Real-time throughput, Go runtime health, and active client connections.</p>
+          </div>
+          <div class="page-actions" id="pageHeaderShortcuts">
+            <button type="button" class="btn btn-sm btn-primary" data-jump="onboarding">+ Zero-Touch Onboard</button>
+            <button type="button" class="btn btn-sm" data-jump="cluster">Cluster &amp; Fleet</button>
+          </div>
+        </div>
+
+        __ADMIN_PAGES__
+      </main>
+    </div>
+  </div>
+
+  <!-- MOBILE BOTTOM NAVIGATION DOCK -->
+  <nav id="mobileDock" class="mobile-dock hidden" aria-label="Primary Systems">
+    <button type="button" class="mob-tab" data-page="overview"><span>Overview</span></button>
+    <button type="button" class="mob-tab" data-page="cluster"><span>Cluster</span></button>
+    <button type="button" class="mob-tab" data-page="onboarding"><span>Onboard</span></button>
+    <button type="button" class="mob-tab" data-page="bots"><span>Bots</span></button>
+    <button type="button" class="mob-tab" id="openMoreSheetBtn"><span>More</span></button>
+  </nav>
+
+  <!-- MOBILE MORE SYSTEMS SHEET -->
+  <div id="moreSheet" class="sheet-bg hidden">
+    <div class="sheet-card">
+      <div class="card-title" style="margin-bottom:10px;">
+        <span>All Admin Systems</span>
+        <button type="button" class="btn btn-sm" id="closeMoreSheetBtn">Close</button>
+      </div>
+      <div style="display:grid;grid-template-columns:1fr;gap:8px;" id="moreSheetLinks">
+        <button type="button" class="btn" style="justify-content:space-between;" data-sheet-page="overview"><span>Overview</span><span class="mono muted">/overview</span></button>
+        <button type="button" class="btn" style="justify-content:space-between;" data-sheet-page="cluster"><span>Cluster &amp; Fleet</span><span class="mono muted">/cluster</span></button>
+        <button type="button" class="btn" style="justify-content:space-between;" data-sheet-page="onboarding"><span>Zero-Touch Onboarding</span><span class="mono muted">/onboarding</span></button>
+        <button type="button" class="btn" style="justify-content:space-between;" data-sheet-page="bots"><span>Central Bot Pool</span><span class="mono muted">/bots</span></button>
+        <button type="button" class="btn" style="justify-content:space-between;" data-sheet-page="catalog"><span>Catalog &amp; Viewers</span><span class="mono muted">/catalog</span></button>
+        <button type="button" class="btn" style="justify-content:space-between;" data-sheet-page="releases"><span>Android Releases</span><span class="mono muted">/releases</span></button>
+        <button type="button" class="btn" style="justify-content:space-between;" data-sheet-page="files"><span>Recent Files</span><span class="mono muted">/files</span></button>
+        <button type="button" class="btn" style="justify-content:space-between;" data-sheet-page="logs"><span>System Logs</span><span class="mono muted">/logs</span></button>
+        <button type="button" class="btn" style="justify-content:space-between;" data-sheet-page="settings"><span>Settings &amp; Security</span><span class="mono muted">/settings</span></button>
+      </div>
+    </div>
+  </div>
+
+  <!-- QUICK JUMP MODAL -->
+  <div id="jumpModal" class="modal-bg hidden">
+    <div class="modal" style="max-width:560px;">
+      <div class="card-title">
+        <span>Switch Admin Page</span>
+        <button type="button" class="btn btn-sm" id="closeJumpModalBtn">Close</button>
+      </div>
+      <div class="split-2">
+        <button type="button" class="btn" style="justify-content:space-between;" data-jump-modal="overview"><span>Overview</span><span class="mono muted">/overview</span></button>
+        <button type="button" class="btn" style="justify-content:space-between;" data-jump-modal="cluster"><span>Cluster &amp; Fleet</span><span class="mono muted">/cluster</span></button>
+        <button type="button" class="btn" style="justify-content:space-between;" data-jump-modal="onboarding"><span>Onboarding Wizard</span><span class="mono muted">/onboarding</span></button>
+        <button type="button" class="btn" style="justify-content:space-between;" data-jump-modal="bots"><span>Central Bot Pool</span><span class="mono muted">/bots</span></button>
+        <button type="button" class="btn" style="justify-content:space-between;" data-jump-modal="catalog"><span>Catalog &amp; Viewers</span><span class="mono muted">/catalog</span></button>
+        <button type="button" class="btn" style="justify-content:space-between;" data-jump-modal="releases"><span>Android Releases</span><span class="mono muted">/releases</span></button>
+        <button type="button" class="btn" style="justify-content:space-between;" data-jump-modal="files"><span>Recent Files</span><span class="mono muted">/files</span></button>
+        <button type="button" class="btn" style="justify-content:space-between;" data-jump-modal="logs"><span>System Logs</span><span class="mono muted">/logs</span></button>
+        <button type="button" class="btn" style="justify-content:space-between;" data-jump-modal="settings"><span>Settings &amp; Security</span><span class="mono muted">/settings</span></button>
+      </div>
+    </div>
+  </div>
+
+  <!-- EXPORT .ENV MODAL -->
+  <div id="envModal" class="modal-bg hidden">
+    <div class="modal">
+      <div class="card-title">
+        <span>Export .env Settings (for Koyeb / VPS)</span>
+        <button type="button" class="btn btn-sm" id="closeModalBtn">Close</button>
+      </div>
+      <p class="muted" style="margin-top:0;">
+        Runtime edits apply immediately and persist cleanly in PostgreSQL / <code>DATA_DIR/settings.json</code>.
+      </p>
+      <textarea id="envExportText" class="mono" rows="15" readonly></textarea>
+      <div style="margin-top:12px;display:flex;justify-content:flex-end;gap:8px;">
+        <button type="button" class="btn btn-primary" id="copyEnvBtn">Copy .env Block</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- PROMOTER AUTH MODAL -->
+  <div id="promoterModal" class="modal-bg hidden">
+    <div class="modal">
+      <div class="card-title">
+        <span>Link Owner Telegram Account (Bot Promoter)</span>
+        <button type="button" class="btn btn-sm" id="closePromoterModalBtn">Close</button>
+      </div>
+      <p class="muted" style="margin-top:0;">
+        Sign in once with your Telegram account. Your session is stored <strong>AES-256-GCM encrypted</strong> in PostgreSQL on Main so Main can auto-promote newly pasted bots across your channels &amp; groups.
+      </p>
+      <div id="pmStepPhone" style="display:flex;flex-direction:column;gap:8px;margin-bottom:12px;">
+        <label for="pmPhoneInput" class="muted">Telegram Phone Number (International Format)</label>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <input id="pmPhoneInput" class="input mono" style="flex:1;min-width:180px;" type="text" placeholder="+919876543210" />
+          <button type="button" class="btn btn-primary btn-sm" id="pmSendCodeBtn">Send OTP</button>
+        </div>
+      </div>
+      <div id="pmStepCode" class="hidden" style="display:flex;flex-direction:column;gap:8px;margin-bottom:12px;">
+        <label for="pmCodeInput" class="muted">Enter Telegram Login OTP Code</label>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <input id="pmCodeInput" class="input mono" style="flex:1;min-width:160px;" type="text" placeholder="12345" />
+          <button type="button" class="btn btn-primary btn-sm" id="pmVerifyCodeBtn">Verify OTP</button>
+        </div>
+      </div>
+      <div id="pmStepPass" class="hidden" style="display:flex;flex-direction:column;gap:8px;margin-bottom:12px;">
+        <label for="pmPassInput" class="muted">Enter Telegram 2FA Cloud Password</label>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <input id="pmPassInput" class="input" style="flex:1;min-width:160px;" type="password" placeholder="2FA Password" />
+          <button type="button" class="btn btn-primary btn-sm" id="pmVerifyPassBtn">Unlock &amp; Link</button>
+        </div>
+      </div>
+      <div id="pmErr" class="err-msg"></div>
+      <div style="border-top:1px solid var(--border);padding-top:12px;">
+        <div style="font-size:0.82rem;font-weight:700;margin-bottom:6px;">Or Import Aged <code>addbots.session.json</code> (Recommended to Skip 24h Cooldown)</div>
+        <input id="pmSessionFile" class="input" type="file" accept=".json,application/json" style="margin-bottom:8px;" />
+        <div style="display:flex;justify-content:flex-end;">
+          <button type="button" class="btn btn-sm" id="pmImportJsonBtn">Import Selected Session File</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ATTACH EXISTING VPS MODAL -->
+  <div id="attachVpsModal" class="modal-bg hidden">
+    <div class="modal">
+      <div class="card-title">
+        <span>Attach Existing VPS to Fleet</span>
+        <button type="button" class="btn btn-sm" id="closeAttachVpsModalBtn">Close</button>
+      </div>
+      <p class="muted" style="margin-top:0;">
+        Enroll existing nodes (like <code>node3.hxdev.in</code>, <code>node4</code>, <code>node5</code>, <code>node6</code>) for 1-click GitHub updates, restarts, and log viewing.
+      </p>
+      <div class="form-grid" style="margin-bottom:12px;">
+        <div class="field">
+          <label for="avNodeUrl">Node HTTPS URL</label>
+          <input id="avNodeUrl" class="input mono" type="text" placeholder="https://node4.hxdev.in" />
+        </div>
+        <div class="field">
+          <label for="avRole">Role</label>
+          <select id="avRole">
+            <option value="hybrid">hybrid (Tier-2)</option>
+            <option value="stream_app">stream_app (Tier-1 App)</option>
+            <option value="standby">standby (Tier-3)</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="avSshHost">SSH Host / IP</label>
+          <input id="avSshHost" class="input mono" type="text" placeholder="node4.hxdev.in" />
+        </div>
+        <div class="field">
+          <label for="avSshPort">SSH Port</label>
+          <input id="avSshPort" class="input mono" type="number" value="22" />
+        </div>
+        <div class="field">
+          <label for="avSshUser">SSH User</label>
+          <input id="avSshUser" class="input mono" type="text" value="root" />
+        </div>
+        <div class="field">
+          <label for="avSshPass">SSH Password</label>
+          <input id="avSshPass" class="input" type="password" autocomplete="new-password" />
+        </div>
+        <div class="field">
+          <label for="avServiceName">Systemd Service Name (optional)</label>
+          <input id="avServiceName" class="input mono" type="text" placeholder="tg-dirl.service or tg-dirl-node3.service" />
+        </div>
+      </div>
+      <label class="toggle-row" style="margin-bottom:12px;">
+        <span>Also register in Main live cluster routing</span>
+        <input type="checkbox" id="avRegisterCluster" />
+      </label>
+      <div style="display:flex;justify-content:flex-end;">
+        <button type="button" class="btn btn-primary btn-sm" id="avSaveBtn">Attach VPS Node</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- FLEET LOGS MODAL -->
+  <div id="fleetLogsModal" class="modal-bg hidden">
+    <div class="modal" style="max-width:860px;">
+      <div class="card-title">
+        <span id="fleetLogsTitle">Node Logs</span>
+        <button type="button" class="btn btn-sm" id="closeFleetLogsBtn">Close</button>
+      </div>
+      <div id="fleetLogsBox" class="log-box" style="max-height:480px;white-space:pre-wrap;"></div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast">Saved</div>
+
+  <script>
+    const ADMIN_BASE = __JS_ADMIN_BASE__;
+    const ADMIN_INITIAL_PAGE = __JS_INITIAL_PAGE__;
+    window.auroraAdminInitialPage = ADMIN_INITIAL_PAGE;
+    window.auroraAdminBase = ADMIN_BASE;
+    __ADMIN_JS__
+  </script>
+</body>
+</html>

@@ -1,0 +1,84 @@
+<section id="page-cluster" class="admin-page hidden">
+  <div class="card" id="fleetJobPanel" style="display:none;">
+    <div class="card-title">
+      <div>
+        <strong id="fleetJobTitle" class="mono">Fleet Upgrade</strong>
+        <span id="fleetJobBadge" class="badge badge-info" style="margin-left:8px;">running</span>
+      </div>
+      <button type="button" class="btn btn-sm" id="closeFleetJobBtn">Dismiss</button>
+    </div>
+    <div id="fleetJobAlert" class="hidden" style="font-size:0.82rem;margin-bottom:8px;padding:8px 10px;border-radius:8px;border:1px solid rgba(245,158,11,0.4);background:rgba(245,158,11,0.1);color:var(--warn);"></div>
+    <div id="fleetJobSteps" style="display:flex;flex-direction:column;gap:6px;"></div>
+  </div>
+
+  <div class="card">
+    <div class="card-title">
+      <span>Remote Worker Nodes (3-Tier Elastic Cluster)</span>
+      <button type="button" class="btn btn-sm btn-primary" id="probeRemoteBtn">Probe Remote Nodes</button>
+    </div>
+    <div class="table-wrap desktop-table">
+      <table>
+        <thead>
+          <tr><th>Node URL</th><th>Tier / Elastic</th><th>Status</th><th>Mode</th><th>Version</th><th>Bots (Ready)</th><th>Streams (App/Watch/DL)</th><th>Speed / TTFB</th><th>RSS / Score</th><th>Sync / Latency</th><th>Admin</th></tr>
+        </thead>
+        <tbody id="remoteWorkersTable"></tbody>
+      </table>
+    </div>
+    <div id="remoteWorkersMobile" class="mobile-cards"></div>
+  </div>
+
+  <div class="card" id="vpsFleetCard">
+    <div class="card-title">
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+        <span>VPS Fleet &amp; GitHub Updates</span>
+        <span id="fleetRepoBadge" class="badge badge-info">hashir-one/tg-dirl</span>
+      </div>
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+        <button type="button" class="btn btn-sm" id="openAttachVpsModalBtn">+ Attach Existing VPS</button>
+        <button type="button" class="btn btn-sm" id="refreshFleetBtn">Refresh Fleet</button>
+        <button type="button" class="btn btn-sm btn-primary" id="upgradeAllFleetBtn">Update All Nodes from GitHub</button>
+      </div>
+    </div>
+    <div class="table-wrap desktop-table">
+      <table>
+        <thead>
+          <tr><th>Node URL</th><th>SSH Host</th><th>Role / Service</th><th>Arch</th><th>Installed Version</th><th>Status</th><th>Actions</th></tr>
+        </thead>
+        <tbody id="vpsFleetTable"></tbody>
+      </table>
+    </div>
+    <div id="vpsFleetMobile" class="mobile-cards"></div>
+  </div>
+
+  <div class="card">
+    <div class="card-title">
+      <span>MTProto Worker Pool (Local)</span>
+      <button type="button" class="btn btn-sm" id="pingWorkersBtn">Ping All Workers</button>
+    </div>
+    <div class="table-wrap desktop-table">
+      <table>
+        <thead>
+          <tr><th>Worker ID</th><th>Tier</th><th>Status</th><th>Active Streams</th><th>Cooldown</th><th>Ping</th><th>Actions</th></tr>
+        </thead>
+        <tbody id="workersTable"></tbody>
+      </table>
+    </div>
+    <div id="workersMobile" class="mobile-cards"></div>
+  </div>
+
+  <div class="card">
+    <div class="card-title">
+      <span>Built-In Keep-Alive Monitor <span id="kaStatusBadge" class="badge" style="margin-left:6px;">-</span></span>
+      <button type="button" class="btn btn-sm" id="pingKeepAliveBtn">Ping Keep-Alive Now</button>
+    </div>
+    <div class="table-wrap desktop-table">
+      <table>
+        <thead>
+          <tr><th>Target URL</th><th>Status</th><th>HTTP Code</th><th>Latency</th><th>OK / Fail</th><th>Last Ping</th></tr>
+        </thead>
+        <tbody id="keepAliveTable"></tbody>
+      </table>
+    </div>
+    <div id="keepAliveMobile" class="mobile-cards"></div>
+  </div>
+</section>

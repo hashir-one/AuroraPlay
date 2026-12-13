@@ -147,7 +147,8 @@ func isPrefetchRequest(r *http.Request) bool {
 }
 
 func (s *Server) handleAdminPage(w http.ResponseWriter, r *http.Request) {
-	if r.URL.Path != "/" {
+	pageSlug, ok := web.ResolveAdminPageSlug(r.URL.Path)
+	if !ok {
 		http.NotFound(w, r)
 		return
 	}
@@ -157,7 +158,7 @@ func (s *Server) handleAdminPage(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	pageBytes := web.AdminHTMLWithBase(s.cfg.GetAdminPath(), s.cfg.GetBrandName())
+	pageBytes := web.AdminHTMLPageWithBase(pageSlug, s.cfg.GetAdminPath(), s.cfg.GetBrandName())
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusOK)

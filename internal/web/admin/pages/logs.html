@@ -1,0 +1,20 @@
+<section id="page-logs" class="admin-page hidden">
+  <div class="card">
+    <div class="card-title">
+      <span>Live Structured Logs (Last 250)</span>
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+        <input id="logSearchInput" class="input" type="search" style="width:190px;max-width:100%;" placeholder="Search log entries...">
+        <select id="logLevelFilter" style="width:auto;padding:6px 10px;">
+          <option value="all">All Levels</option>
+          <option value="info">Info</option>
+          <option value="warn">Warn</option>
+          <option value="error">Error</option>
+          <option value="debug">Debug</option>
+        </select>
+        <button type="button" class="btn btn-sm" id="pauseLogsBtn">Pause Tail</button>
+        <button type="button" class="btn btn-sm btn-primary" id="refreshLogsBtn">Refresh</button>
+      </div>
+    </div>
+    <div id="logBox" class="log-box"></div>
+  </div>
+</section>
