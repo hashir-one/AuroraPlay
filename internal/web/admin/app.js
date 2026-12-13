@@ -69,6 +69,10 @@
   let lastPingMap = {};
   let lastBotPoolSummary = null;
   let botPoolFilter = 'all';
+  let lastFleetNodes = [];
+  let vpsFleetFilter = 'all';
+  let attachEditHost = '';
+  let pendingRemoveNode = null;
   let cachedFiles = [];
   let cachedBwPoints = [];
   let logsPaused = false;
@@ -775,7 +779,18 @@
         tr.appendChild(el('td', syncStr, 'mono'));
 
         const actTd = document.createElement('td');
+        actTd.style.display = 'flex';
+        actTd.style.gap = '6px';
         actTd.appendChild(makeSsoLink());
+        const rDel = el('button', 'Remove', 'btn btn-sm btn-danger');
+        rDel.type = 'button';
+        rDel.addEventListener('click', () => openRemoveNodeModal({
+          node_url: n.url,
+          role: tierVal,
+          ssh_linked: false,
+          leased_bots: Array.isArray(n.leased_bot_ids) ? n.leased_bot_ids.length : 0,
+        }));
+        actTd.appendChild(rDel);
         tr.appendChild(actTd);
         rBody.appendChild(tr);
       }
@@ -803,6 +818,15 @@
         const foot = el('div', null, 'm-card-actions');
         if (vs.badgeText) foot.appendChild(el('span', `${vs.label || ''} ${vs.badgeText}`.trim(), 'badge ' + vs.badgeClass));
         foot.appendChild(makeSsoLink());
+        const rMobDel = el('button', 'Remove', 'btn btn-sm btn-danger');
+        rMobDel.type = 'button';
+        rMobDel.addEventListener('click', () => openRemoveNodeModal({
+          node_url: n.url,
+          role: tierVal,
+          ssh_linked: false,
+          leased_bots: Array.isArray(n.leased_bot_ids) ? n.leased_bot_ids.length : 0,
+        }));
+        foot.appendChild(rMobDel);
         card.append(top, metrics, foot);
         rMob.appendChild(card);
       }
@@ -906,30 +930,125 @@
     fleetJobPollTimer = setInterval(tick, 1800);
   }
 
-  async function loadVpsFleet() {
+  function openAttachOrEditVpsModal(mode, nodeObj) {
+    const titleEl = $('avModalTitle');
+    const descEl = $('avModalDesc');
+    const saveBtn = $('avSaveBtn');
+    const urlInp = $('avNodeUrl');
+    const regCb = $('avRegisterCluster');
+    attachEditHost = '';
+
+    if (mode === 'edit' && nodeObj) {
+      attachEditHost = hostFromNodeUrl(nodeObj.node_url);
+      if (titleEl) titleEl.textContent = `Edit Fleet VPS: ${attachEditHost}`;
+      if (descEl) descEl.textContent = 'Update role, service unit, or SSH credentials (leave password and key blank to keep saved credentials).';
+      if (saveBtn) saveBtn.textContent = 'Save Node Changes';
+      if (urlInp) {
+        urlInp.value = nodeObj.node_url || '';
+        urlInp.disabled = true;
+      }
+      if (regCb) regCb.checked = true;
+    } else if (mode === 'link' && nodeObj) {
+      if (titleEl) titleEl.textContent = `Link SSH for ${hostFromNodeUrl(nodeObj.node_url)}`;
+      if (descEl) descEl.textContent = 'Node is active in cluster routing. Add its SSH Password or Private Key once to enable 1-click GitHub updates, restarts, and remote logs.';
+      if (saveBtn) saveBtn.textContent = 'Link SSH to Fleet';
+      if (urlInp) {
+        urlInp.value = nodeObj.node_url || '';
+        urlInp.disabled = true;
+      }
+      if (regCb) regCb.checked = false;
+    } else {
+      if (titleEl) titleEl.textContent = 'Attach Existing VPS to Fleet';
+      if (descEl) descEl.textContent = 'Enroll existing VPS nodes using either an SSH Password or OpenSSH Private Key.';
+      if (saveBtn) saveBtn.textContent = 'Attach VPS Node';
+      if (urlInp) {
+        urlInp.value = '';
+        urlInp.disabled = false;
+      }
+      if (regCb) regCb.checked = false;
+    }
+
+    if ($('avRole')) $('avRole').value = nodeObj?.role || 'hybrid';
+    if ($('avSshHost')) $('avSshHost').value = nodeObj?.ssh_host || (nodeObj ? hostFromNodeUrl(nodeObj.node_url) : '');
+    if ($('avSshPort')) $('avSshPort').value = nodeObj?.ssh_port || 22;
+    if ($('avSshUser')) $('avSshUser').value = nodeObj?.ssh_user || 'root';
+    if ($('avServiceName')) {
+      $('avServiceName').value = nodeObj?.service_name || '';
+      $('avServiceName').placeholder = ($('avRole')?.value === 'stream_app') ? 'tg-dirl-node3.service' : 'tg-dirl.service';
+    }
+    if ($('avSshPass')) $('avSshPass').value = '';
+    if ($('avSshKey')) $('avSshKey').value = '';
+    $('attachVpsModal')?.classList.remove('hidden');
+  }
+
+  function openRemoveNodeModal(nodeObj) {
+    if (!nodeObj || !nodeObj.node_url) return;
+    pendingRemoveNode = nodeObj;
+    const match = lastFleetNodes.find((x) => x.node_url === nodeObj.node_url);
+    const effective = match ? { ...nodeObj, ...match } : nodeObj;
+    pendingRemoveNode = effective;
+    const sshLinked = !!effective.ssh_linked;
+    if ($('rnNodeTitle')) $('rnNodeTitle').textContent = effective.node_url;
+    if ($('rnNodeMeta')) {
+      const bits = [
+        `Role: ${effective.role || 'worker'}`,
+        `Leased bots: ${effective.leased_bots || 0}`,
+        sshLinked ? 'SSH Linked' : 'Unlinked SSH',
+      ];
+      $('rnNodeMeta').textContent = bits.join(' • ');
+    }
+    if ($('rnDrainCluster')) $('rnDrainCluster').checked = true;
+    const stopCb = $('rnStopService');
+    const stopWrap = $('rnStopWrap');
+    if (stopCb) {
+      stopCb.checked = false;
+      stopCb.disabled = !sshLinked;
+    }
+    if (stopWrap) stopWrap.style.opacity = sshLinked ? '1' : '0.5';
+    $('removeNodeModal')?.classList.remove('hidden');
+  }
+
+  function renderVpsFleetList(nodes) {
+    if (Array.isArray(nodes)) lastFleetNodes = nodes;
     const tbody = $('vpsFleetTable');
     const mob = $('vpsFleetMobile');
     if (!tbody && !mob) return;
-    try {
-      const d = await api(`${ADMIN_BASE}/api/vps-fleet`);
-      if (d.github_repo && $('fleetRepoBadge')) $('fleetRepoBadge').textContent = d.github_repo;
-      const nodes = d.nodes || [];
-      if (tbody) tbody.innerHTML = '';
-      if (mob) mob.innerHTML = '';
+    if (tbody) tbody.innerHTML = '';
+    if (mob) mob.innerHTML = '';
 
-      if (!nodes.length) {
-        if (tbody) tbody.innerHTML = '<tr><td colspan="7" style="color:var(--muted);">No managed VPS fleet nodes registered yet. Click "+ Attach Existing VPS" or run Onboarding.</td></tr>';
-        if (mob) mob.appendChild(el('div', 'No managed VPS fleet nodes registered yet.', 'muted'));
-        return;
-      }
+    const list = (lastFleetNodes || []).filter((n) => {
+      if (vpsFleetFilter === 'linked') return !!n.ssh_linked;
+      if (vpsFleetFilter === 'unlinked') return !n.ssh_linked;
+      return true;
+    });
 
-      nodes.forEach((n) => {
-        const host = hostFromNodeUrl(n.node_url);
-        const verStr = n.installed_version ? `v${n.installed_version}${n.installed_commit ? ' (' + n.installed_commit + ')' : ''}` : (n.installed_commit || '-');
-        const stCls = n.status === 'ready' ? 'badge-ok' : (n.status === 'error' ? 'badge-err' : 'badge-warn');
+    if (!list.length) {
+      const emptyMsg = lastFleetNodes.length
+        ? `No VPS nodes match "${vpsFleetFilter}".`
+        : 'No VPS fleet nodes found. Click "+ Attach Existing VPS" or launch Onboarding.';
+      if (tbody) tbody.innerHTML = `<tr><td colspan="7" style="color:var(--muted);">${emptyMsg}</td></tr>`;
+      if (mob) mob.appendChild(el('div', emptyMsg, 'muted'));
+      return;
+    }
 
-        const buildActions = () => {
-          const wrap = document.createDocumentFragment();
+    list.forEach((n) => {
+      const host = hostFromNodeUrl(n.node_url);
+      const effVer = n.live_version || n.installed_version || '';
+      const effCommit = n.live_commit || n.installed_commit || '';
+      const verStr = effVer ? `v${effVer}${effCommit ? ' (' + effCommit + ')' : ''}` : (effCommit || '-');
+      const linked = !!n.ssh_linked;
+      const stText = !linked ? 'Unlinked SSH' : (n.status || 'unknown');
+      const stCls = !linked ? 'badge-warn' : (n.status === 'ready' ? 'badge-ok' : (n.status === 'error' ? 'badge-err' : 'badge-warn'));
+      const roleSvc = `${n.role || '-'} • ${n.service_name || '-'}${n.live_bots ? ' • ' + n.live_bots + ' bots' : ''}`;
+
+      const buildActions = () => {
+        const wrap = document.createDocumentFragment();
+        if (!linked) {
+          const linkBtn = el('button', 'Link SSH', 'btn btn-sm btn-primary');
+          linkBtn.type = 'button';
+          linkBtn.addEventListener('click', () => openAttachOrEditVpsModal('link', n));
+          wrap.appendChild(linkBtn);
+        } else {
           const upBtn = el('button', 'Update', 'btn btn-sm btn-primary');
           upBtn.type = 'button';
           upBtn.addEventListener('click', async () => {
@@ -973,70 +1092,73 @@
             }
           });
 
-          const delBtn = el('button', 'Remove', 'btn btn-sm btn-danger');
-          delBtn.type = 'button';
-          delBtn.addEventListener('click', async () => {
-            if (!window.confirm(`Remove ${n.node_url} from Fleet & cluster routing?`)) return;
-            try {
-              await api(`${ADMIN_BASE}/api/vps-fleet/nodes/${encodeURIComponent(host)}?remove_from_cluster=true`, { method: 'DELETE' });
-              showToast(`Removed ${host}`);
-              loadVpsFleet();
-              loadOverview();
-            } catch (err) {
-              showToast(err.message);
-            }
-          });
-
-          wrap.append(upBtn, rsBtn, logBtn, delBtn);
-          return wrap;
-        };
-
-        if (tbody) {
-          const tr = document.createElement('tr');
-          tr.appendChild(el('td', n.node_url, 'mono'));
-          tr.appendChild(el('td', `${n.ssh_user}@${n.ssh_host}:${n.ssh_port}`, 'mono'));
-          tr.appendChild(el('td', `${n.role || '-'} • ${n.service_name || '-'}`));
-          tr.appendChild(el('td', n.arch || 'amd64', 'mono'));
-          tr.appendChild(el('td', verStr, 'mono'));
-          const stTd = document.createElement('td');
-          const b = el('span', n.status || 'unknown', 'badge ' + stCls);
-          if (n.last_error) b.title = n.last_error;
-          stTd.appendChild(b);
-          tr.appendChild(stTd);
-          const actTd = document.createElement('td');
-          actTd.style.display = 'flex';
-          actTd.style.gap = '6px';
-          actTd.style.flexWrap = 'wrap';
-          actTd.appendChild(buildActions());
-          tr.appendChild(actTd);
-          tbody.appendChild(tr);
+          const editBtn = el('button', 'Edit', 'btn btn-sm');
+          editBtn.type = 'button';
+          editBtn.addEventListener('click', () => openAttachOrEditVpsModal('edit', n));
+          wrap.append(upBtn, rsBtn, logBtn, editBtn);
         }
 
-        if (mob) {
-          const card = el('div', null, 'm-card');
-          const top = el('div', null, 'm-card-top');
-          const left = document.createElement('div');
-          left.appendChild(el('div', n.node_url, 'm-card-title mono'));
-          left.appendChild(el('div', `${n.role || '-'} • ${n.ssh_user}@${n.ssh_host}:${n.ssh_port}`, 'muted'));
-          top.append(left, el('span', n.status || 'unknown', 'badge ' + stCls));
-          const metrics = el('div', null, 'm-card-metrics');
-          [
-            ['Service', n.service_name || '-'],
-            ['Version', verStr],
-            ['Arch', n.arch || 'amd64'],
-          ].forEach(([lbl, val]) => {
-            const box = el('div', null, 'm-metric');
-            box.appendChild(el('div', lbl, 'm-metric-lbl'));
-            box.appendChild(el('div', val, 'm-metric-val'));
-            metrics.appendChild(box);
-          });
-          const acts = el('div', null, 'm-card-actions');
-          acts.appendChild(buildActions());
-          card.append(top, metrics, acts);
-          if (n.last_error) card.appendChild(el('div', n.last_error, 'err-msg'));
-          mob.appendChild(card);
-        }
-      });
+        const delBtn = el('button', 'Remove', 'btn btn-sm btn-danger');
+        delBtn.type = 'button';
+        delBtn.addEventListener('click', () => openRemoveNodeModal(n));
+        wrap.appendChild(delBtn);
+        return wrap;
+      };
+
+      if (tbody) {
+        const tr = document.createElement('tr');
+        tr.appendChild(el('td', n.node_url, 'mono'));
+        tr.appendChild(el('td', linked ? `${n.ssh_user}@${n.ssh_host}:${n.ssh_port}` : `${n.ssh_host || host} (not linked)`, 'mono'));
+        tr.appendChild(el('td', roleSvc));
+        tr.appendChild(el('td', n.arch || 'amd64', 'mono'));
+        tr.appendChild(el('td', verStr, 'mono'));
+        const stTd = document.createElement('td');
+        const b = el('span', stText, 'badge ' + stCls);
+        if (n.last_error) b.title = n.last_error;
+        stTd.appendChild(b);
+        tr.appendChild(stTd);
+        const actTd = document.createElement('td');
+        actTd.style.display = 'flex';
+        actTd.style.gap = '6px';
+        actTd.style.flexWrap = 'wrap';
+        actTd.appendChild(buildActions());
+        tr.appendChild(actTd);
+        tbody.appendChild(tr);
+      }
+
+      if (mob) {
+        const card = el('div', null, 'm-card');
+        const top = el('div', null, 'm-card-top');
+        const left = document.createElement('div');
+        left.appendChild(el('div', n.node_url, 'm-card-title mono'));
+        left.appendChild(el('div', `${n.role || '-'} • ${linked ? `${n.ssh_user}@${n.ssh_host}` : 'Not linked'}`, 'muted'));
+        top.append(left, el('span', stText, 'badge ' + stCls));
+        const metrics = el('div', null, 'm-card-metrics');
+        [
+          ['Service', n.service_name || '-'],
+          ['Version', verStr],
+          ['Bots', n.live_bots || String(n.leased_bots || 0)],
+        ].forEach(([lbl, val]) => {
+          const box = el('div', null, 'm-metric');
+          box.appendChild(el('div', lbl, 'm-metric-lbl'));
+          box.appendChild(el('div', val, 'm-metric-val'));
+          metrics.appendChild(box);
+        });
+        const acts = el('div', null, 'm-card-actions');
+        acts.appendChild(buildActions());
+        card.append(top, metrics, acts);
+        if (n.last_error) card.appendChild(el('div', n.last_error, 'err-msg'));
+        mob.appendChild(card);
+      }
+    });
+  }
+
+  async function loadVpsFleet() {
+    if (!$('vpsFleetTable') && !$('vpsFleetMobile')) return;
+    try {
+      const d = await api(`${ADMIN_BASE}/api/vps-fleet`);
+      if (d.github_repo && $('fleetRepoBadge')) $('fleetRepoBadge').textContent = d.github_repo;
+      renderVpsFleetList(d.nodes || []);
     } catch (_) {}
   }
 
@@ -2267,7 +2389,15 @@
       }
     });
 
-    $('openAttachVpsModalBtn')?.addEventListener('click', () => $('attachVpsModal')?.classList.remove('hidden'));
+    $('vpsFleetFilterBar')?.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-vf-filter]');
+      if (!btn) return;
+      vpsFleetFilter = btn.dataset.vfFilter || 'all';
+      $('vpsFleetFilterBar').querySelectorAll('.pill-btn').forEach((p) => p.classList.toggle('active', p === btn));
+      renderVpsFleetList(null);
+    });
+
+    $('openAttachVpsModalBtn')?.addEventListener('click', () => openAttachOrEditVpsModal('attach', null));
     $('closeAttachVpsModalBtn')?.addEventListener('click', () => $('attachVpsModal')?.classList.add('hidden'));
     $('attachVpsModal')?.addEventListener('click', (e) => {
       if (e.target === $('attachVpsModal')) $('attachVpsModal').classList.add('hidden');
@@ -2280,27 +2410,63 @@
 
     $('avSaveBtn')?.addEventListener('click', async () => {
       try {
-        showToast('Attaching VPS node to fleet...');
-        await api(`${ADMIN_BASE}/api/vps-fleet/nodes`, {
-          method: 'POST',
-          body: JSON.stringify({
-            node_url: ($('avNodeUrl')?.value || '').trim(),
-            role: $('avRole')?.value || 'hybrid',
-            ssh_host: ($('avSshHost')?.value || '').trim(),
-            ssh_port: parseInt($('avSshPort')?.value || '22', 10) || 22,
-            ssh_user: ($('avSshUser')?.value || '').trim() || 'root',
-            ssh_password: $('avSshPass')?.value || '',
-            service_name: ($('avServiceName')?.value || '').trim(),
-            register_in_cluster: !!$('avRegisterCluster')?.checked,
-          }),
-        });
+        showToast(attachEditHost ? `Updating ${attachEditHost}...` : 'Saving VPS node to fleet...');
+        const payload = {
+          node_url: ($('avNodeUrl')?.value || '').trim(),
+          role: $('avRole')?.value || 'hybrid',
+          ssh_host: ($('avSshHost')?.value || '').trim(),
+          ssh_port: parseInt($('avSshPort')?.value || '22', 10) || 22,
+          ssh_user: ($('avSshUser')?.value || '').trim() || 'root',
+          ssh_password: $('avSshPass')?.value || '',
+          ssh_private_key: ($('avSshKey')?.value || '').trim(),
+          service_name: ($('avServiceName')?.value || '').trim(),
+          register_in_cluster: !!$('avRegisterCluster')?.checked,
+        };
+        if (attachEditHost) {
+          await api(`${ADMIN_BASE}/api/vps-fleet/nodes/${encodeURIComponent(attachEditHost)}`, {
+            method: 'PATCH',
+            body: JSON.stringify(payload),
+          });
+        } else {
+          await api(`${ADMIN_BASE}/api/vps-fleet/nodes`, {
+            method: 'POST',
+            body: JSON.stringify(payload),
+          });
+        }
         if ($('avSshPass')) $('avSshPass').value = '';
+        if ($('avSshKey')) $('avSshKey').value = '';
         $('attachVpsModal')?.classList.add('hidden');
-        showToast('VPS node attached to fleet!');
+        showToast(attachEditHost ? `Updated ${attachEditHost}!` : 'VPS node saved to fleet!');
+        attachEditHost = '';
         loadVpsFleet();
         loadOverview();
       } catch (err) {
-        showToast(`Attach error: ${err.message}`);
+        showToast(`Save error: ${err.message}`);
+      }
+    });
+
+    const closeRemoveModal = () => $('removeNodeModal')?.classList.add('hidden');
+    $('closeRemoveNodeModalBtn')?.addEventListener('click', closeRemoveModal);
+    $('rnCancelBtn')?.addEventListener('click', closeRemoveModal);
+    $('removeNodeModal')?.addEventListener('click', (e) => {
+      if (e.target === $('removeNodeModal')) closeRemoveModal();
+    });
+    $('rnConfirmBtn')?.addEventListener('click', async () => {
+      if (!pendingRemoveNode || !pendingRemoveNode.node_url) return;
+      const host = hostFromNodeUrl(pendingRemoveNode.node_url);
+      const rmCluster = !!$('rnDrainCluster')?.checked;
+      const stopSvc = !!$('rnStopService')?.checked && !$('rnStopService')?.disabled;
+      try {
+        showToast(`Removing ${host}...`);
+        const qs = `remove_from_cluster=${rmCluster ? 'true' : 'false'}&drain_bots=${rmCluster ? 'true' : 'false'}&stop_service=${stopSvc ? 'true' : 'false'}`;
+        const res = await api(`${ADMIN_BASE}/api/vps-fleet/nodes/${encodeURIComponent(host)}?${qs}`, { method: 'DELETE' });
+        closeRemoveModal();
+        const extra = res.drained_leases ? ` (drained ${res.drained_leases} bot leases)` : '';
+        showToast(`Removed ${host}${extra}`);
+        loadVpsFleet();
+        loadOverview();
+      } catch (err) {
+        showToast(`Remove ${host}: ${err.message}`);
       }
     });
 

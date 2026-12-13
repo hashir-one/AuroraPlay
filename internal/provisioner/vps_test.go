@@ -5,8 +5,10 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
@@ -378,6 +380,79 @@ func TestMockSSHProvisionAndFirewallGateAndFleetOps(t *testing.T) {
 	if hz3, svc, uErr := p.UpgradeNodeFromGitHub(context.Background(), node, "9990"); uErr != nil || svc != "tg-dirl.service" || hz3.Commit != "cafe123" {
 		t.Fatalf("UpgradeNodeFromGitHub failed: %+v %q %v", hz3, svc, uErr)
 	}
+	if dSvc, dErr := p.DecommissionNode(context.Background(), node, SSHCredentials{Password: "9990"}); dErr != nil || dSvc != "tg-dirl.service" {
+		t.Fatalf("DecommissionNode failed: %q %v", dSvc, dErr)
+	}
+	ms.mu.Lock()
+	joinedCmds := strings.Join(ms.commands, "\n")
+	ms.mu.Unlock()
+	if !strings.Contains(joinedCmds, "systemctl disable --now 'tg-dirl.service'") {
+		t.Fatalf("expected DecommissionNode to disable systemd unit")
+	}
+}
+
+func TestSSHPrivateKeyAuthDial(t *testing.T) {
+	priv, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("generate rsa key: %v", err)
+	}
+	pemBytes := pem.EncodeToMemory(&pem.Block{
+		Type:  "RSA PRIVATE KEY",
+		Bytes: x509.MarshalPKCS1PrivateKey(priv),
+	})
+	pubSSH, err := ssh.NewPublicKey(&priv.PublicKey)
+	if err != nil {
+		t.Fatalf("ssh public key: %v", err)
+	}
+	wantFP := ssh.FingerprintSHA256(pubSSH)
+
+	hostKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hostSigner, err := ssh.NewSignerFromKey(hostKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srvCfg := &ssh.ServerConfig{
+		PublicKeyCallback: func(c ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissions, error) {
+			if c.User() == "root" && ssh.FingerprintSHA256(key) == wantFP {
+				return &ssh.Permissions{}, nil
+			}
+			return nil, errors.New("key mismatch")
+		},
+	}
+	srvCfg.AddHostKey(hostSigner)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		conn, aErr := ln.Accept()
+		if aErr != nil {
+			return
+		}
+		defer conn.Close()
+		sConn, chans, reqs, hErr := ssh.NewServerConn(conn, srvCfg)
+		if hErr != nil {
+			return
+		}
+		defer sConn.Close()
+		go ssh.DiscardRequests(reqs)
+		for range chans {
+		}
+	}()
+
+	host, portStr, _ := net.SplitHostPort(ln.Addr().String())
+	var port int
+	_, _ = fmt.Sscanf(portStr, "%d", &port)
+	p := NewProvisioner(nil, DefaultGitHubRepo)
+	cli, user, dErr := p.connectSSHWithCreds(context.Background(), host, port, "root", SSHCredentials{PrivateKey: string(pemBytes)})
+	if dErr != nil || user != "root" || cli == nil {
+		t.Fatalf("connectSSHWithCreds with private key failed: user=%q err=%v", user, dErr)
+	}
+	_ = cli.Close()
 }
 
 type roundTripFunc func(*http.Request) (*http.Response, error)

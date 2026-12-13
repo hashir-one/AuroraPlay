@@ -17,11 +17,13 @@ import (
 	"time"
 
 	"go.uber.org/zap"
+	"golang.org/x/crypto/ssh"
 
 	"tg-dirl/internal/config"
 	tgcrypto "tg-dirl/internal/crypto"
 	"tg-dirl/internal/db"
 	"tg-dirl/internal/provisioner"
+	"tg-dirl/internal/state"
 	tginternal "tg-dirl/internal/tg"
 	"tg-dirl/internal/version"
 )
@@ -65,8 +67,12 @@ type VPSProvisionerClient interface {
 	ProvisionNode(ctx context.Context, req provisioner.ProvisionRequest, onStep provisioner.StepCallback) (*provisioner.ProvisionOutcome, error)
 	VerifyPublicHealthz(ctx context.Context, nodeURL string) (provisioner.HealthzPayload, error)
 	UpgradeNodeFromGitHub(ctx context.Context, node db.ClusterVPSNode, sshPass string) (provisioner.HealthzPayload, string, error)
+	UpgradeNodeWithCreds(ctx context.Context, node db.ClusterVPSNode, creds provisioner.SSHCredentials) (provisioner.HealthzPayload, string, error)
 	RestartNodeService(ctx context.Context, node db.ClusterVPSNode, sshPass string) (provisioner.HealthzPayload, string, error)
+	RestartNodeWithCreds(ctx context.Context, node db.ClusterVPSNode, creds provisioner.SSHCredentials) (provisioner.HealthzPayload, string, error)
 	FetchNodeServiceLogs(ctx context.Context, node db.ClusterVPSNode, sshPass string, lines int) (string, error)
+	FetchLogsWithCreds(ctx context.Context, node db.ClusterVPSNode, creds provisioner.SSHCredentials, lines int) (string, error)
+	DecommissionNode(ctx context.Context, node db.ClusterVPSNode, creds provisioner.SSHCredentials) (string, error)
 }
 
 // AttachOnboarding wires PostgreSQL fleet storage, Telegram promoter, and SSH VPS provisioner onto Server.
@@ -100,6 +106,7 @@ func (s *Server) registerOnboardingRoutes(adminMux *http.ServeMux) {
 
 	adminMux.HandleFunc("GET /api/vps-fleet", s.requireAdmin(s.handleVPSFleetList))
 	adminMux.HandleFunc("POST /api/vps-fleet/nodes", s.requireAdmin(s.handleVPSFleetAttachNode))
+	adminMux.HandleFunc("PATCH /api/vps-fleet/nodes/{host}", s.requireAdmin(s.handleVPSFleetUpdateNode))
 	adminMux.HandleFunc("POST /api/vps-fleet/upgrade-all", s.requireAdmin(s.handleVPSFleetUpgradeAll))
 	adminMux.HandleFunc("POST /api/vps-fleet/nodes/{host}/upgrade", s.requireAdmin(s.handleVPSFleetUpgradeOne))
 	adminMux.HandleFunc("POST /api/vps-fleet/nodes/{host}/restart", s.requireAdmin(s.handleVPSFleetRestartOne))
@@ -1232,14 +1239,81 @@ func (s *Server) executePendingBotPromotions(ctx context.Context, chats []string
 
 // --- VPS Fleet Handlers ---
 
-func (s *Server) resolveFleetNodeByHost(ctx context.Context, hostParam string) (*db.ClusterVPSNode, string, error) {
+type fleetNodeUpsertRequest struct {
+	NodeURL           string `json:"node_url"`
+	SSHHost           string `json:"ssh_host"`
+	SSHPort           int    `json:"ssh_port"`
+	SSHUser           string `json:"ssh_user"`
+	SSHPassword       string `json:"ssh_password"`
+	SSHPrivateKey     string `json:"ssh_private_key"`
+	Role              string `json:"role"`
+	ServiceName       string `json:"service_name"`
+	RegisterInCluster bool   `json:"register_in_cluster"`
+}
+
+// FleetNodeView unifies PostgreSQL fleet metadata, live Main cluster membership, and bot lease telemetry.
+type FleetNodeView struct {
+	db.ClusterVPSNodeView
+	Enrolled    bool   `json:"enrolled"`
+	SSHLinked   bool   `json:"ssh_linked"`
+	LiveHealthy bool   `json:"live_healthy"`
+	LiveVersion string `json:"live_version,omitempty"`
+	LiveCommit  string `json:"live_commit,omitempty"`
+	LiveBots    string `json:"live_bots,omitempty"`
+	LeasedBots  int    `json:"leased_bots"`
+}
+
+func hasSavedSSHCreds(n db.ClusterVPSNode) bool {
+	return strings.TrimSpace(n.EncryptedSSHPass) != "" || strings.TrimSpace(n.EncryptedSSHKey) != ""
+}
+
+func validateSSHPrivateKey(keyPEM, passphrase string) error {
+	trimmed := strings.TrimSpace(keyPEM)
+	if trimmed == "" {
+		return nil
+	}
+	if _, err := ssh.ParsePrivateKey([]byte(trimmed)); err == nil {
+		return nil
+	} else if strings.TrimSpace(passphrase) != "" {
+		if _, pErr := ssh.ParsePrivateKeyWithPassphrase([]byte(trimmed), []byte(passphrase)); pErr == nil {
+			return nil
+		}
+		return fmt.Errorf("invalid SSH private key: %w", err)
+	} else {
+		return fmt.Errorf("invalid SSH private key: %w", err)
+	}
+}
+
+func (s *Server) decryptNodeSSHCreds(n db.ClusterVPSNode) (provisioner.SSHCredentials, error) {
+	var creds provisioner.SSHCredentials
+	if len(s.cfg.SecretKey) == 0 {
+		return creds, nil
+	}
+	if strings.TrimSpace(n.EncryptedSSHPass) != "" {
+		p, err := tgcrypto.DecryptSecretAESGCM(s.cfg.SecretKey, n.EncryptedSSHPass)
+		if err != nil {
+			return creds, fmt.Errorf("decrypt stored SSH password: %w", err)
+		}
+		creds.Password = p
+	}
+	if strings.TrimSpace(n.EncryptedSSHKey) != "" {
+		k, err := tgcrypto.DecryptSecretAESGCM(s.cfg.SecretKey, n.EncryptedSSHKey)
+		if err != nil {
+			return creds, fmt.Errorf("decrypt stored SSH private key: %w", err)
+		}
+		creds.PrivateKey = k
+	}
+	return creds, nil
+}
+
+func (s *Server) resolveFleetNodeByHostWithCreds(ctx context.Context, hostParam string) (*db.ClusterVPSNode, provisioner.SSHCredentials, error) {
 	target := strings.ToLower(strings.TrimSpace(hostParam))
 	if target == "" {
-		return nil, "", errors.New("missing node host")
+		return nil, provisioner.SSHCredentials{}, errors.New("missing node host")
 	}
 	nodes, err := s.onboardStore.ListClusterVPSNodes(ctx)
 	if err != nil {
-		return nil, "", err
+		return nil, provisioner.SSHCredentials{}, err
 	}
 	for i := range nodes {
 		u, uErr := url.Parse(nodes[i].NodeURL)
@@ -1250,32 +1324,174 @@ func (s *Server) resolveFleetNodeByHost(ctx context.Context, hostParam string) (
 		}
 		if target == uh || target == h || target == strings.ToLower(nodes[i].NodeURL) {
 			cp := nodes[i]
-			pass := ""
-			if cp.EncryptedSSHPass != "" && len(s.cfg.SecretKey) > 0 {
-				p, dErr := tgcrypto.DecryptSecretAESGCM(s.cfg.SecretKey, cp.EncryptedSSHPass)
-				if dErr != nil {
-					return nil, "", fmt.Errorf("decrypt stored SSH credential: %w", dErr)
-				}
-				pass = p
+			creds, dErr := s.decryptNodeSSHCreds(cp)
+			if dErr != nil {
+				return nil, provisioner.SSHCredentials{}, dErr
 			}
-			return &cp, pass, nil
+			return &cp, creds, nil
 		}
 	}
-	return nil, "", nil
+	return nil, provisioner.SSHCredentials{}, nil
+}
+
+func (s *Server) resolveConfiguredClusterURLByHost(hostParam string) string {
+	if s.cfg == nil {
+		return ""
+	}
+	target := strings.ToLower(strings.TrimSpace(hostParam))
+	if target == "" {
+		return ""
+	}
+	var all []string
+	all = append(all, s.cfg.GetStreamWorkerNodes()...)
+	all = append(all, s.cfg.GetEffectiveHybridWorkerNodes()...)
+	all = append(all, s.cfg.GetStandbyWorkerNodes()...)
+	all = append(all, s.cfg.GetWorkerNodes()...)
+	for _, raw := range all {
+		clean := strings.TrimRight(strings.TrimSpace(raw), "/")
+		if clean == "" {
+			continue
+		}
+		if strings.EqualFold(clean, target) {
+			return clean
+		}
+		if u, err := url.Parse(clean); err == nil && strings.EqualFold(u.Hostname(), target) {
+			return clean
+		}
+	}
+	return ""
+}
+
+func (s *Server) isURLInMainCluster(nodeURL string) bool {
+	if s.cfg == nil {
+		return false
+	}
+	target := strings.TrimRight(strings.TrimSpace(nodeURL), "/")
+	for _, list := range [][]string{
+		s.cfg.GetStreamWorkerNodes(),
+		s.cfg.GetEffectiveHybridWorkerNodes(),
+		s.cfg.GetStandbyWorkerNodes(),
+		s.cfg.GetWorkerNodes(),
+	} {
+		for _, item := range list {
+			if strings.EqualFold(strings.TrimRight(strings.TrimSpace(item), "/"), target) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func inferServiceNameForNode(nodeURL, _ string) string {
+	if u, err := url.Parse(nodeURL); err == nil {
+		h := strings.ToLower(u.Hostname())
+		if strings.HasPrefix(h, "node3.") || h == "node3" {
+			return "tg-dirl-node3.service"
+		}
+	}
+	return "tg-dirl.service"
 }
 
 func (s *Server) handleVPSFleetList(w http.ResponseWriter, r *http.Request) {
 	if !s.requireOnboardingDeps(w) {
 		return
 	}
-	views, err := s.onboardStore.ListClusterVPSNodeViews(r.Context())
+	dbNodes, err := s.onboardStore.ListClusterVPSNodes(r.Context())
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
-	if views == nil {
-		views = []db.ClusterVPSNodeView{}
+
+	liveMap := make(map[string]state.RemoteNodeStatus)
+	if s.nodes != nil {
+		for _, st := range s.nodes.Statuses() {
+			k := strings.ToLower(strings.TrimRight(strings.TrimSpace(st.URL), "/"))
+			if k != "" {
+				liveMap[k] = st
+			}
+		}
 	}
+	leasedCounts := make(map[string]int)
+	if s.botCtrl != nil {
+		sum := s.botCtrl.Summary(r.Context())
+		for _, tok := range sum.Tokens {
+			if k := strings.ToLower(strings.TrimRight(strings.TrimSpace(tok.LeasedNode), "/")); k != "" {
+				leasedCounts[k]++
+			}
+		}
+	}
+
+	merged := make(map[string]FleetNodeView, len(dbNodes)+8)
+	for _, n := range dbNodes {
+		key := strings.ToLower(strings.TrimRight(strings.TrimSpace(n.NodeURL), "/"))
+		v := n.View()
+		merged[key] = FleetNodeView{
+			ClusterVPSNodeView: v,
+			Enrolled:           true,
+			SSHLinked:          v.HasSSHPass || v.HasSSHKey,
+		}
+	}
+
+	// Automatically surface Main's VPS worker tiers (stream_app + hybrid) so nodes like node3..node6
+	// appear in VPS Fleet even before SSH credentials are attached; Koyeb standby nodes remain separate.
+	addConfiguredVPS := func(rawURL, role string) {
+		clean := strings.TrimRight(strings.TrimSpace(rawURL), "/")
+		if clean == "" {
+			return
+		}
+		key := strings.ToLower(clean)
+		if _, exists := merged[key]; exists {
+			return
+		}
+		host := clean
+		if u, uErr := url.Parse(clean); uErr == nil && u.Hostname() != "" {
+			host = u.Hostname()
+		}
+		merged[key] = FleetNodeView{
+			ClusterVPSNodeView: db.ClusterVPSNodeView{
+				NodeURL:     clean,
+				SSHHost:     host,
+				SSHPort:     22,
+				SSHUser:     "root",
+				Role:        db.NormalizeNodeRole(role),
+				ServiceName: inferServiceNameForNode(clean, role),
+				Arch:        "amd64",
+				Status:      "unlinked",
+			},
+			Enrolled:  false,
+			SSHLinked: false,
+		}
+	}
+	if s.cfg != nil {
+		for _, u := range s.cfg.GetStreamWorkerNodes() {
+			addConfiguredVPS(u, "stream_app")
+		}
+		for _, u := range s.cfg.GetEffectiveHybridWorkerNodes() {
+			addConfiguredVPS(u, "hybrid")
+		}
+	}
+
+	views := make([]FleetNodeView, 0, len(merged))
+	for key, item := range merged {
+		if st, ok := liveMap[key]; ok {
+			item.LiveHealthy = st.Healthy
+			item.LiveVersion = st.Version
+			item.LiveCommit = st.Commit
+			if st.BotTotal > 0 || st.BotReady > 0 {
+				item.LiveBots = fmt.Sprintf("%d/%d", st.BotReady, st.BotTotal)
+			}
+			if item.InstalledVersion == "" {
+				item.InstalledVersion = st.Version
+			}
+			if item.InstalledCommit == "" {
+				item.InstalledCommit = st.Commit
+			}
+		}
+		item.LeasedBots = leasedCounts[key]
+		views = append(views, item)
+	}
+	sort.Slice(views, func(i, j int) bool { return views[i].NodeURL < views[j].NodeURL })
+
 	bi := version.Current()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"nodes":       views,
@@ -1289,63 +1505,91 @@ func (s *Server) handleVPSFleetList(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (s *Server) handleVPSFleetAttachNode(w http.ResponseWriter, r *http.Request) {
-	if !s.requireOnboardingDeps(w) {
-		return
-	}
-	var req struct {
-		NodeURL           string `json:"node_url"`
-		SSHHost           string `json:"ssh_host"`
-		SSHPort           int    `json:"ssh_port"`
-		SSHUser           string `json:"ssh_user"`
-		SSHPassword       string `json:"ssh_password"`
-		Role              string `json:"role"`
-		ServiceName       string `json:"service_name"`
-		RegisterInCluster bool   `json:"register_in_cluster"`
-	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16*1024)).Decode(&req); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid JSON"})
-		return
-	}
+func (s *Server) upsertFleetNodeFromRequest(ctx context.Context, existing *db.ClusterVPSNode, req fleetNodeUpsertRequest) (db.ClusterVPSNode, int, error) {
 	nodeURL := strings.TrimRight(strings.TrimSpace(req.NodeURL), "/")
+	if nodeURL == "" && existing != nil {
+		nodeURL = existing.NodeURL
+	}
 	if !strings.HasPrefix(strings.ToLower(nodeURL), "https://") {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "node_url must start with https://"})
-		return
+		return db.ClusterVPSNode{}, http.StatusBadRequest, errors.New("node_url must start with https://")
 	}
 	if strings.TrimSpace(req.SSHHost) == "" {
-		if u, err := url.Parse(nodeURL); err == nil {
+		if existing != nil && existing.SSHHost != "" {
+			req.SSHHost = existing.SSHHost
+		} else if u, err := url.Parse(nodeURL); err == nil {
 			req.SSHHost = u.Hostname()
 		}
 	}
-	if strings.TrimSpace(req.SSHHost) == "" || strings.TrimSpace(req.SSHPassword) == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "ssh_host and ssh_password are required"})
-		return
+	if strings.TrimSpace(req.SSHHost) == "" {
+		return db.ClusterVPSNode{}, http.StatusBadRequest, errors.New("ssh_host is required")
 	}
+
+	rawPass := req.SSHPassword
+	rawKey := req.SSHPrivateKey
+	if err := validateSSHPrivateKey(rawKey, rawPass); err != nil {
+		return db.ClusterVPSNode{}, http.StatusBadRequest, err
+	}
+	hasExistingCreds := existing != nil && hasSavedSSHCreds(*existing)
+	if strings.TrimSpace(rawPass) == "" && strings.TrimSpace(rawKey) == "" && !hasExistingCreds {
+		return db.ClusterVPSNode{}, http.StatusBadRequest, errors.New("ssh_password or ssh_private_key is required")
+	}
+
+	var encPass, encKey string
+	if strings.TrimSpace(rawPass) != "" {
+		ep, err := tgcrypto.EncryptSecretAESGCM(s.cfg.SecretKey, rawPass)
+		if err != nil {
+			return db.ClusterVPSNode{}, http.StatusInternalServerError, err
+		}
+		encPass = ep
+	}
+	if strings.TrimSpace(rawKey) != "" {
+		ek, err := tgcrypto.EncryptSecretAESGCM(s.cfg.SecretKey, strings.TrimSpace(rawKey))
+		if err != nil {
+			return db.ClusterVPSNode{}, http.StatusInternalServerError, err
+		}
+		encKey = ek
+	}
+
 	port := req.SSHPort
 	if port <= 0 || port > 65535 {
-		port = 22
+		if existing != nil && existing.SSHPort > 0 {
+			port = existing.SSHPort
+		} else {
+			port = 22
+		}
 	}
 	user := strings.TrimSpace(req.SSHUser)
 	if user == "" {
-		user = "root"
+		if existing != nil && existing.SSHUser != "" {
+			user = existing.SSHUser
+		} else {
+			user = "root"
+		}
 	}
-	role := db.NormalizeNodeRole(req.Role)
+	roleInput := strings.TrimSpace(req.Role)
+	if roleInput == "" && existing != nil {
+		roleInput = existing.Role
+	}
+	role := db.NormalizeNodeRole(roleInput)
 	svcName := strings.TrimSpace(req.ServiceName)
 	if svcName == "" {
-		svcName = db.DefaultServiceNameForRole(role)
-	}
-	encPass, err := tgcrypto.EncryptSecretAESGCM(s.cfg.SecretKey, req.SSHPassword)
-	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
-		return
+		if existing != nil && existing.ServiceName != "" {
+			svcName = existing.ServiceName
+		} else {
+			svcName = inferServiceNameForNode(nodeURL, role)
+		}
 	}
 
 	ver := ""
 	commit := ""
 	status := "attached"
 	lastErr := ""
+	if existing != nil {
+		ver = existing.InstalledVersion
+		commit = existing.InstalledCommit
+	}
 	if s.provisioner != nil {
-		if hz, hErr := s.provisioner.VerifyPublicHealthz(r.Context(), nodeURL); hErr == nil {
+		if hz, hErr := s.provisioner.VerifyPublicHealthz(ctx, nodeURL); hErr == nil {
 			ver = hz.Version
 			commit = hz.Commit
 			status = "ready"
@@ -1360,6 +1604,7 @@ func (s *Server) handleVPSFleetAttachNode(w http.ResponseWriter, r *http.Request
 		SSHPort:          port,
 		SSHUser:          user,
 		EncryptedSSHPass: encPass,
+		EncryptedSSHKey:  encKey,
 		Role:             role,
 		ServiceName:      svcName,
 		Arch:             "amd64",
@@ -1368,14 +1613,64 @@ func (s *Server) handleVPSFleetAttachNode(w http.ResponseWriter, r *http.Request
 		Status:           status,
 		LastError:        lastErr,
 	}
-	if err := s.onboardStore.UpsertClusterVPSNode(r.Context(), rec); err != nil {
+	if err := s.onboardStore.UpsertClusterVPSNode(ctx, rec); err != nil {
+		return db.ClusterVPSNode{}, http.StatusInternalServerError, err
+	}
+	if req.RegisterInCluster || s.isURLInMainCluster(nodeURL) {
+		_ = s.activateNodeInMain(ctx, nodeURL, role)
+		if s.botCtrl != nil {
+			_ = s.botCtrl.ReconcileOnce(ctx)
+		}
+	}
+	saved, err := s.onboardStore.GetClusterVPSNode(ctx, nodeURL)
+	if err == nil && saved != nil {
+		return *saved, http.StatusOK, nil
+	}
+	return rec, http.StatusOK, nil
+}
+
+func (s *Server) handleVPSFleetAttachNode(w http.ResponseWriter, r *http.Request) {
+	if !s.requireOnboardingDeps(w) {
+		return
+	}
+	var req fleetNodeUpsertRequest
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 32*1024)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid JSON"})
+		return
+	}
+	saved, code, err := s.upsertFleetNodeFromRequest(r.Context(), nil, req)
+	if err != nil {
+		writeJSON(w, code, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"node": saved.View()})
+}
+
+func (s *Server) handleVPSFleetUpdateNode(w http.ResponseWriter, r *http.Request) {
+	if !s.requireOnboardingDeps(w) {
+		return
+	}
+	existing, _, err := s.resolveFleetNodeByHostWithCreds(r.Context(), r.PathValue("host"))
+	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
-	if req.RegisterInCluster {
-		_ = s.activateNodeInMain(r.Context(), nodeURL, role)
+	if existing == nil {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "fleet node not found"})
+		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"node": rec.View()})
+	var req fleetNodeUpsertRequest
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 32*1024)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid JSON"})
+		return
+	}
+	req.NodeURL = existing.NodeURL
+	saved, code, uErr := s.upsertFleetNodeFromRequest(r.Context(), existing, req)
+	if uErr != nil {
+		writeJSON(w, code, map[string]any{"error": uErr.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"node": saved.View()})
 }
 
 func (s *Server) handleVPSFleetUpgradeAll(w http.ResponseWriter, r *http.Request) {
@@ -1388,14 +1683,13 @@ func (s *Server) handleVPSFleetUpgradeAll(w http.ResponseWriter, r *http.Request
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
-	// Sort predictably so worker fleet rolls deterministically.
 	sort.Slice(nodes, func(i, j int) bool { return nodes[i].NodeURL < nodes[j].NodeURL })
 
 	var targets []db.ClusterVPSNode
 	var steps []db.OnboardingStep
 	now := time.Now().UTC()
 	for _, n := range nodes {
-		if n.EncryptedSSHPass == "" || n.SSHHost == "" {
+		if !hasSavedSSHCreds(n) || strings.TrimSpace(n.SSHHost) == "" {
 			continue
 		}
 		targets = append(targets, n)
@@ -1407,7 +1701,7 @@ func (s *Server) handleVPSFleetUpgradeAll(w http.ResponseWriter, r *http.Request
 		})
 	}
 	if len(targets) == 0 {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "no fleet nodes with saved SSH credentials to upgrade"})
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "no fleet nodes with saved SSH credentials to upgrade (link SSH first)"})
 		return
 	}
 
@@ -1439,7 +1733,7 @@ func (s *Server) handleVPSFleetUpgradeAll(w http.ResponseWriter, r *http.Request
 			j.Steps[i].UpdatedAt = time.Now().UTC()
 			_ = s.onboardStore.UpdateOnboardingJob(ctx, j)
 
-			pass, dErr := tgcrypto.DecryptSecretAESGCM(s.cfg.SecretKey, node.EncryptedSSHPass)
+			creds, dErr := s.decryptNodeSSHCreds(node)
 			if dErr != nil {
 				failures++
 				j.Steps[i].Status = "failed"
@@ -1450,8 +1744,8 @@ func (s *Server) handleVPSFleetUpgradeAll(w http.ResponseWriter, r *http.Request
 				continue
 			}
 
-			hz, svcName, uErr := s.provisioner.UpgradeNodeFromGitHub(ctx, node, pass)
-			pass = ""
+			hz, svcName, uErr := s.provisioner.UpgradeNodeWithCreds(ctx, node, creds)
+			creds = provisioner.SSHCredentials{}
 			if uErr != nil {
 				failures++
 				_ = s.onboardStore.UpdateClusterVPSNodeStatus(ctx, node.NodeURL, "error", "", "", uErr.Error())
@@ -1493,7 +1787,7 @@ func (s *Server) handleVPSFleetUpgradeOne(w http.ResponseWriter, r *http.Request
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "fleet provisioner unavailable"})
 		return
 	}
-	node, pass, err := s.resolveFleetNodeByHost(r.Context(), r.PathValue("host"))
+	node, creds, err := s.resolveFleetNodeByHostWithCreds(r.Context(), r.PathValue("host"))
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
@@ -1502,11 +1796,11 @@ func (s *Server) handleVPSFleetUpgradeOne(w http.ResponseWriter, r *http.Request
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": "fleet node not found"})
 		return
 	}
-	if pass == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "node has no saved SSH password"})
+	if strings.TrimSpace(creds.Password) == "" && strings.TrimSpace(creds.PrivateKey) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "node has no saved SSH credentials"})
 		return
 	}
-	hz, svcName, uErr := s.provisioner.UpgradeNodeFromGitHub(r.Context(), *node, pass)
+	hz, svcName, uErr := s.provisioner.UpgradeNodeWithCreds(r.Context(), *node, creds)
 	if uErr != nil {
 		_ = s.onboardStore.UpdateClusterVPSNodeStatus(r.Context(), node.NodeURL, "error", "", "", uErr.Error())
 		writeJSON(w, http.StatusBadGateway, map[string]any{"error": uErr.Error()})
@@ -1533,7 +1827,7 @@ func (s *Server) handleVPSFleetRestartOne(w http.ResponseWriter, r *http.Request
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "fleet provisioner unavailable"})
 		return
 	}
-	node, pass, err := s.resolveFleetNodeByHost(r.Context(), r.PathValue("host"))
+	node, creds, err := s.resolveFleetNodeByHostWithCreds(r.Context(), r.PathValue("host"))
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
@@ -1542,11 +1836,11 @@ func (s *Server) handleVPSFleetRestartOne(w http.ResponseWriter, r *http.Request
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": "fleet node not found"})
 		return
 	}
-	if pass == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "node has no saved SSH password"})
+	if strings.TrimSpace(creds.Password) == "" && strings.TrimSpace(creds.PrivateKey) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "node has no saved SSH credentials"})
 		return
 	}
-	hz, svcName, rErr := s.provisioner.RestartNodeService(r.Context(), *node, pass)
+	hz, svcName, rErr := s.provisioner.RestartNodeWithCreds(r.Context(), *node, creds)
 	if rErr != nil {
 		_ = s.onboardStore.UpdateClusterVPSNodeStatus(r.Context(), node.NodeURL, "error", "", "", rErr.Error())
 		writeJSON(w, http.StatusBadGateway, map[string]any{"error": rErr.Error()})
@@ -1561,7 +1855,7 @@ func (s *Server) handleVPSFleetLogsOne(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "fleet provisioner unavailable"})
 		return
 	}
-	node, pass, err := s.resolveFleetNodeByHost(r.Context(), r.PathValue("host"))
+	node, creds, err := s.resolveFleetNodeByHostWithCreds(r.Context(), r.PathValue("host"))
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
@@ -1570,15 +1864,15 @@ func (s *Server) handleVPSFleetLogsOne(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": "fleet node not found"})
 		return
 	}
-	if pass == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "node has no saved SSH password"})
+	if strings.TrimSpace(creds.Password) == "" && strings.TrimSpace(creds.PrivateKey) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "node has no saved SSH credentials"})
 		return
 	}
 	lines := 120
 	if lq, qErr := strconv.Atoi(r.URL.Query().Get("lines")); qErr == nil && lq > 0 {
 		lines = lq
 	}
-	logs, lErr := s.provisioner.FetchNodeServiceLogs(r.Context(), *node, pass, lines)
+	logs, lErr := s.provisioner.FetchLogsWithCreds(r.Context(), *node, creds, lines)
 	if lErr != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]any{"error": lErr.Error()})
 		return
@@ -1590,22 +1884,74 @@ func (s *Server) handleVPSFleetDeleteOne(w http.ResponseWriter, r *http.Request)
 	if !s.requireOnboardingDeps(w) {
 		return
 	}
-	node, _, err := s.resolveFleetNodeByHost(r.Context(), r.PathValue("host"))
+	hostParam := r.PathValue("host")
+	node, creds, err := s.resolveFleetNodeByHostWithCreds(r.Context(), hostParam)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
-	if node == nil {
-		writeJSON(w, http.StatusNotFound, map[string]any{"error": "fleet node not found"})
+	targetURL := ""
+	if node != nil {
+		targetURL = node.NodeURL
+	} else {
+		targetURL = s.resolveConfiguredClusterURLByHost(hostParam)
+	}
+	if targetURL == "" {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "node not found in fleet or Main cluster routing"})
 		return
 	}
-	_, dErr := s.onboardStore.DeleteClusterVPSNode(r.Context(), node.NodeURL)
-	if dErr != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": dErr.Error()})
-		return
+
+	q := r.URL.Query()
+	removeCluster := q.Get("remove_from_cluster") != "false"
+	drainBots := q.Get("drain_bots") != "false"
+	stopService := q.Get("stop_service") == "true"
+
+	stoppedSvc := ""
+	if stopService {
+		if node == nil || (strings.TrimSpace(creds.Password) == "" && strings.TrimSpace(creds.PrivateKey) == "") {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "cannot stop VPS service remotely without saved SSH credentials"})
+			return
+		}
+		if s.provisioner == nil {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "provisioner unavailable"})
+			return
+		}
+		svc, dErr := s.provisioner.DecommissionNode(r.Context(), *node, creds)
+		if dErr != nil {
+			writeJSON(w, http.StatusBadGateway, map[string]any{
+				"error": fmt.Sprintf("stop service over SSH failed (%v) — uncheck Stop Service to force remove from cluster only", dErr),
+			})
+			return
+		}
+		stoppedSvc = svc
 	}
-	if r.URL.Query().Get("remove_from_cluster") == "true" {
-		_ = s.removeNodeFromMain(node.NodeURL)
+
+	if removeCluster {
+		_ = s.removeNodeFromMain(targetURL)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"removed": node.NodeURL})
+
+	var drainedLeases, clearedPins int64
+	if drainBots && s.botCtrl != nil {
+		drainedLeases, clearedPins, _ = s.botCtrl.ReleaseAndUnpinNode(r.Context(), targetURL)
+	}
+	if node != nil {
+		if _, dErr := s.onboardStore.DeleteClusterVPSNode(r.Context(), node.NodeURL); dErr != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": dErr.Error()})
+			return
+		}
+	}
+	if s.nodes != nil {
+		go func() {
+			pCtx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+			defer cancel()
+			_ = s.nodes.ProbeAll(pCtx)
+		}()
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"removed":         targetURL,
+		"service_stopped": stoppedSvc,
+		"drained_leases":  drainedLeases,
+		"cleared_pins":    clearedPins,
+	})
 }

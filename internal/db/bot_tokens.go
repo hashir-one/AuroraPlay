@@ -297,3 +297,33 @@ WHERE leased_node <> '' AND (lease_expires_at IS NULL OR lease_expires_at <= $1)
 	}
 	return tag.RowsAffected(), nil
 }
+
+// ClearNodeBotLeasesAndPins releases active bot leases and clears pinned_node assignments for a removed node URL.
+func (s *Store) ClearNodeBotLeasesAndPins(ctx context.Context, nodeURL string) (released int64, unpinned int64, err error) {
+	if s == nil || s.pool == nil {
+		return 0, 0, nil
+	}
+	target := normPoolNodeURL(nodeURL)
+	if target == "" {
+		return 0, 0, nil
+	}
+	relTag, relErr := s.pool.Exec(ctx, `
+UPDATE cluster_bot_tokens
+SET leased_node = '',
+    lease_expires_at = NULL,
+    last_node = $1,
+    updated_at = NOW()
+WHERE LOWER(leased_node) = LOWER($1)`, target)
+	if relErr != nil {
+		return 0, 0, relErr
+	}
+	pinTag, pinErr := s.pool.Exec(ctx, `
+UPDATE cluster_bot_tokens
+SET pinned_node = '',
+    updated_at = NOW()
+WHERE LOWER(pinned_node) = LOWER($1)`, target)
+	if pinErr != nil {
+		return relTag.RowsAffected(), 0, pinErr
+	}
+	return relTag.RowsAffected(), pinTag.RowsAffected(), nil
+}

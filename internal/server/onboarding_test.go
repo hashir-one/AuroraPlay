@@ -3,7 +3,11 @@ package server
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -115,7 +119,14 @@ func (m *memFullOnboardingStore) RenewNodeBotLeases(_ context.Context, _ string,
 	return nil
 }
 
-func (m *memFullOnboardingStore) ReleaseBotLease(_ context.Context, _, _ string) error {
+func (m *memFullOnboardingStore) ReleaseBotLease(_ context.Context, nodeURL, botID string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if b, ok := m.bots[botID]; ok && (nodeURL == "" || strings.EqualFold(b.LeasedNode, nodeURL)) {
+		b.LeasedNode = ""
+		b.LeaseExpiresAt = nil
+		m.bots[botID] = b
+	}
 	return nil
 }
 
@@ -126,8 +137,13 @@ func (m *memFullOnboardingStore) ExpireStaleBotLeases(_ context.Context, _ time.
 func (m *memFullOnboardingStore) UpsertClusterVPSNode(_ context.Context, rec db.ClusterVPSNode) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if prev, ok := m.nodes[rec.NodeURL]; ok && rec.EncryptedSSHPass == "" {
-		rec.EncryptedSSHPass = prev.EncryptedSSHPass
+	if prev, ok := m.nodes[rec.NodeURL]; ok {
+		if rec.EncryptedSSHPass == "" {
+			rec.EncryptedSSHPass = prev.EncryptedSSHPass
+		}
+		if rec.EncryptedSSHKey == "" {
+			rec.EncryptedSSHKey = prev.EncryptedSSHKey
+		}
 	}
 	rec.UpdatedAt = time.Now().UTC()
 	m.nodes[rec.NodeURL] = rec
@@ -382,6 +398,7 @@ func (f *fakePromoterClient) PromoteBotsInChats(_ context.Context, chatRefs []st
 type fakeVPSProvisioner struct {
 	mu              sync.Mutex
 	firewallBlocked bool
+	decommissioned  []string
 }
 
 func (p *fakeVPSProvisioner) PreflightDomain(_ context.Context, rawURL string) (provisioner.PreflightResult, error) {
@@ -435,16 +452,47 @@ func (p *fakeVPSProvisioner) VerifyPublicHealthz(_ context.Context, nodeURL stri
 	return provisioner.HealthzPayload{Status: "ok", Version: "2.3.1", Commit: "deadbee", Mode: "worker"}, nil
 }
 
-func (p *fakeVPSProvisioner) UpgradeNodeFromGitHub(_ context.Context, node db.ClusterVPSNode, _ string) (provisioner.HealthzPayload, string, error) {
-	return provisioner.HealthzPayload{Status: "ok", Version: "2.3.2", Commit: "f00dbab"}, "tg-dirl.service", nil
+func (p *fakeVPSProvisioner) UpgradeNodeFromGitHub(ctx context.Context, node db.ClusterVPSNode, pass string) (provisioner.HealthzPayload, string, error) {
+	return p.UpgradeNodeWithCreds(ctx, node, provisioner.SSHCredentials{Password: pass})
 }
 
-func (p *fakeVPSProvisioner) RestartNodeService(_ context.Context, node db.ClusterVPSNode, _ string) (provisioner.HealthzPayload, string, error) {
-	return provisioner.HealthzPayload{Status: "ok", Version: "2.3.2", Commit: "f00dbab"}, "tg-dirl.service", nil
+func (p *fakeVPSProvisioner) UpgradeNodeWithCreds(_ context.Context, node db.ClusterVPSNode, _ provisioner.SSHCredentials) (provisioner.HealthzPayload, string, error) {
+	svc := node.ServiceName
+	if svc == "" {
+		svc = "tg-dirl.service"
+	}
+	return provisioner.HealthzPayload{Status: "ok", Version: "2.3.2", Commit: "f00dbab"}, svc, nil
 }
 
-func (p *fakeVPSProvisioner) FetchNodeServiceLogs(_ context.Context, _ db.ClusterVPSNode, _ string, _ int) (string, error) {
+func (p *fakeVPSProvisioner) RestartNodeService(ctx context.Context, node db.ClusterVPSNode, pass string) (provisioner.HealthzPayload, string, error) {
+	return p.RestartNodeWithCreds(ctx, node, provisioner.SSHCredentials{Password: pass})
+}
+
+func (p *fakeVPSProvisioner) RestartNodeWithCreds(_ context.Context, node db.ClusterVPSNode, _ provisioner.SSHCredentials) (provisioner.HealthzPayload, string, error) {
+	svc := node.ServiceName
+	if svc == "" {
+		svc = "tg-dirl.service"
+	}
+	return provisioner.HealthzPayload{Status: "ok", Version: "2.3.2", Commit: "f00dbab"}, svc, nil
+}
+
+func (p *fakeVPSProvisioner) FetchNodeServiceLogs(ctx context.Context, node db.ClusterVPSNode, pass string, lines int) (string, error) {
+	return p.FetchLogsWithCreds(ctx, node, provisioner.SSHCredentials{Password: pass}, lines)
+}
+
+func (p *fakeVPSProvisioner) FetchLogsWithCreds(_ context.Context, _ db.ClusterVPSNode, _ provisioner.SSHCredentials, _ int) (string, error) {
 	return "line1: aurora worker online\n", nil
+}
+
+func (p *fakeVPSProvisioner) DecommissionNode(_ context.Context, node db.ClusterVPSNode, _ provisioner.SSHCredentials) (string, error) {
+	svc := node.ServiceName
+	if svc == "" {
+		svc = "tg-dirl.service"
+	}
+	p.mu.Lock()
+	p.decommissioned = append(p.decommissioned, node.NodeURL)
+	p.mu.Unlock()
+	return svc, nil
 }
 
 func setupOnboardingTestServer(t *testing.T) (*Server, *httptest.Server, *memFullOnboardingStore, *fakePromoterClient, *fakeVPSProvisioner, string) {
@@ -758,5 +806,130 @@ func TestOnboardingPreflightAndLiveStepLogTail(t *testing.T) {
 	}
 	if !hasTail {
 		t.Fatalf("expected streamed log tail lines in onboarding job steps")
+	}
+}
+
+func TestFleetMergeEditAndDeleteWithBotDrainAndDecommission(t *testing.T) {
+	srv, ts, store, _, prov, sessTok := setupOnboardingTestServer(t)
+	defer ts.Close()
+
+	streamList := []string{"https://node3.hxdev.in"}
+	hybridList := []string{"https://node4.hxdev.in", "https://node7.hxdev.in"}
+	standbyList := []string{"https://files.hxdev.in"}
+	if _, err := srv.cfg.ApplyRuntimePatch(config.RuntimePatch{
+		StreamWorkerNodes:  &streamList,
+		HybridWorkerNodes:  &hybridList,
+		StandbyWorkerNodes: &standbyList,
+	}); err != nil {
+		t.Fatalf("ApplyRuntimePatch cluster lists: %v", err)
+	}
+
+	// Attach node7 via password.
+	code, attRes := doAdminJSON(t, ts, sessTok, http.MethodPost, "/api/vps-fleet/nodes", map[string]any{
+		"node_url":     "https://node7.hxdev.in",
+		"ssh_host":     "13.213.19.81",
+		"ssh_password": "Node7SecretPassword",
+		"role":         "hybrid",
+	})
+	if code != http.StatusOK {
+		t.Fatalf("attach node7 expected 200, got %d %+v", code, attRes)
+	}
+
+	// GET /api/vps-fleet must surface node3, node4 (unlinked), and node7 (linked) while keeping files (standby) separate!
+	code, fleetRes := doAdminJSON(t, ts, sessTok, http.MethodGet, "/api/vps-fleet", nil)
+	if code != http.StatusOK {
+		t.Fatalf("GET /api/vps-fleet failed: %d", code)
+	}
+	rawNodes, _ := fleetRes["nodes"].([]any)
+	byURL := map[string]map[string]any{}
+	for _, item := range rawNodes {
+		nm, _ := item.(map[string]any)
+		byURL[nm["node_url"].(string)] = nm
+	}
+	if _, hasKoyeb := byURL["https://files.hxdev.in"]; hasKoyeb {
+		t.Fatalf("expected Tier-3 Koyeb standby files.hxdev.in to stay separate from VPS fleet")
+	}
+	if len(byURL) != 3 || byURL["https://node3.hxdev.in"] == nil || byURL["https://node4.hxdev.in"] == nil || byURL["https://node7.hxdev.in"] == nil {
+		t.Fatalf("expected merged VPS nodes node3, node4, node7; got %+v", byURL)
+	}
+	if byURL["https://node3.hxdev.in"]["ssh_linked"] != false || byURL["https://node3.hxdev.in"]["service_name"] != "tg-dirl-node3.service" {
+		t.Fatalf("unexpected node3 inferred view: %+v", byURL["https://node3.hxdev.in"])
+	}
+	if byURL["https://node7.hxdev.in"]["ssh_linked"] != true {
+		t.Fatalf("expected node7 ssh_linked=true, got %+v", byURL["https://node7.hxdev.in"])
+	}
+
+	// Link node3 using SSH private key only (no password) and verify no key leak.
+	priv, _ := rsa.GenerateKey(rand.Reader, 2048)
+	keyPEM := string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(priv)}))
+	code, keyRes := doAdminJSON(t, ts, sessTok, http.MethodPost, "/api/vps-fleet/nodes", map[string]any{
+		"node_url":        "https://node3.hxdev.in",
+		"ssh_host":        "node3.hxdev.in",
+		"ssh_private_key": keyPEM,
+		"role":            "stream_app",
+	})
+	if code != http.StatusOK {
+		t.Fatalf("attach node3 with SSH private key expected 200, got %d %+v", code, keyRes)
+	}
+	rawKeyResp, _ := json.Marshal(keyRes)
+	if strings.Contains(string(rawKeyResp), "RSA PRIVATE KEY") {
+		t.Fatalf("SECURITY LEAK: private key leaked in response")
+	}
+	node3View, _ := keyRes["node"].(map[string]any)
+	if node3View["has_ssh_key"] != true || node3View["has_ssh_pass"] != false {
+		t.Fatalf("expected has_ssh_key=true, has_ssh_pass=false; got %+v", node3View)
+	}
+
+	// PATCH node7 role -> stream_app without resending password -> preserves password and moves tier in Main cfg!
+	code, patchRes := doAdminJSON(t, ts, sessTok, http.MethodPatch, "/api/vps-fleet/nodes/node7.hxdev.in", map[string]any{
+		"role": "stream_app",
+	})
+	if code != http.StatusOK || patchRes["node"].(map[string]any)["has_ssh_pass"] != true {
+		t.Fatalf("PATCH node7 failed or lost password: %d %+v", code, patchRes)
+	}
+	var movedToStream bool
+	for _, u := range srv.cfg.GetStreamWorkerNodes() {
+		if u == "https://node7.hxdev.in" {
+			movedToStream = true
+		}
+	}
+	if !movedToStream {
+		t.Fatalf("expected PATCH role=stream_app to move node7 into StreamWorkerNodes, got %v", srv.cfg.GetStreamWorkerNodes())
+	}
+
+	// Seed a leased + pinned bot for node7 and verify DELETE drains/unpins, stops service via SSH, and clears Main routing.
+	store.mu.Lock()
+	store.bots["bot-777777"] = db.ClusterBotRecord{
+		BotID:      "bot-777777",
+		PinnedNode: "https://node7.hxdev.in",
+		LeasedNode: "https://node7.hxdev.in",
+		Enabled:    true,
+	}
+	store.mu.Unlock()
+
+	code, del7 := doAdminJSON(t, ts, sessTok, http.MethodDelete, "/api/vps-fleet/nodes/node7.hxdev.in?remove_from_cluster=true&drain_bots=true&stop_service=true", nil)
+	if code != http.StatusOK || del7["service_stopped"] != "tg-dirl.service" {
+		t.Fatalf("DELETE node7 failed: %d %+v", code, del7)
+	}
+	b7, _ := store.GetClusterBotToken(context.Background(), "bot-777777")
+	if b7.LeasedNode != "" || b7.PinnedNode != "" {
+		t.Fatalf("expected bot-777777 lease and pin cleared, got %+v", b7)
+	}
+	prov.mu.Lock()
+	decommLen := len(prov.decommissioned)
+	prov.mu.Unlock()
+	if decommLen != 1 {
+		t.Fatalf("expected DecommissionNode called once on stop_service=true, got %d", decommLen)
+	}
+
+	// DELETE unlinked cluster node (node4) must also succeed cleanly and remove it from HybridWorkerNodes!
+	code, _ = doAdminJSON(t, ts, sessTok, http.MethodDelete, "/api/vps-fleet/nodes/node4.hxdev.in?remove_from_cluster=true&drain_bots=true", nil)
+	if code != http.StatusOK {
+		t.Fatalf("expected 200 deleting unlinked cluster node4, got %d", code)
+	}
+	for _, u := range srv.cfg.GetHybridWorkerNodes() {
+		if u == "https://node4.hxdev.in" {
+			t.Fatalf("expected node4 removed from HybridWorkerNodes")
+		}
 	}
 }

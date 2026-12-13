@@ -10,13 +10,14 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// ClusterVPSNode stores VPS fleet connection metadata and an AES-256-GCM encrypted SSH password.
+// ClusterVPSNode stores VPS fleet connection metadata and AES-256-GCM encrypted SSH credentials.
 type ClusterVPSNode struct {
 	NodeURL          string     `json:"node_url"`
 	SSHHost          string     `json:"ssh_host"`
 	SSHPort          int        `json:"ssh_port"`
 	SSHUser          string     `json:"ssh_user"`
 	EncryptedSSHPass string     `json:"-"`
+	EncryptedSSHKey  string     `json:"-"`
 	Role             string     `json:"role"`
 	ServiceName      string     `json:"service_name"`
 	Arch             string     `json:"arch"`
@@ -35,6 +36,7 @@ type ClusterVPSNodeView struct {
 	SSHPort          int        `json:"ssh_port"`
 	SSHUser          string     `json:"ssh_user"`
 	HasSSHPass       bool       `json:"has_ssh_pass"`
+	HasSSHKey        bool       `json:"has_ssh_key"`
 	Role             string     `json:"role"`
 	ServiceName      string     `json:"service_name"`
 	Arch             string     `json:"arch"`
@@ -54,6 +56,7 @@ func (n ClusterVPSNode) View() ClusterVPSNodeView {
 		SSHPort:          n.SSHPort,
 		SSHUser:          n.SSHUser,
 		HasSSHPass:       strings.TrimSpace(n.EncryptedSSHPass) != "",
+		HasSSHKey:        strings.TrimSpace(n.EncryptedSSHKey) != "",
 		Role:             n.Role,
 		ServiceName:      n.ServiceName,
 		Arch:             n.Arch,
@@ -218,15 +221,16 @@ func (s *Store) UpsertClusterVPSNode(ctx context.Context, rec ClusterVPSNode) er
 
 	_, err := s.pool.Exec(ctx, `
 INSERT INTO cluster_vps_nodes (
-	node_url, ssh_host, ssh_port, ssh_user, encrypted_ssh_pass,
+	node_url, ssh_host, ssh_port, ssh_user, encrypted_ssh_pass, encrypted_ssh_key,
 	role, service_name, arch, installed_commit, installed_version,
 	status, last_error, provisioned_at, updated_at
-) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, NOW())
+) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, NOW())
 ON CONFLICT (node_url) DO UPDATE SET
 	ssh_host = CASE WHEN EXCLUDED.ssh_host <> '' THEN EXCLUDED.ssh_host ELSE cluster_vps_nodes.ssh_host END,
 	ssh_port = CASE WHEN EXCLUDED.ssh_port > 0 THEN EXCLUDED.ssh_port ELSE cluster_vps_nodes.ssh_port END,
 	ssh_user = CASE WHEN EXCLUDED.ssh_user <> '' THEN EXCLUDED.ssh_user ELSE cluster_vps_nodes.ssh_user END,
 	encrypted_ssh_pass = CASE WHEN EXCLUDED.encrypted_ssh_pass <> '' THEN EXCLUDED.encrypted_ssh_pass ELSE cluster_vps_nodes.encrypted_ssh_pass END,
+	encrypted_ssh_key = CASE WHEN EXCLUDED.encrypted_ssh_key <> '' THEN EXCLUDED.encrypted_ssh_key ELSE cluster_vps_nodes.encrypted_ssh_key END,
 	role = EXCLUDED.role,
 	service_name = CASE WHEN EXCLUDED.service_name <> '' THEN EXCLUDED.service_name ELSE cluster_vps_nodes.service_name END,
 	arch = CASE WHEN EXCLUDED.arch <> '' THEN EXCLUDED.arch ELSE cluster_vps_nodes.arch END,
@@ -236,7 +240,7 @@ ON CONFLICT (node_url) DO UPDATE SET
 	last_error = EXCLUDED.last_error,
 	provisioned_at = COALESCE(EXCLUDED.provisioned_at, cluster_vps_nodes.provisioned_at),
 	updated_at = NOW()`,
-		nodeURL, strings.TrimSpace(rec.SSHHost), port, user, strings.TrimSpace(rec.EncryptedSSHPass),
+		nodeURL, strings.TrimSpace(rec.SSHHost), port, user, strings.TrimSpace(rec.EncryptedSSHPass), strings.TrimSpace(rec.EncryptedSSHKey),
 		role, svc, arch, strings.TrimSpace(rec.InstalledCommit), strings.TrimSpace(rec.InstalledVersion),
 		status, strings.TrimSpace(rec.LastError), rec.ProvisionedAt,
 	)
@@ -249,7 +253,7 @@ func (s *Store) ListClusterVPSNodes(ctx context.Context) ([]ClusterVPSNode, erro
 		return nil, nil
 	}
 	rows, err := s.pool.Query(ctx, `
-SELECT node_url, ssh_host, ssh_port, ssh_user, encrypted_ssh_pass,
+SELECT node_url, ssh_host, ssh_port, ssh_user, encrypted_ssh_pass, encrypted_ssh_key,
        role, service_name, arch, installed_commit, installed_version,
        status, last_error, provisioned_at, updated_at
 FROM cluster_vps_nodes
@@ -263,7 +267,7 @@ ORDER BY node_url ASC`)
 	for rows.Next() {
 		var n ClusterVPSNode
 		if sErr := rows.Scan(
-			&n.NodeURL, &n.SSHHost, &n.SSHPort, &n.SSHUser, &n.EncryptedSSHPass,
+			&n.NodeURL, &n.SSHHost, &n.SSHPort, &n.SSHUser, &n.EncryptedSSHPass, &n.EncryptedSSHKey,
 			&n.Role, &n.ServiceName, &n.Arch, &n.InstalledCommit, &n.InstalledVersion,
 			&n.Status, &n.LastError, &n.ProvisionedAt, &n.UpdatedAt,
 		); sErr != nil {
@@ -294,12 +298,12 @@ func (s *Store) GetClusterVPSNode(ctx context.Context, nodeURL string) (*Cluster
 	}
 	var n ClusterVPSNode
 	err := s.pool.QueryRow(ctx, `
-SELECT node_url, ssh_host, ssh_port, ssh_user, encrypted_ssh_pass,
+SELECT node_url, ssh_host, ssh_port, ssh_user, encrypted_ssh_pass, encrypted_ssh_key,
        role, service_name, arch, installed_commit, installed_version,
        status, last_error, provisioned_at, updated_at
 FROM cluster_vps_nodes
 WHERE node_url = $1`, normPoolNodeURL(nodeURL)).Scan(
-		&n.NodeURL, &n.SSHHost, &n.SSHPort, &n.SSHUser, &n.EncryptedSSHPass,
+		&n.NodeURL, &n.SSHHost, &n.SSHPort, &n.SSHUser, &n.EncryptedSSHPass, &n.EncryptedSSHKey,
 		&n.Role, &n.ServiceName, &n.Arch, &n.InstalledCommit, &n.InstalledVersion,
 		&n.Status, &n.LastError, &n.ProvisionedAt, &n.UpdatedAt,
 	)

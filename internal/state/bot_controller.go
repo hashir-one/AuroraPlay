@@ -347,6 +347,60 @@ func (c *BotPoolController) DrainToken(ctx context.Context, botID string) (bool,
 	return true, nil
 }
 
+// ReleaseAndUnpinNode releases all bot leases and pinned assignments referencing nodeURL cleanly.
+func (c *BotPoolController) ReleaseAndUnpinNode(ctx context.Context, nodeURL string) (int64, int64, error) {
+	if c == nil || c.store == nil {
+		return 0, 0, nil
+	}
+	target := strings.TrimRight(strings.TrimSpace(nodeURL), "/")
+	if target == "" {
+		return 0, 0, nil
+	}
+	tokens, err := c.store.ListClusterBotTokens(ctx)
+	if err != nil {
+		return 0, 0, err
+	}
+	var leasedIDs, pinnedIDs []string
+	for _, t := range tokens {
+		if strings.EqualFold(strings.TrimRight(t.LeasedNode, "/"), target) {
+			leasedIDs = append(leasedIDs, t.BotID)
+		}
+		if strings.EqualFold(strings.TrimRight(t.PinnedNode, "/"), target) {
+			pinnedIDs = append(pinnedIDs, t.BotID)
+		}
+	}
+	if len(leasedIDs) > 0 && c.rpc != nil {
+		rCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		_ = c.rpc.ReleaseBots(rCtx, target, leasedIDs)
+		cancel()
+	}
+
+	type bulkNodeCleaner interface {
+		ClearNodeBotLeasesAndPins(ctx context.Context, nodeURL string) (int64, int64, error)
+	}
+	var released, unpinned int64
+	if bc, ok := c.store.(bulkNodeCleaner); ok {
+		rel, unp, cErr := bc.ClearNodeBotLeasesAndPins(ctx, target)
+		if cErr != nil {
+			return 0, 0, cErr
+		}
+		released, unpinned = rel, unp
+	} else {
+		for _, id := range leasedIDs {
+			if rErr := c.store.ReleaseBotLease(ctx, target, id); rErr == nil {
+				released++
+			}
+		}
+		for _, id := range pinnedIDs {
+			if ok, pErr := c.store.SetClusterBotPinnedNode(ctx, id, ""); pErr == nil && ok {
+				unpinned++
+			}
+		}
+	}
+	c.Notify()
+	return released, unpinned, nil
+}
+
 // BootstrapNode leases (or returns existing live leases for) the initial anchor bots for nodeURL
 // when a worker starts up and calls GET /internal/cluster/bots/bootstrap.
 func (c *BotPoolController) BootstrapNode(ctx context.Context, nodeURL string, requestedAnchor int) ([]AssignedBotToken, error) {

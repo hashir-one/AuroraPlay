@@ -119,16 +119,23 @@ type PreflightResult struct {
 	ResolvedIPs []string `json:"resolved_ips"`
 }
 
+// SSHCredentials carries optional password and/or PEM private key credentials for a remote VPS.
+type SSHCredentials struct {
+	Password   string
+	PrivateKey string
+}
+
 // ProvisionRequest specifies everything required to provision a remote Ubuntu/Debian VPS worker.
 type ProvisionRequest struct {
-	NodeURL     string
-	Role        string
-	SSHHost     string
-	SSHPort     int
-	SSHUser     string
-	SSHPassword string
-	Env         WorkerEnvParams
-	OnLog       func(stepKey, line string)
+	NodeURL       string
+	Role          string
+	SSHHost       string
+	SSHPort       int
+	SSHUser       string
+	SSHPassword   string
+	SSHPrivateKey string
+	Env           WorkerEnvParams
+	OnLog         func(stepKey, line string)
 }
 
 // VPSPreflightReport summarizes non-destructive DNS, SSH, OS, disk, and port checks before setup runs.
@@ -405,6 +412,10 @@ WantedBy=multi-user.target
 }
 
 func (p *Provisioner) connectSSH(ctx context.Context, host string, port int, preferredUser, password string) (*ssh.Client, string, error) {
+	return p.connectSSHWithCreds(ctx, host, port, preferredUser, SSHCredentials{Password: password})
+}
+
+func (p *Provisioner) connectSSHWithCreds(ctx context.Context, host string, port int, preferredUser string, creds SSHCredentials) (*ssh.Client, string, error) {
 	if port <= 0 || port > 65535 {
 		port = 22
 	}
@@ -434,9 +445,9 @@ func (p *Provisioner) connectSSH(ctx context.Context, host string, port int, pre
 		var cli *ssh.Client
 		var err error
 		if p.dialSSHClient != nil {
-			cli, err = p.dialSSHClient(ctx, addr, user, password)
+			cli, err = p.dialSSHClient(ctx, addr, user, creds.Password)
 		} else {
-			cli, err = dialSSHWithPassword(ctx, addr, user, password)
+			cli, err = dialSSHWithCreds(ctx, addr, user, creds)
 		}
 		if err == nil && cli != nil {
 			return cli, user, nil
@@ -446,20 +457,47 @@ func (p *Provisioner) connectSSH(ctx context.Context, host string, port int, pre
 	return nil, "", fmt.Errorf("SSH authentication failed on %s (tried users %s): %w", addr, strings.Join(candidates, ", "), lastErr)
 }
 
-func dialSSHWithPassword(ctx context.Context, addr, user, password string) (*ssh.Client, error) {
-	cfg := &ssh.ClientConfig{
-		User: user,
-		Auth: []ssh.AuthMethod{
-			ssh.Password(password),
+func dialSSHWithCreds(ctx context.Context, addr, user string, creds SSHCredentials) (*ssh.Client, error) {
+	var auth []ssh.AuthMethod
+	if keyPEM := strings.TrimSpace(creds.PrivateKey); keyPEM != "" {
+		var (
+			signer ssh.Signer
+			err    error
+		)
+		if strings.TrimSpace(creds.Password) != "" {
+			signer, err = ssh.ParsePrivateKey([]byte(keyPEM))
+			if err != nil {
+				signer, err = ssh.ParsePrivateKeyWithPassphrase([]byte(keyPEM), []byte(creds.Password))
+			}
+		} else {
+			signer, err = ssh.ParsePrivateKey([]byte(keyPEM))
+		}
+		if err != nil {
+			return nil, fmt.Errorf("invalid SSH private key: %w", err)
+		}
+		auth = append(auth, ssh.PublicKeys(signer))
+	}
+	if strings.TrimSpace(creds.Password) != "" {
+		pw := creds.Password
+		auth = append(auth,
+			ssh.Password(pw),
 			ssh.KeyboardInteractive(func(_, _ string, questions []string, _ []bool) ([]string, error) {
 				ans := make([]string, len(questions))
 				for i := range questions {
-					ans[i] = password
+					ans[i] = pw
 				}
 				return ans, nil
 			}),
-		},
-		HostKeyCallback: ssh.InsecureIgnoreHostKey(), // Intentional: fresh VPS hosts have unknown ephemeral host keys during initial onboarding.
+		)
+	}
+	if len(auth) == 0 {
+		return nil, errors.New("SSH password or private key is required")
+	}
+
+	cfg := &ssh.ClientConfig{
+		User:            user,
+		Auth:            auth,
+		HostKeyCallback: ssh.InsecureIgnoreHostKey(), // Intentional: fresh VPS hosts have unknown ephemeral host keys during onboarding/attach.
 		Timeout:         defaultSSHTimeout,
 	}
 
@@ -514,8 +552,12 @@ func runSSHCommandStream(ctx context.Context, cli *ssh.Client, needSudo bool, pa
 	cmd := script
 	if needSudo {
 		escaped := strings.ReplaceAll(script, `'`, `'"'"'`)
-		cmd = fmt.Sprintf("sudo -S -p '' bash -c '%s'", escaped)
-		sess.Stdin = strings.NewReader(pass + "\n")
+		if strings.TrimSpace(pass) == "" {
+			cmd = fmt.Sprintf("sudo -n bash -c '%s'", escaped)
+		} else {
+			cmd = fmt.Sprintf("sudo -S -p '' bash -c '%s'", escaped)
+			sess.Stdin = strings.NewReader(pass + "\n")
+		}
 	}
 
 	if err := sess.Start(cmd); err != nil {
@@ -699,7 +741,10 @@ func (p *Provisioner) PreflightVPS(ctx context.Context, req ProvisionRequest) (V
 	if port <= 0 || port > 65535 {
 		port = 22
 	}
-	cli, connectedUser, err := p.connectSSH(ctx, req.SSHHost, port, req.SSHUser, req.SSHPassword)
+	cli, connectedUser, err := p.connectSSHWithCreds(ctx, req.SSHHost, port, req.SSHUser, SSHCredentials{
+		Password:   req.SSHPassword,
+		PrivateKey: req.SSHPrivateKey,
+	})
 	if err != nil {
 		return rep, err
 	}
@@ -1080,7 +1125,10 @@ func (p *Provisioner) ProvisionNode(ctx context.Context, req ProvisionRequest, o
 
 	emit("ssh_connect", "running", fmt.Sprintf("Dialing SSH on %s:%d...", req.SSHHost, req.SSHPort))
 	emitLog("ssh_connect", fmt.Sprintf("[ssh] Dialing %s:%d (trying %s -> root fallback)...", req.SSHHost, req.SSHPort, req.SSHUser))
-	cli, connectedUser, err := p.connectSSH(ctx, req.SSHHost, req.SSHPort, req.SSHUser, req.SSHPassword)
+	cli, connectedUser, err := p.connectSSHWithCreds(ctx, req.SSHHost, req.SSHPort, req.SSHUser, SSHCredentials{
+		Password:   req.SSHPassword,
+		PrivateKey: req.SSHPrivateKey,
+	})
 	if err != nil {
 		emitLog("ssh_connect", "[err] "+err.Error())
 		emit("ssh_connect", "failed", err.Error())
@@ -1293,7 +1341,12 @@ func (p *Provisioner) VerifyPublicHealthz(ctx context.Context, nodeURL string) (
 // UpgradeNodeFromGitHub downloads GitHub Releases `latest` for the node's architecture, verifies SHA256,
 // restarts systemd, and verifies local /healthz returns cleanly (with automatic .bak rollback on failure).
 func (p *Provisioner) UpgradeNodeFromGitHub(ctx context.Context, node db.ClusterVPSNode, sshPass string) (HealthzPayload, string, error) {
-	cli, _, err := p.connectSSH(ctx, node.SSHHost, node.SSHPort, node.SSHUser, sshPass)
+	return p.UpgradeNodeWithCreds(ctx, node, SSHCredentials{Password: sshPass})
+}
+
+// UpgradeNodeWithCreds upgrades a fleet VPS using password or private-key SSH credentials.
+func (p *Provisioner) UpgradeNodeWithCreds(ctx context.Context, node db.ClusterVPSNode, creds SSHCredentials) (HealthzPayload, string, error) {
+	cli, _, err := p.connectSSHWithCreds(ctx, node.SSHHost, node.SSHPort, node.SSHUser, creds)
 	if err != nil {
 		return HealthzPayload{}, "", err
 	}
@@ -1302,37 +1355,42 @@ func (p *Provisioner) UpgradeNodeFromGitHub(ctx context.Context, node db.Cluster
 	uidOut, _ := runSSHCommand(ctx, cli, false, "", "id -u")
 	needSudo := strings.TrimSpace(uidOut) != "0"
 
-	arch, _, err := detectRemoteHostInfo(ctx, cli, needSudo, sshPass)
+	arch, _, err := detectRemoteHostInfo(ctx, cli, needSudo, creds.Password)
 	if err != nil {
 		return HealthzPayload{}, "", err
 	}
 	svcName := strings.TrimSpace(node.ServiceName)
 	if svcName == "" {
-		svcName = detectRemoteServiceName(ctx, cli, needSudo, sshPass, node.Role)
+		svcName = detectRemoteServiceName(ctx, cli, needSudo, creds.Password, node.Role)
 	}
-	method, err := p.installBinaryRemote(ctx, cli, needSudo, sshPass, arch, svcName, nil)
+	method, err := p.installBinaryRemote(ctx, cli, needSudo, creds.Password, arch, svcName, nil)
 	if err != nil {
 		return HealthzPayload{}, "", err
 	}
-	if _, rErr := runSSHCommand(ctx, cli, needSudo, sshPass, fmt.Sprintf("systemctl restart %s", shellQuote(svcName))); rErr != nil {
+	if _, rErr := runSSHCommand(ctx, cli, needSudo, creds.Password, fmt.Sprintf("systemctl restart %s", shellQuote(svcName))); rErr != nil {
 		return HealthzPayload{}, "", rErr
 	}
-	hz, hErr := p.waitLocalHealthz(ctx, cli, needSudo, sshPass)
+	hz, hErr := p.waitLocalHealthz(ctx, cli, needSudo, creds.Password)
 	if hErr != nil {
 		rollbackCmd := fmt.Sprintf("if [ -f /usr/local/bin/tg-dirl.bak ]; then mv -f /usr/local/bin/tg-dirl.bak /usr/local/bin/tg-dirl && systemctl restart %s; fi", shellQuote(svcName))
-		_, rbErr := runSSHCommand(ctx, cli, needSudo, sshPass, rollbackCmd)
+		_, rbErr := runSSHCommand(ctx, cli, needSudo, creds.Password, rollbackCmd)
 		if rbErr == nil {
 			return HealthzPayload{}, method, fmt.Errorf("post-upgrade healthz failed (%w); automatically rolled back to .bak binary", hErr)
 		}
 		return HealthzPayload{}, method, fmt.Errorf("post-upgrade healthz failed (%w); rollback attempted (%v)", hErr, rbErr)
 	}
-	_, _ = runSSHCommand(ctx, cli, needSudo, sshPass, "rm -f /usr/local/bin/tg-dirl.bak")
+	_, _ = runSSHCommand(ctx, cli, needSudo, creds.Password, "rm -f /usr/local/bin/tg-dirl.bak")
 	return hz, svcName, nil
 }
 
 // RestartNodeService restarts the AuroraPlay systemd unit on node and waits for local /healthz.
 func (p *Provisioner) RestartNodeService(ctx context.Context, node db.ClusterVPSNode, sshPass string) (HealthzPayload, string, error) {
-	cli, _, err := p.connectSSH(ctx, node.SSHHost, node.SSHPort, node.SSHUser, sshPass)
+	return p.RestartNodeWithCreds(ctx, node, SSHCredentials{Password: sshPass})
+}
+
+// RestartNodeWithCreds restarts the remote AuroraPlay service using SSHCredentials.
+func (p *Provisioner) RestartNodeWithCreds(ctx context.Context, node db.ClusterVPSNode, creds SSHCredentials) (HealthzPayload, string, error) {
+	cli, _, err := p.connectSSHWithCreds(ctx, node.SSHHost, node.SSHPort, node.SSHUser, creds)
 	if err != nil {
 		return HealthzPayload{}, "", err
 	}
@@ -1343,24 +1401,29 @@ func (p *Provisioner) RestartNodeService(ctx context.Context, node db.ClusterVPS
 
 	svcName := strings.TrimSpace(node.ServiceName)
 	if svcName == "" {
-		svcName = detectRemoteServiceName(ctx, cli, needSudo, sshPass, node.Role)
+		svcName = detectRemoteServiceName(ctx, cli, needSudo, creds.Password, node.Role)
 	}
-	if _, rErr := runSSHCommand(ctx, cli, needSudo, sshPass, fmt.Sprintf("systemctl restart %s", shellQuote(svcName))); rErr != nil {
+	if _, rErr := runSSHCommand(ctx, cli, needSudo, creds.Password, fmt.Sprintf("systemctl restart %s", shellQuote(svcName))); rErr != nil {
 		return HealthzPayload{}, svcName, rErr
 	}
-	hz, hErr := p.waitLocalHealthz(ctx, cli, needSudo, sshPass)
+	hz, hErr := p.waitLocalHealthz(ctx, cli, needSudo, creds.Password)
 	return hz, svcName, hErr
 }
 
 // FetchNodeServiceLogs tails the last N lines of journald logs for the node's service.
 func (p *Provisioner) FetchNodeServiceLogs(ctx context.Context, node db.ClusterVPSNode, sshPass string, lines int) (string, error) {
+	return p.FetchLogsWithCreds(ctx, node, SSHCredentials{Password: sshPass}, lines)
+}
+
+// FetchLogsWithCreds tails the remote systemd unit logs using SSHCredentials.
+func (p *Provisioner) FetchLogsWithCreds(ctx context.Context, node db.ClusterVPSNode, creds SSHCredentials, lines int) (string, error) {
 	if lines <= 0 {
 		lines = 100
 	}
 	if lines > 400 {
 		lines = 400
 	}
-	cli, _, err := p.connectSSH(ctx, node.SSHHost, node.SSHPort, node.SSHUser, sshPass)
+	cli, _, err := p.connectSSHWithCreds(ctx, node.SSHHost, node.SSHPort, node.SSHUser, creds)
 	if err != nil {
 		return "", err
 	}
@@ -1370,11 +1433,37 @@ func (p *Provisioner) FetchNodeServiceLogs(ctx context.Context, node db.ClusterV
 	needSudo := strings.TrimSpace(uidOut) != "0"
 	svcName := strings.TrimSpace(node.ServiceName)
 	if svcName == "" {
-		svcName = detectRemoteServiceName(ctx, cli, needSudo, sshPass, node.Role)
+		svcName = detectRemoteServiceName(ctx, cli, needSudo, creds.Password, node.Role)
 	}
-	out, err := runSSHCommand(ctx, cli, needSudo, sshPass, fmt.Sprintf("journalctl -u %s -n %d --no-pager 2>&1", shellQuote(svcName), lines))
+	out, err := runSSHCommand(ctx, cli, needSudo, creds.Password, fmt.Sprintf("journalctl -u %s -n %d --no-pager 2>&1", shellQuote(svcName), lines))
 	if err != nil && out == "" {
 		return "", err
 	}
 	return out, nil
+}
+
+// DecommissionNode stops and disables the AuroraPlay systemd service on the VPS and disables its env file.
+func (p *Provisioner) DecommissionNode(ctx context.Context, node db.ClusterVPSNode, creds SSHCredentials) (string, error) {
+	cli, _, err := p.connectSSHWithCreds(ctx, node.SSHHost, node.SSHPort, node.SSHUser, creds)
+	if err != nil {
+		return "", err
+	}
+	defer cli.Close()
+
+	uidOut, _ := runSSHCommand(ctx, cli, false, "", "id -u")
+	needSudo := strings.TrimSpace(uidOut) != "0"
+	svcName := strings.TrimSpace(node.ServiceName)
+	if svcName == "" {
+		svcName = detectRemoteServiceName(ctx, cli, needSudo, creds.Password, node.Role)
+	}
+	stopScript := fmt.Sprintf(`set -e
+systemctl disable --now %s 2>/dev/null || systemctl stop %s 2>/dev/null || true
+if [ -f /etc/tg-dirl/tg-dirl.env ]; then
+  mv -f /etc/tg-dirl/tg-dirl.env /etc/tg-dirl/tg-dirl.env.disabled
+fi
+`, shellQuote(svcName), shellQuote(svcName))
+	if _, rErr := runSSHCommand(ctx, cli, needSudo, creds.Password, stopScript); rErr != nil {
+		return svcName, rErr
+	}
+	return svcName, nil
 }

@@ -407,6 +407,7 @@ CREATE TABLE IF NOT EXISTS cluster_vps_nodes (
 	ssh_port INT NOT NULL DEFAULT 22,
 	ssh_user TEXT NOT NULL DEFAULT 'root',
 	encrypted_ssh_pass TEXT NOT NULL DEFAULT '',
+	encrypted_ssh_key TEXT NOT NULL DEFAULT '',
 	role TEXT NOT NULL DEFAULT 'hybrid',
 	service_name TEXT NOT NULL DEFAULT 'tg-dirl.service',
 	arch TEXT NOT NULL DEFAULT 'amd64',
@@ -439,7 +440,8 @@ CREATE TABLE IF NOT EXISTS tg_onboarding_jobs (
 	updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
-ALTER TABLE cluster_bot_tokens ADD COLUMN IF NOT EXISTS promo_status TEXT NOT NULL DEFAULT 'ready';`
+ALTER TABLE cluster_bot_tokens ADD COLUMN IF NOT EXISTS promo_status TEXT NOT NULL DEFAULT 'ready';
+ALTER TABLE cluster_vps_nodes ADD COLUMN IF NOT EXISTS encrypted_ssh_key TEXT NOT NULL DEFAULT '';`
 	_, err := s.pool.Exec(ctx, ddl)
 	return err
 }
