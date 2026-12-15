@@ -19,7 +19,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.unit.dp
 import androidx.compose.material3.Scaffold
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -33,8 +32,6 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
 import `in`.hxdev.auroraflix.data.download.OfflineStatus
 import `in`.hxdev.auroraflix.data.update.AppUpdateState
 import `in`.hxdev.auroraflix.di.AppContainer
@@ -105,18 +102,6 @@ class MainActivity : ComponentActivity() {
             val userPrefs by container.userPreferences.state.collectAsState()
             val updateUi by container.appUpdateManager.uiState.collectAsState()
 
-            DisposableEffect(this@MainActivity) {
-                val observer = LifecycleEventObserver { _, event ->
-                    if (event == Lifecycle.Event.ON_RESUME) {
-                        container.appUpdateManager.onHostResumed()
-                    }
-                }
-                this@MainActivity.lifecycle.addObserver(observer)
-                onDispose {
-                    this@MainActivity.lifecycle.removeObserver(observer)
-                }
-            }
-
             AuroraPlayTheme(themeId = userPrefs.themeId) {
                 val navController = rememberNavController()
                 val backStack by navController.currentBackStackEntryAsState()
@@ -161,7 +146,7 @@ class MainActivity : ComponentActivity() {
                 BackHandler(enabled = showSignOutDialog) {
                     showSignOutDialog = false
                 }
-                BackHandler(enabled = updateUi.dialogVisible && updateUi.status !is AppUpdateState.Downloading) {
+                BackHandler(enabled = updateUi.dialogVisible) {
                     container.appUpdateManager.dismissDialog(snooze = updateUi.status is AppUpdateState.Available)
                 }
 
@@ -466,10 +451,6 @@ class MainActivity : ComponentActivity() {
                         AppUpdateDialog(
                             uiState = updateUi,
                             onStartUpdate = { info -> container.appUpdateManager.startUpdateFlow(info) },
-                            onOpenPermissionSettings = { info, apk ->
-                                container.appUpdateManager.openInstallPermissionSettings(info, apk)
-                            },
-                            onCancelDownload = { container.appUpdateManager.cancelDownload() },
                             onDismiss = { snooze -> container.appUpdateManager.dismissDialog(snooze = snooze) },
                         )
                     }

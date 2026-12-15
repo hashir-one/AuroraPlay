@@ -3,7 +3,9 @@ package `in`.hxdev.auroraflix.player
 import `in`.hxdev.auroraflix.data.model.LiveChannelDto
 import `in`.hxdev.auroraflix.data.model.LiveStreamDto
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class LiveStreamHelperTest {
@@ -26,15 +28,28 @@ class LiveStreamHelperTest {
     }
 
     @Test
-    fun `pickNextFallbackStreamIndex steps cleanly through untried backups`() {
+    fun `pickInitialStreamIndex prefers HTTPS streams and detects disallowed cleartext`() {
+        val mixed = listOf(
+            LiveStreamDto(url = "http://cdn.example/live.m3u8"),
+            LiveStreamDto(url = "https://cdn2.example/live.m3u8"),
+        )
+        assertEquals(1, LiveStreamHelper.pickInitialStreamIndex(mixed))
+        assertTrue(LiveStreamHelper.isDisallowedCleartextUrl("http://cdn.example/live.m3u8"))
+        assertFalse(LiveStreamHelper.isDisallowedCleartextUrl("http://127.0.0.1:8080/live.m3u8"))
+        assertFalse(LiveStreamHelper.isDisallowedCleartextUrl("http://localhost:8080/live.m3u8"))
+        assertFalse(LiveStreamHelper.isDisallowedCleartextUrl("https://cdn2.example/live.m3u8"))
+    }
+
+    @Test
+    fun `pickNextFallbackStreamIndex steps cleanly through HTTPS backups first`() {
         val streams = listOf(
             LiveStreamDto(url = "https://cdn1/a.m3u8"),
-            LiveStreamDto(url = "https://cdn2/b.m3u8"),
+            LiveStreamDto(url = "http://cdn2/b.m3u8"),
             LiveStreamDto(url = "https://cdn3/c.m3u8"),
         )
-        assertEquals(1, LiveStreamHelper.pickNextFallbackStreamIndex(streams, 0, setOf(0)))
-        assertEquals(2, LiveStreamHelper.pickNextFallbackStreamIndex(streams, 1, setOf(0, 1)))
-        assertEquals(-1, LiveStreamHelper.pickNextFallbackStreamIndex(streams, 2, setOf(0, 1, 2)))
+        assertEquals(2, LiveStreamHelper.pickNextFallbackStreamIndex(streams, 0, setOf(0)))
+        assertEquals(1, LiveStreamHelper.pickNextFallbackStreamIndex(streams, 2, setOf(0, 2)))
+        assertEquals(-1, LiveStreamHelper.pickNextFallbackStreamIndex(streams, 1, setOf(0, 1, 2)))
     }
 
     @Test

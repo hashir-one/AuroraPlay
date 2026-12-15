@@ -708,7 +708,6 @@ fun MyProfileScreen(
                     val remoteVer = updateUi.latestKnownInfo?.appVersion?.trim().orEmpty()
                     val updateReady = remoteVer.isNotEmpty() &&
                         AppUpdateMath.compareAppVersions(remoteVer, BuildConfig.VERSION_NAME) > 0
-                    val isDownloadingUpdate = updateUi.status is AppUpdateState.Downloading
 
                     Column(
                         modifier = Modifier
@@ -740,10 +739,10 @@ fun MyProfileScreen(
                                     fontSize = 14.sp,
                                 )
                                 Text(
-                                    text = when {
-                                        isDownloadingUpdate -> "Downloading update package..."
-                                        updateReady -> "Update v$remoteVer available for in-app install"
-                                        else -> "Signed OTA updates verified via SHA-256"
+                                    text = if (updateReady) {
+                                        "Update v$remoteVer ready — download via browser"
+                                    } else {
+                                        "HTTPS releases with verified SHA-256 checksums"
                                     },
                                     color = if (updateReady) GoldBright else TextSecondary,
                                     fontSize = 12.sp,
@@ -753,7 +752,7 @@ fun MyProfileScreen(
                         AuroraGlossyButton(
                             enabled = !checkingUpdate,
                             onClick = {
-                                if (isDownloadingUpdate) {
+                                if (updateReady) {
                                     appUpdateManager.openUpdatePrompt()
                                     return@AuroraGlossyButton
                                 }
@@ -780,8 +779,7 @@ fun MyProfileScreen(
                             Text(
                                 text = when {
                                     checkingUpdate -> "Checking Server..."
-                                    isDownloadingUpdate -> "View Download Progress"
-                                    updateReady -> "Install Update v$remoteVer"
+                                    updateReady -> "Download Update v$remoteVer"
                                     else -> "Check for Updates"
                                 },
                                 fontWeight = FontWeight.Bold,

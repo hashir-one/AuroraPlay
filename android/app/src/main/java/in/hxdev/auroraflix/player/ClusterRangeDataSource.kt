@@ -142,8 +142,26 @@ object ClusterRangeMath {
             throw IOException("Segment Content-Length $contentLength exceeds limit $maxAllowedBytes")
         }
         stream.use { input ->
-            val hint = if (contentLength > 0L) minOf(contentLength.toInt(), 65_536) else minOf(maxAllowedBytes, 65_536)
-            val out = ByteArrayOutputStream(hint.coerceAtLeast(4096))
+            if (contentLength > 0L) {
+                val expectedLen = contentLength.toInt()
+                val exactBuf = ByteArray(expectedLen)
+                var total = 0
+                while (total < expectedLen) {
+                    if (shouldAbort?.invoke() == true || Thread.currentThread().isInterrupted) {
+                        throw InterruptedIOException("Segment read aborted")
+                    }
+                    val read = input.read(exactBuf, total, expectedLen - total)
+                    if (read < 0) break
+                    total += read
+                }
+                if (shouldAbort?.invoke() == true || Thread.currentThread().isInterrupted) {
+                    throw InterruptedIOException("Segment read aborted")
+                }
+                return if (total == expectedLen) exactBuf else exactBuf.copyOf(total)
+            }
+
+            val hint = minOf(maxAllowedBytes, 65_536).coerceAtLeast(4096)
+            val out = ByteArrayOutputStream(hint)
             val scratch = ByteArray(16 * 1024)
             var total = 0
             while (true) {
@@ -404,13 +422,13 @@ class ClusterRangeDataSource(
         }
     }
 
-    private data class ChunkSegment(
+    internal data class ChunkSegment(
         val bytes: ByteArray,
         val totalSize: Long,
         val servedOrigin: String? = null,
     )
 
-    private class ChunkTaskState {
+    internal class ChunkTaskState {
         private val lock = Any()
         private var settled = false
         private var result: ChunkSegment? = null
@@ -457,14 +475,52 @@ class ClusterRangeDataSource(
                 block(snapResult, snapFailure)
             }
         }
+
+        fun clearPayload() {
+            synchronized(lock) {
+                settled = true
+                result = null
+                failure = null
+                listener = null
+            }
+        }
+
+        internal fun hasRetainedResult(): Boolean = synchronized(lock) { result != null }
     }
 
-    private data class PrefetchHandle(
+    internal data class PrefetchHandle(
         val endInclusive: Long,
         val targetOrigin: String?,
         val future: Future<ChunkSegment>,
         val state: ChunkTaskState,
     )
+
+    internal object PrefetchMapOps {
+        fun popOnCacheHit(
+            futures: MutableMap<Long, PrefetchHandle>,
+            start: Long,
+        ) {
+            val handle = futures.remove(start) ?: return
+            handle.future.cancel(false)
+            handle.state.clearPayload()
+        }
+
+        fun pruneBehindCursor(
+            futures: MutableMap<Long, PrefetchHandle>,
+            cursorPos: Long,
+        ) {
+            if (futures.isEmpty()) return
+            val it = futures.entries.iterator()
+            while (it.hasNext()) {
+                val entry = it.next()
+                if (entry.value.endInclusive < cursorPos) {
+                    it.remove()
+                    entry.value.future.cancel(true)
+                    entry.value.state.clearPayload()
+                }
+            }
+        }
+    }
 
     private var currentUri: Uri? = null
     private var canonicalKey: String = ""
@@ -500,7 +556,10 @@ class ClusterRangeDataSource(
 
         activeCalls.forEach { it.cancel() }
         activeCalls.clear()
-        chunkFutures.values.forEach { it.future.cancel(true) }
+        chunkFutures.values.forEach {
+            it.future.cancel(true)
+            it.state.clearPayload()
+        }
         chunkFutures.clear()
         activeHedgeFutures.forEach { it.cancel(true) }
         activeHedgeFutures.clear()
@@ -828,6 +887,7 @@ class ClusterRangeDataSource(
     private fun scheduleLookahead(url: String, fromOffset: Long) {
         val gen = openGeneration.get()
         if (isAborted(gen)) return
+        PrefetchMapOps.pruneBehindCursor(chunkFutures, fromOffset)
         if (totalFileSize > 0L && fromOffset >= totalFileSize) return
 
         var cursor = fromOffset
@@ -837,11 +897,7 @@ class ClusterRangeDataSource(
 
             val start = cursor
             val end = nextSegmentEnd(start)
-            val alreadyCached = if ((start % ClusterRangeMath.STREAM_CHUNK_BYTES) == 0L) {
-                getCachedChunk(start) != null
-            } else {
-                false
-            }
+            val alreadyCached = findCachedSegmentForPos(start)?.let { (cs, _) -> cs == start } == true
             if (!alreadyCached && !chunkFutures.containsKey(start)) {
                 val selectedOrigin = factory.mirrorSelector.acquireBestOrigin(
                     primaryOrigin = primaryOrigin,
@@ -856,8 +912,12 @@ class ClusterRangeDataSource(
     private fun takeOrHedgeChunk(url: String, start: Long): ByteArray? {
         val gen = openGeneration.get()
         if (isAborted(gen)) return null
+        PrefetchMapOps.pruneBehindCursor(chunkFutures, start)
         findCachedSegmentForPos(start)?.let { (chunkStart, cached) ->
-            if (chunkStart == start) return cached
+            if (chunkStart == start) {
+                PrefetchMapOps.popOnCacheHit(chunkFutures, start)
+                return cached
+            }
         }
         val handle = chunkFutures.remove(start)
         if (handle != null) {
@@ -870,103 +930,110 @@ class ClusterRangeDataSource(
     }
 
     private fun awaitOrHedgeSegment(url: String, start: Long, primary: PrefetchHandle, gen: Long): ByteArray? {
-        if (isAborted(gen)) {
-            primary.future.cancel(true)
-            return null
-        }
-        // Patient soft deadline on solo Tier-1 node avoids premature overflow to Tier-2 on long-haul DCs.
-        val hedgeDelayMs = ClusterRangeMath.hedgeDelayMs(
-            isTier1Origin = factory.mirrorSelector.isTier1Origin(primary.targetOrigin),
-            tier1Count = factory.mirrorSelector.tier1Count(),
-        )
+        var hedgeHandleRef: PrefetchHandle? = null
         try {
-            val seg = primary.future.get(hedgeDelayMs, TimeUnit.MILLISECONDS)
-            if (seg.totalSize > 0L) totalFileSize = seg.totalSize
-            return if (seg.bytes.isEmpty() || isAborted(gen)) null else seg.bytes
-        } catch (_: TimeoutException) {
             if (isAborted(gen)) {
                 primary.future.cancel(true)
                 return null
             }
-        } catch (_: Exception) {
-            if (isAborted(gen)) return null
-            return fetchFallbackSegment(url, start, excludeOrigin = primary.targetOrigin, gen = gen)
-        }
-
-        // Slow/stalled primary: if an alternate mirror/origin is available, race both concurrently!
-        val primaryOriginKey = primary.targetOrigin
-        if (!factory.mirrorSelector.hasAlternateHost(primaryOrigin, primaryOriginKey)) {
-            return try {
-                val seg = primary.future.get()
+            // Patient soft deadline on solo Tier-1 node avoids premature overflow to Tier-2 on long-haul DCs.
+            val hedgeDelayMs = ClusterRangeMath.hedgeDelayMs(
+                isTier1Origin = factory.mirrorSelector.isTier1Origin(primary.targetOrigin),
+                tier1Count = factory.mirrorSelector.tier1Count(),
+            )
+            try {
+                val seg = primary.future.get(hedgeDelayMs, TimeUnit.MILLISECONDS)
                 if (seg.totalSize > 0L) totalFileSize = seg.totalSize
-                if (seg.bytes.isEmpty() || isAborted(gen)) null else seg.bytes
+                return if (seg.bytes.isEmpty() || isAborted(gen)) null else seg.bytes
+            } catch (_: TimeoutException) {
+                if (isAborted(gen)) {
+                    primary.future.cancel(true)
+                    return null
+                }
             } catch (_: Exception) {
-                if (isAborted(gen)) null else fetchFallbackSegment(url, start, excludeOrigin = null, gen = gen)
+                if (isAborted(gen)) return null
+                return fetchFallbackSegment(url, start, excludeOrigin = primary.targetOrigin, gen = gen)
             }
-        }
 
-        val altOrigin = factory.mirrorSelector.acquireBestOrigin(
-            primaryOrigin = primaryOrigin,
-            nowMs = System.currentTimeMillis(),
-            excludeOrigins = setOfNotNull(primaryOriginKey),
-        )
-        val hedgeHandle = submitChunkHandle(factory.hedgeExecutor, url, start, primary.endInclusive, altOrigin, gen)
-        activeHedgeFutures.add(hedgeHandle.future)
+            // Slow/stalled primary: if an alternate mirror/origin is available, race both concurrently!
+            val primaryOriginKey = primary.targetOrigin
+            if (!factory.mirrorSelector.hasAlternateHost(primaryOrigin, primaryOriginKey)) {
+                return try {
+                    val seg = primary.future.get()
+                    if (seg.totalSize > 0L) totalFileSize = seg.totalSize
+                    if (seg.bytes.isEmpty() || isAborted(gen)) null else seg.bytes
+                } catch (_: Exception) {
+                    if (isAborted(gen)) null else fetchFallbackSegment(url, start, excludeOrigin = null, gen = gen)
+                }
+            }
 
-        val winner = AtomicReference<ChunkSegment?>(null)
-        val winnerIsHedge = AtomicBoolean(false)
-        val latch = CountDownLatch(1)
-        activeLatches.add(latch)
-        val remainingWatchers = AtomicInteger(2)
+            val altOrigin = factory.mirrorSelector.acquireBestOrigin(
+                primaryOrigin = primaryOrigin,
+                nowMs = System.currentTimeMillis(),
+                excludeOrigins = setOfNotNull(primaryOriginKey),
+            )
+            val hedgeHandle = submitChunkHandle(factory.hedgeExecutor, url, start, primary.endInclusive, altOrigin, gen)
+            hedgeHandleRef = hedgeHandle
+            activeHedgeFutures.add(hedgeHandle.future)
 
-        fun attach(handle: PrefetchHandle, isHedge: Boolean) {
-            handle.state.onSettled { seg, _ ->
-                if (isHedge) activeHedgeFutures.remove(handle.future)
-                if (seg != null && !isAborted(gen) && (seg.bytes.isNotEmpty() || (totalFileSize > 0L && start >= totalFileSize))) {
-                    if (winner.compareAndSet(null, seg)) {
-                        winnerIsHedge.set(isHedge)
+            val winner = AtomicReference<ChunkSegment?>(null)
+            val winnerIsHedge = AtomicBoolean(false)
+            val latch = CountDownLatch(1)
+            activeLatches.add(latch)
+            val remainingWatchers = AtomicInteger(2)
+
+            fun attach(handle: PrefetchHandle, isHedge: Boolean) {
+                handle.state.onSettled { seg, _ ->
+                    if (isHedge) activeHedgeFutures.remove(handle.future)
+                    if (seg != null && !isAborted(gen) && (seg.bytes.isNotEmpty() || (totalFileSize > 0L && start >= totalFileSize))) {
+                        if (winner.compareAndSet(null, seg)) {
+                            winnerIsHedge.set(isHedge)
+                            latch.countDown()
+                        }
+                    }
+                    if (remainingWatchers.decrementAndGet() == 0) {
                         latch.countDown()
                     }
                 }
-                if (remainingWatchers.decrementAndGet() == 0) {
-                    latch.countDown()
-                }
             }
-        }
 
-        attach(primary, isHedge = false)
-        attach(hedgeHandle, isHedge = true)
+            attach(primary, isHedge = false)
+            attach(hedgeHandle, isHedge = true)
 
-        try {
-            latch.await(18L, TimeUnit.SECONDS)
-        } catch (_: InterruptedException) {
-            Thread.currentThread().interrupt()
-        } finally {
-            activeLatches.remove(latch)
-            activeHedgeFutures.remove(hedgeHandle.future)
-        }
+            try {
+                latch.await(18L, TimeUnit.SECONDS)
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+            } finally {
+                activeLatches.remove(latch)
+                activeHedgeFutures.remove(hedgeHandle.future)
+            }
 
-        if (isAborted(gen)) {
+            if (isAborted(gen)) {
+                primary.future.cancel(true)
+                hedgeHandle.future.cancel(true)
+                return null
+            }
+
+            val result = winner.get()
+            if (result != null) {
+                if (winnerIsHedge.get()) {
+                    primary.future.cancel(true)
+                    factory.mirrorSelector.recordHedgeLoss(primaryOriginKey, System.currentTimeMillis())
+                } else {
+                    hedgeHandle.future.cancel(true)
+                }
+                if (result.totalSize > 0L) totalFileSize = result.totalSize
+                return if (result.bytes.isEmpty()) null else result.bytes
+            }
+
             primary.future.cancel(true)
             hedgeHandle.future.cancel(true)
-            return null
+            return if (isAborted(gen)) null else fetchFallbackSegment(url, start, excludeOrigin = primaryOriginKey, gen = gen)
+        } finally {
+            primary.state.clearPayload()
+            hedgeHandleRef?.state?.clearPayload()
         }
-
-        val result = winner.get()
-        if (result != null) {
-            if (winnerIsHedge.get()) {
-                primary.future.cancel(true)
-                factory.mirrorSelector.recordHedgeLoss(primaryOriginKey, System.currentTimeMillis())
-            } else {
-                hedgeHandle.future.cancel(true)
-            }
-            if (result.totalSize > 0L) totalFileSize = result.totalSize
-            return if (result.bytes.isEmpty()) null else result.bytes
-        }
-
-        primary.future.cancel(true)
-        hedgeHandle.future.cancel(true)
-        return if (isAborted(gen)) null else fetchFallbackSegment(url, start, excludeOrigin = primaryOriginKey, gen = gen)
     }
 
     private fun fetchFallbackSegment(url: String, start: Long, excludeOrigin: String?, gen: Long): ByteArray? {

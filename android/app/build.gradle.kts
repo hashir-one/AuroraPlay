@@ -15,8 +15,8 @@ android {
         applicationId = "in.hxdev.auroraflix"
         minSdk = 26
         targetSdk = 35
-        versionCode = 14
-        versionName = "1.1.3"
+        versionCode = 16
+        versionName = "1.1.5"
 
         buildConfigField("String", "DEFAULT_SERVER_URL", "\"https://oracle.hxdev.in\"")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
@@ -32,6 +32,8 @@ android {
                 storePassword = props.getProperty("storePassword")
                 keyAlias = props.getProperty("keyAlias")
                 keyPassword = props.getProperty("keyPassword")
+                enableV2Signing = true
+                enableV3Signing = true
             }
         }
     }
@@ -41,7 +43,8 @@ android {
             if (keystorePropsFile.exists()) {
                 signingConfig = signingConfigs.getByName("release")
             }
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"

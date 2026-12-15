@@ -1,17 +1,10 @@
 package `in`.hxdev.auroraflix.data.update
 
-import java.io.File
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
-import org.junit.Rule
 import org.junit.Test
-import org.junit.rules.TemporaryFolder
 
 class AppUpdateManagerTest {
-    @get:Rule
-    val tempFolder = TemporaryFolder()
-
     @Test
     fun compareAppVersionsHandlesSemverAndPrefixes() {
         assertTrue(AppUpdateMath.compareAppVersions("1.0.8", "1.0.7") > 0)
@@ -46,22 +39,5 @@ class AppUpdateManagerTest {
                 "1.0.8",
             ),
         )
-    }
-
-    @Test
-    fun verifyFileIntegrityAndApkMagicChecksDigestAndSize() {
-        val validApk: File = tempFolder.newFile("AuroraPlay-v1.0.8.apk")
-        validApk.writeBytes(byteArrayOf('P'.code.toByte(), 'K'.code.toByte(), 3, 4, 10, 20, 30, 40))
-
-        val expectedSha = AppUpdateMath.computeSha256Hex(validApk)
-        assertEquals(64, expectedSha.length)
-        assertTrue(AppUpdateMath.isApkArchive(validApk))
-        assertTrue(AppUpdateMath.verifyFileIntegrity(validApk, expectedSha.uppercase(), validApk.length()))
-        assertFalse(AppUpdateMath.verifyFileIntegrity(validApk, expectedSha, validApk.length() + 1L))
-        assertFalse(AppUpdateMath.verifyFileIntegrity(validApk, "0".repeat(64), validApk.length()))
-
-        val htmlErrorFile: File = tempFolder.newFile("bad.apk")
-        htmlErrorFile.writeText("<html>502 Bad Gateway</html>")
-        assertFalse(AppUpdateMath.isApkArchive(htmlErrorFile))
     }
 }

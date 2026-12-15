@@ -16,7 +16,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -26,7 +25,6 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -46,26 +44,19 @@ import `in`.hxdev.auroraflix.data.update.AppUpdateUiState
 import `in`.hxdev.auroraflix.ui.theme.GoldBorder
 import `in`.hxdev.auroraflix.ui.theme.GoldBright
 import `in`.hxdev.auroraflix.ui.theme.GoldDeep
-import `in`.hxdev.auroraflix.ui.theme.GoldPrimary
 import `in`.hxdev.auroraflix.ui.theme.StatusDanger
-import `in`.hxdev.auroraflix.ui.theme.StatusEmerald
 import `in`.hxdev.auroraflix.ui.theme.TextPrimary
 import `in`.hxdev.auroraflix.ui.theme.TextSecondary
 import `in`.hxdev.auroraflix.util.formatFileSize
-import java.io.File
 
 @Composable
 fun AppUpdateDialog(
     uiState: AppUpdateUiState,
     onStartUpdate: (AppInfoResponse) -> Unit,
-    onOpenPermissionSettings: (AppInfoResponse, File) -> Unit,
-    onCancelDownload: () -> Unit,
     onDismiss: (snooze: Boolean) -> Unit,
 ) {
     val visible = uiState.dialogVisible && (
         uiState.status is AppUpdateState.Available ||
-            uiState.status is AppUpdateState.Downloading ||
-            uiState.status is AppUpdateState.PermissionRequired ||
             uiState.status is AppUpdateState.Error
         )
 
@@ -82,7 +73,6 @@ fun AppUpdateDialog(
     ) {
         val cardShape = RoundedCornerShape(22.dp)
         val status = uiState.status
-        val canBackdropDismiss = status !is AppUpdateState.Downloading
 
         Box(
             modifier = Modifier
@@ -91,11 +81,7 @@ fun AppUpdateDialog(
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
-                    onClick = {
-                        if (canBackdropDismiss) {
-                            onDismiss(status is AppUpdateState.Available)
-                        }
-                    },
+                    onClick = { onDismiss(status is AppUpdateState.Available) },
                 )
                 .padding(24.dp),
             contentAlignment = Alignment.Center,
@@ -131,10 +117,9 @@ fun AppUpdateDialog(
                 when (status) {
                     is AppUpdateState.Available -> {
                         val info = status.info
-                        val readyOnDisk = status.downloadedFile != null
                         UpdateHeaderRow(
-                            eyebrow = if (readyOnDisk) "READY TO INSTALL" else "UPDATE AVAILABLE",
-                            eyebrowColor = if (readyOnDisk) StatusEmerald else GoldBright,
+                            eyebrow = "UPDATE AVAILABLE",
+                            eyebrowColor = GoldBright,
                             badge = "v${BuildConfig.VERSION_NAME} → v${info.appVersion}",
                         )
                         Text(
@@ -145,9 +130,10 @@ fun AppUpdateDialog(
                         )
                         val metaLine = buildString {
                             if (info.apkSize > 0L) append("Package: ${formatFileSize(info.apkSize)}")
-                            if (readyOnDisk) {
+                            val shortSha = info.apkSha256.trim().take(12)
+                            if (shortSha.isNotEmpty()) {
                                 if (isNotEmpty()) append(" • ")
-                                append("SHA-256 Verified")
+                                append("SHA-256: $shortSha…")
                             }
                         }
                         if (metaLine.isNotEmpty()) {
@@ -165,13 +151,18 @@ fun AppUpdateDialog(
                         ) {
                             Text(
                                 text = info.releaseNotes.ifBlank {
-                                    "Includes the latest streaming engine optimizations, reliability fixes, and UI enhancements."
+                                    "Includes the latest streaming engine optimizations, security hardening, and UI enhancements."
                                 },
                                 color = TextSecondary,
                                 fontSize = 13.sp,
                                 lineHeight = 19.sp,
                             )
                         }
+                        Text(
+                            text = "Opens the signed HTTPS installer package in your browser.",
+                            color = TextSecondary,
+                            fontSize = 11.sp,
+                        )
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -191,125 +182,9 @@ fun AppUpdateDialog(
                                 modifier = Modifier.weight(1.35f),
                             ) {
                                 Text(
-                                    text = if (readyOnDisk) "Install Now" else "Update Now",
+                                    text = "Download Update",
                                     fontWeight = FontWeight.Bold,
                                 )
-                            }
-                        }
-                    }
-
-                    is AppUpdateState.Downloading -> {
-                        val info = status.info
-                        val hasTotal = status.totalBytes > 0L
-                        val fraction = if (hasTotal) {
-                            (status.downloadedBytes.toFloat() / status.totalBytes.toFloat()).coerceIn(0f, 1f)
-                        } else {
-                            0f
-                        }
-                        val pct = (fraction * 100f).toInt()
-                        UpdateHeaderRow(
-                            eyebrow = "DOWNLOADING UPDATE",
-                            eyebrowColor = GoldBright,
-                            badge = "v${info.appVersion}",
-                        )
-                        Text(
-                            text = "Fetching verified AuroraPlay APK...",
-                            color = TextPrimary,
-                            fontSize = 17.sp,
-                            fontWeight = FontWeight.Bold,
-                        )
-                        if (hasTotal) {
-                            LinearProgressIndicator(
-                                progress = { fraction },
-                                color = GoldPrimary,
-                                trackColor = Color(0x29FFFFFF),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(7.dp)
-                                    .clip(RoundedCornerShape(50)),
-                            )
-                        } else {
-                            LinearProgressIndicator(
-                                color = GoldPrimary,
-                                trackColor = Color(0x29FFFFFF),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(7.dp)
-                                    .clip(RoundedCornerShape(50)),
-                            )
-                        }
-                        val progressText = if (hasTotal) {
-                            "${formatFileSize(status.downloadedBytes)} / ${formatFileSize(status.totalBytes)} ($pct%)"
-                        } else {
-                            "Downloaded ${formatFileSize(status.downloadedBytes)}"
-                        }
-                        Text(progressText, color = GoldBright, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                        Text(
-                            text = "SHA-256 checksum is verified automatically before launching Android installer.",
-                            color = TextSecondary,
-                            fontSize = 12.sp,
-                        )
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            OutlinedButton(
-                                onClick = onCancelDownload,
-                                border = BorderStroke(1.dp, StatusDanger.copy(alpha = 0.65f)),
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier.weight(1f).height(44.dp),
-                            ) {
-                                Text("Cancel", color = StatusDanger, fontWeight = FontWeight.SemiBold)
-                            }
-                            OutlinedButton(
-                                onClick = { onDismiss(false) },
-                                border = BorderStroke(1.dp, GoldBorder),
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier.weight(1f).height(44.dp),
-                            ) {
-                                Text("Hide", color = TextPrimary, fontWeight = FontWeight.SemiBold)
-                            }
-                        }
-                    }
-
-                    is AppUpdateState.PermissionRequired -> {
-                        UpdateHeaderRow(
-                            eyebrow = "PERMISSION NEEDED",
-                            eyebrowColor = GoldBright,
-                            badge = "v${status.info.appVersion} Verified",
-                        )
-                        Text(
-                            text = "Allow App Update Installs",
-                            color = TextPrimary,
-                            fontSize = 18.sp,
-                            fontWeight = FontWeight.Bold,
-                        )
-                        Text(
-                            text = "Android requires a one-time 'Install unknown apps' permission for AuroraPlay to install updates directly. Enable it in Settings and return to continue automatically.",
-                            color = TextSecondary,
-                            fontSize = 13.sp,
-                            lineHeight = 19.sp,
-                        )
-                        Spacer(Modifier.height(2.dp))
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            OutlinedButton(
-                                onClick = { onDismiss(false) },
-                                border = BorderStroke(1.dp, GoldBorder),
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier.weight(1f).height(44.dp),
-                            ) {
-                                Text("Later", color = TextSecondary, fontWeight = FontWeight.SemiBold)
-                            }
-                            AuroraGlossyButton(
-                                onClick = { onOpenPermissionSettings(status.info, status.apkFile) },
-                                height = 44.dp,
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier.weight(1.35f),
-                            ) {
-                                Text("Open Settings", fontWeight = FontWeight.Bold)
                             }
                         }
                     }

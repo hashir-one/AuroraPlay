@@ -5,6 +5,7 @@ import `in`.hxdev.auroraflix.data.local.THEME_CRIMSON
 import `in`.hxdev.auroraflix.data.local.THEME_CYAN
 import `in`.hxdev.auroraflix.data.local.THEME_GOLD
 import `in`.hxdev.auroraflix.player.ByteBoundedChunkCache
+import `in`.hxdev.auroraflix.player.ClusterRangeDataSource
 import `in`.hxdev.auroraflix.player.ClusterRangeMath
 import `in`.hxdev.auroraflix.player.MirrorHostSelector
 import `in`.hxdev.auroraflix.player.MultiTapSeekCalculator
@@ -13,7 +14,9 @@ import `in`.hxdev.auroraflix.util.buildAudioTrackDisplayLabel
 import `in`.hxdev.auroraflix.util.formatDurationMs
 import `in`.hxdev.auroraflix.util.formatFileSize
 import `in`.hxdev.auroraflix.util.normalizeServerUrl
+import java.util.concurrent.CompletableFuture
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -277,5 +280,71 @@ class ClusterRangeMathTest {
         val restored = selector.acquireBestOrigin("https://oracle.hxdev.in", tHedge + 35_100L)
         assertEquals("https://node3.hxdev.in", restored)
         selector.releaseInflight(restored)
+    }
+
+    @Test
+    fun boundedSegmentReaderReadsExact2MiBAndHandlesShortEofCleanly() {
+        val exactLen = ClusterRangeMath.STREAM_CHUNK_BYTES.toInt()
+        val payload = ByteArray(exactLen) { i -> (i and 0x7F).toByte() }
+        val exact = ClusterRangeMath.readBoundedSegment(
+            stream = payload.inputStream(),
+            statusCode = 206,
+            contentLength = exactLen.toLong(),
+            maxAllowedBytes = exactLen,
+            expectPartial = true,
+        )
+        assertEquals(exactLen, exact.size)
+        assertEquals(payload[0], exact[0])
+        assertEquals(payload[exactLen - 1], exact[exactLen - 1])
+
+        val truncated = ClusterRangeMath.readBoundedSegment(
+            stream = byteArrayOf(1, 2, 3, 4).inputStream(),
+            statusCode = 206,
+            contentLength = 16L,
+            maxAllowedBytes = 64,
+            expectPartial = true,
+        )
+        assertEquals(4, truncated.size)
+        assertEquals(4.toByte(), truncated[3])
+    }
+
+    @Test
+    fun prefetchMapOpsClearsCompletedPayloadsOnCacheHitAndCursorAdvance() {
+        val futures = HashMap<Long, ClusterRangeDataSource.PrefetchHandle>()
+        fun makeHandle(endInclusive: Long, settledNow: Boolean): ClusterRangeDataSource.PrefetchHandle {
+            val st = ClusterRangeDataSource.ChunkTaskState()
+            val seg = ClusterRangeDataSource.ChunkSegment(ByteArray(128), 10_000_000L, "https://node3.hxdev.in")
+            if (settledNow) st.complete(seg)
+            return ClusterRangeDataSource.PrefetchHandle(
+                endInclusive = endInclusive,
+                targetOrigin = "https://node3.hxdev.in",
+                future = CompletableFuture.completedFuture(seg),
+                state = st,
+            )
+        }
+
+        val h0 = makeHandle(2_097_151L, settledNow = true)
+        val h1 = makeHandle(4_194_303L, settledNow = true)
+        val h2 = makeHandle(6_291_455L, settledNow = false)
+        futures[0L] = h0
+        futures[2_097_152L] = h1
+        futures[4_194_304L] = h2
+
+        // Cache hit on chunk 2M must remove it from futures and release its retained ByteArray.
+        assertTrue(h1.state.hasRetainedResult())
+        ClusterRangeDataSource.PrefetchMapOps.popOnCacheHit(futures, 2_097_152L)
+        assertFalse(futures.containsKey(2_097_152L))
+        assertFalse(h1.state.hasRetainedResult())
+
+        // Advancing cursor past h0 prunes h0 while keeping active future h2 untouched.
+        ClusterRangeDataSource.PrefetchMapOps.pruneBehindCursor(futures, 2_097_152L)
+        assertFalse(futures.containsKey(0L))
+        assertFalse(h0.state.hasRetainedResult())
+        assertTrue(futures.containsKey(4_194_304L))
+
+        // Late completion after cancellation/clear must not re-attach a retained payload.
+        ClusterRangeDataSource.PrefetchMapOps.popOnCacheHit(futures, 4_194_304L)
+        h2.state.complete(ClusterRangeDataSource.ChunkSegment(ByteArray(128), 10_000_000L))
+        assertFalse(h2.state.hasRetainedResult())
     }
 }

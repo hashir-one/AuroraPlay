@@ -179,7 +179,9 @@ fun LivePlayerScreen(
     }
     var isFavorite by remember(channel?.channelId) { mutableStateOf(channel?.isFavorite == true) }
 
-    var streamIndex by remember(channelId) { mutableIntStateOf(0) }
+    var streamIndex by remember(channelId) {
+        mutableIntStateOf(LiveStreamHelper.pickInitialStreamIndex(channel?.streams.orEmpty()))
+    }
     val failedStreamIndices = remember(channelId) { mutableStateListOf<Int>() }
     var failoverBanner by remember { mutableStateOf<String?>(null) }
 
@@ -250,7 +252,9 @@ fun LivePlayerScreen(
                     if (resp.items.isNotEmpty()) {
                         sessionStore.setChannels(resp.items)
                         channelsList = resp.items
-                        channel = resp.items.firstOrNull { it.channelId == channelId } ?: resp.items.firstOrNull()
+                        val restored = resp.items.firstOrNull { it.channelId == channelId } ?: resp.items.firstOrNull()
+                        channel = restored
+                        streamIndex = LiveStreamHelper.pickInitialStreamIndex(restored?.streams.orEmpty())
                     }
                 }
         }
@@ -287,6 +291,25 @@ fun LivePlayerScreen(
         }
         val safeIdx = streamIndex.coerceIn(0, streams.lastIndex)
         val st = streams[safeIdx]
+        if (LiveStreamHelper.isDisallowedCleartextUrl(st.url)) {
+            if (safeIdx !in failedStreamIndices) {
+                failedStreamIndices.add(safeIdx)
+            }
+            val nextIdx = LiveStreamHelper.pickNextFallbackStreamIndex(
+                streams = streams,
+                currentIndex = safeIdx,
+                attemptedIndices = failedStreamIndices.toSet(),
+            )
+            if (nextIdx >= 0 && !LiveStreamHelper.isDisallowedCleartextUrl(streams[nextIdx].url)) {
+                failoverBanner = "Skipping non-HTTPS source ${safeIdx + 1} — trying ${nextIdx + 1}/${streams.size}..."
+                streamIndex = nextIdx
+            } else {
+                buffering = false
+                exoPlayer.stop()
+                errorMsg = "Broadcaster uses unencrypted HTTP (disabled by HTTPS security policy). Tap VLC below to open externally."
+            }
+            return@LaunchedEffect
+        }
         errorMsg = null
         buffering = true
 
@@ -407,8 +430,9 @@ fun LivePlayerScreen(
 
     fun zapRelative(delta: Int) {
         val nextId = LiveStreamHelper.adjacentChannelId(channelsList, channelId, delta) ?: return
+        val nextCh = sessionStore.findChannel(nextId) ?: channelsList.firstOrNull { it.channelId == nextId }
         failedStreamIndices.clear()
-        streamIndex = 0
+        streamIndex = LiveStreamHelper.pickInitialStreamIndex(nextCh?.streams.orEmpty())
         channelId = nextId
         activeSheet = LiveSheetType.NONE
         hudInteractionTick++
@@ -416,7 +440,7 @@ fun LivePlayerScreen(
 
     fun switchToChannel(target: LiveChannelDto) {
         failedStreamIndices.clear()
-        streamIndex = 0
+        streamIndex = LiveStreamHelper.pickInitialStreamIndex(target.streams)
         channelId = target.channelId
         channel = target
         activeSheet = LiveSheetType.NONE

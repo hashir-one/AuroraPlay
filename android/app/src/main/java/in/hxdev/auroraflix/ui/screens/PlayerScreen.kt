@@ -256,6 +256,7 @@ fun PlayerScreen(
     var nextCountdownSec by remember { mutableIntStateOf(8) }
     val failedEditionIds = remember { mutableStateListOf<Int>() }
     var autoFallbackAttempted by remember { mutableStateOf(false) }
+    var autoOomRetriedForMsg by remember(currentMsgId) { mutableStateOf(false) }
 
     var showExitConfirm by remember { mutableStateOf(false) }
     var wasPlayingBeforeExitPrompt by remember { mutableStateOf(false) }
@@ -512,8 +513,21 @@ fun PlayerScreen(
 
             override fun onPlayerError(error: PlaybackException) {
                 buffering = false
-                if (error.cause is OutOfMemoryError || error.cause?.cause is OutOfMemoryError) {
+                val isOomErr = error.cause is OutOfMemoryError || error.cause?.cause is OutOfMemoryError
+                if (isOomErr) {
                     (dataSourceFactory as? ClusterRangeDataSource.Factory)?.clearCache()
+                    if (!autoOomRetriedForMsg) {
+                        autoOomRetriedForMsg = true
+                        val keepPos = exoPlayer.currentPosition.coerceAtLeast(0L)
+                        errorMsg = null
+                        buffering = true
+                        if (keepPos > 2000L) {
+                            exoPlayer.seekTo(keepPos)
+                        }
+                        exoPlayer.prepare()
+                        exoPlayer.playWhenReady = true
+                        return
+                    }
                 }
                 val failedId = latestActiveFile?.msgId ?: currentMsgId
                 if (failedId > 0 && failedId !in failedEditionIds) {
@@ -1070,6 +1084,7 @@ fun PlayerScreen(
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Button(
                         onClick = {
+                            autoOomRetriedForMsg = false
                             (dataSourceFactory as? ClusterRangeDataSource.Factory)?.clearCache()
                             errorMsg = null
                             buffering = true
