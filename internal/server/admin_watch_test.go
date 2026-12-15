@@ -927,8 +927,8 @@ func TestAuroraPlayPublicHomeAndAPKDelivery(t *testing.T) {
 	homeRes2, _ := ts.Client().Do(homeReq2)
 	homeRaw2, _ := io.ReadAll(homeRes2.Body)
 	_ = homeRes2.Body.Close()
-	if !strings.Contains(string(homeRaw2), "/download/auroraplay-setup.exe") || !strings.Contains(string(homeRaw2), "Windows App") {
-		t.Fatalf("expected Windows desktop download CTA in homepage HTML")
+	if !strings.Contains(string(homeRaw2), "/download/auroraplay-setup.exe?v=1.0.2") || !strings.Contains(string(homeRaw2), "Windows App") {
+		t.Fatalf("expected versioned Windows desktop download CTA in homepage HTML")
 	}
 
 	infoRes2, _ := ts.Client().Get(ts.URL + "/api/app/info")

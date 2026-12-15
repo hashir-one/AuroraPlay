@@ -360,22 +360,7 @@ func (s *Server) handleRoot(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 
-		rel, hasAPK, _ := s.inspectAPKAvailability()
-		var apkDLURL, apkSizeTxt string
-		if hasAPK {
-			apkDLURL = "/download/auroraplay.apk"
-			if rel.Size > 0 {
-				apkSizeTxt = fmt.Sprintf("%.1f MB", float64(rel.Size)/(1024*1024))
-			}
-		}
-		dRel, hasDesktop, _ := s.inspectDesktopAvailability()
-		var desktopDLURL, desktopSizeTxt string
-		if hasDesktop {
-			desktopDLURL = "/download/auroraplay-setup.exe"
-			if dRel.Size > 0 {
-				desktopSizeTxt = fmt.Sprintf("%.1f MB", float64(dRel.Size)/(1024*1024))
-			}
-		}
+		dl := s.resolvePublicClientDownloads()
 
 		stats, pubItems, healthyBots, clusterNodes := s.gatherPublicSnapshot(r.Context(), r)
 
@@ -387,16 +372,16 @@ func (s *Server) handleRoot(w http.ResponseWriter, r *http.Request) {
 			ServerOrigin:        origin,
 			BotUsername:         botUser,
 			TelegramBotURL:      tgURL,
-			AppVersion:          rel.Version,
-			APKDownloadURL:      apkDLURL,
-			APKSizeText:         apkSizeTxt,
-			APKSHA256:           rel.SHA256,
-			ReleaseNotes:        rel.ReleaseNotes,
-			DesktopVersion:      dRel.Version,
-			DesktopDownloadURL:  desktopDLURL,
-			DesktopSizeText:     desktopSizeTxt,
-			DesktopSHA256:       dRel.SHA256,
-			DesktopReleaseNotes: dRel.ReleaseNotes,
+			AppVersion:          dl.apkRel.Version,
+			APKDownloadURL:      dl.apkDLURL,
+			APKSizeText:         dl.apkSizeTxt,
+			APKSHA256:           dl.apkRel.SHA256,
+			ReleaseNotes:        dl.apkRel.ReleaseNotes,
+			DesktopVersion:      dl.desktopRel.Version,
+			DesktopDownloadURL:  dl.desktopDLURL,
+			DesktopSizeText:     dl.desktopSizeTxt,
+			DesktopSHA256:       dl.desktopRel.SHA256,
+			DesktopReleaseNotes: dl.desktopRel.ReleaseNotes,
 			MoviesCount:         formatIntWithCommas(stats.Movies),
 			SeriesCount:         formatIntWithCommas(stats.Series),
 			IndexedFiles:        formatIntWithCommas(stats.IndexedFiles),

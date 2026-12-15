@@ -58,16 +58,7 @@ func (s *Server) handleWatch(w http.ResponseWriter, r *http.Request) {
 			tgURL = "https://t.me/" + url.PathEscape(botUser) + "?start=app"
 		}
 	}
-	rel, hasAPK, _ := s.inspectAPKAvailability()
-	apkDLURL := ""
-	if hasAPK {
-		apkDLURL = "/download/auroraplay.apk"
-	}
-	dRel, hasDesktop, _ := s.inspectDesktopAvailability()
-	desktopDLURL := ""
-	if hasDesktop {
-		desktopDLURL = "/download/auroraplay-setup.exe"
-	}
+	dl := s.resolvePublicClientDownloads()
 
 	rendered := web.RenderWatchHTML(web.WatchViewData{
 		BrandName:          s.cfg.GetBrandName(),
@@ -83,10 +74,10 @@ func (s *Server) handleWatch(w http.ResponseWriter, r *http.Request) {
 		DownloadURL:        downloadURL,
 		M3UURL:             m3uURL,
 		BackSearchURL:      "/",
-		APKDownloadURL:     apkDLURL,
-		AppVersion:         rel.Version,
-		DesktopDownloadURL: desktopDLURL,
-		DesktopVersion:     dRel.Version,
+		APKDownloadURL:     dl.apkDLURL,
+		AppVersion:         dl.apkRel.Version,
+		DesktopDownloadURL: dl.desktopDLURL,
+		DesktopVersion:     dl.desktopRel.Version,
 		TelegramBotURL:     tgURL,
 		BotUsername:        botUser,
 		IsVideo:            isVideo,

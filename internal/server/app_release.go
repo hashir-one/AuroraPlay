@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -178,6 +179,44 @@ func (s *Server) handleDesktopSetupDownload(w http.ResponseWriter, r *http.Reque
 		notPublishedMsg: "AuroraPlay Windows Desktop installer has not been published yet.",
 		unavailableMsg:  "AuroraPlay Windows Desktop installer unavailable.",
 	})
+}
+
+type publicClientDownloads struct {
+	apkRel         config.AppReleaseInfo
+	apkDLURL       string
+	apkSizeTxt     string
+	desktopRel     config.AppReleaseInfo
+	desktopDLURL   string
+	desktopSizeTxt string
+}
+
+func appendVersionQuery(basePath, ver string) string {
+	v := strings.TrimSpace(ver)
+	if v == "" {
+		return basePath
+	}
+	return basePath + "?v=" + url.QueryEscape(v)
+}
+
+func (s *Server) resolvePublicClientDownloads() publicClientDownloads {
+	var out publicClientDownloads
+	apkRel, hasAPK, _ := s.inspectAPKAvailability()
+	out.apkRel = apkRel
+	if hasAPK {
+		out.apkDLURL = appendVersionQuery("/download/auroraplay.apk", apkRel.Version)
+		if apkRel.Size > 0 {
+			out.apkSizeTxt = fmt.Sprintf("%.1f MB", float64(apkRel.Size)/(1024*1024))
+		}
+	}
+	dRel, hasDesktop, _ := s.inspectDesktopAvailability()
+	out.desktopRel = dRel
+	if hasDesktop {
+		out.desktopDLURL = appendVersionQuery("/download/auroraplay-setup.exe", dRel.Version)
+		if dRel.Size > 0 {
+			out.desktopSizeTxt = fmt.Sprintf("%.1f MB", float64(dRel.Size)/(1024*1024))
+		}
+	}
+	return out
 }
 
 func (s *Server) serveReleaseBinaryDownload(w http.ResponseWriter, r *http.Request, spec releaseBinaryDownloadSpec) {

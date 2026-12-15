@@ -366,32 +366,17 @@ func (s *Server) handleTitlePage(w http.ResponseWriter, r *http.Request) {
 			tgURL = "https://t.me/" + url.PathEscape(botUser) + "?start=app"
 		}
 	}
-	rel, hasAPK, _ := s.inspectAPKAvailability()
-	var apkDLURL, apkSizeTxt string
-	if hasAPK {
-		apkDLURL = "/download/auroraplay.apk"
-		if rel.Size > 0 {
-			apkSizeTxt = fmt.Sprintf("%.1f MB", float64(rel.Size)/(1024*1024))
-		}
-	}
-	dRel, hasDesktop, _ := s.inspectDesktopAvailability()
-	var desktopDLURL, desktopSizeTxt string
-	if hasDesktop {
-		desktopDLURL = "/download/auroraplay-setup.exe"
-		if dRel.Size > 0 {
-			desktopSizeTxt = fmt.Sprintf("%.1f MB", float64(dRel.Size)/(1024*1024))
-		}
-	}
+	dl := s.resolvePublicClientDownloads()
 
 	rendered := web.RenderTitleHTML(web.TitleViewData{
 		BrandName:          s.cfg.GetBrandName(),
 		ServerOrigin:       s.requestBaseURL(r),
-		AppVersion:         rel.Version,
-		APKDownloadURL:     apkDLURL,
-		APKSizeText:        apkSizeTxt,
-		DesktopVersion:     dRel.Version,
-		DesktopDownloadURL: desktopDLURL,
-		DesktopSizeText:    desktopSizeTxt,
+		AppVersion:         dl.apkRel.Version,
+		APKDownloadURL:     dl.apkDLURL,
+		APKSizeText:        dl.apkSizeTxt,
+		DesktopVersion:     dl.desktopRel.Version,
+		DesktopDownloadURL: dl.desktopDLURL,
+		DesktopSizeText:    dl.desktopSizeTxt,
 		TelegramBotURL:     tgURL,
 		BotUsername:        botUser,
 		Title:              summary,
