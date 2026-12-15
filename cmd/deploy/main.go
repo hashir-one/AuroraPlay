@@ -628,6 +628,8 @@ func purgeCloudflareCache(ctx context.Context, client *http.Client, apiBase, zon
 	payload, _ := json.Marshal(map[string]any{
 		"files": []string{
 			base + "/",
+			base + "/downloads",
+			base + "/apps",
 			base + "/download/auroraplay.apk",
 			base + "/download/auroraflix.apk",
 			base + "/download/app",
@@ -711,29 +713,29 @@ func verifyLiveDeploy(ctx context.Context, client *http.Client, serverURL, publi
 		return fmt.Errorf("HEAD %s mismatch: status=%d length=%d want=%d", dlPath, dlRes.StatusCode, dlRes.ContentLength, art.Size)
 	}
 
-	// 3. Check public download page HTML renders new version (or short SHA-256 for APK)
-	htmlReq, _ := http.NewRequestWithContext(ctx, http.MethodGet, publicURL+"/", nil)
+	// 3. Check public downloads page HTML renders new version (or short SHA-256 for APK)
+	htmlReq, _ := http.NewRequestWithContext(ctx, http.MethodGet, publicURL+"/downloads", nil)
 	htmlReq.Header.Set("Accept", "text/html,application/xhtml+xml")
 	htmlRes, err := client.Do(htmlReq)
 	if err != nil {
-		return fmt.Errorf("verify public download page %s/: %w", publicURL, err)
+		return fmt.Errorf("verify public downloads page %s/downloads: %w", publicURL, err)
 	}
 	htmlRaw, _ := io.ReadAll(io.LimitReader(htmlRes.Body, 512*1024))
 	_ = htmlRes.Body.Close()
 	if htmlRes.StatusCode != http.StatusOK {
-		return fmt.Errorf("public site %s/ returned HTTP %d", publicURL, htmlRes.StatusCode)
+		return fmt.Errorf("public site %s/downloads returned HTTP %d", publicURL, htmlRes.StatusCode)
 	}
 	htmlStr := string(htmlRaw)
 	if desktop {
 		if !strings.Contains(htmlStr, dlPath) || !strings.Contains(htmlStr, "v"+art.Version) {
-			return fmt.Errorf("public site %s/ missing desktop CTA %q or %q", publicURL, dlPath, "v"+art.Version)
+			return fmt.Errorf("public site %s/downloads missing desktop CTA %q or %q", publicURL, dlPath, "v"+art.Version)
 		}
 		return nil
 	}
 	wantVer := "v" + art.Version
 	wantShortSHA := art.SHA256[:12]
 	if !strings.Contains(htmlStr, wantVer) || !strings.Contains(htmlStr, wantShortSHA) {
-		return fmt.Errorf("public site %s/ missing %q or %q", publicURL, wantVer, wantShortSHA)
+		return fmt.Errorf("public site %s/downloads missing %q or %q", publicURL, wantVer, wantShortSHA)
 	}
 	return nil
 }

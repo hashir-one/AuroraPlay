@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	tgcrypto "tg-dirl/internal/crypto"
+	"tg-dirl/internal/web"
 )
 
 type metalinkV4 struct {
@@ -62,14 +63,14 @@ func (s *Server) handleMetalink(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.cfg.IsStreamAppOnly() {
-		writeNoStoreError(w, "Metalink downloads are disabled on this AuroraPlay stream node.", http.StatusForbidden)
+		s.writeClientOrHumorError(w, r, "Metalink downloads are disabled on this AuroraPlay stream node.", http.StatusForbidden, web.HumorNodeBlocked)
 		return
 	}
 
 	token := r.PathValue("token")
 	meta, status, errMsg := s.resolveTokenMeta(r.Context(), token, "Metalink has expired.", "Invalid download token.")
 	if status != 0 {
-		writeNoStoreError(w, errMsg, status)
+		s.writeClientOrHumorError(w, r, errMsg, status, web.HumorNodeBlocked)
 		return
 	}
 	if meta == nil {

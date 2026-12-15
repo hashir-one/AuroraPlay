@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"html"
 	"io"
 	"net"
 	"net/http"
@@ -170,6 +169,11 @@ func NewServerWithStreamer(
 	mux.HandleFunc("GET /meta/{token}", s.handleMetalink)
 	mux.HandleFunc("GET /meta/{token}/{filename}", s.handleMetalink)
 	mux.HandleFunc("GET /sso/{token}", s.handleDynamicAdminSSO)
+	mux.HandleFunc("GET /downloads", s.handleDownloadsPage)
+	mux.HandleFunc("GET /apps", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/downloads", http.StatusMovedPermanently)
+	})
+	mux.HandleFunc("GET /__decoy", s.handleDecoyRoute)
 	mux.HandleFunc("GET /download/auroraplay.apk", s.handleAppAPKDownload)
 	mux.HandleFunc("GET /download/auroraflix.apk", s.handleAppAPKDownload)
 	mux.HandleFunc("GET /download/app", s.handleAppAPKDownload)
@@ -316,48 +320,24 @@ func (s *Server) Stats() bot.ServerStats {
 
 func (s *Server) handleRoot(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path != "/" {
+		if wantsHTML(r) {
+			kind := web.HumorNotFound
+			if s.isAdminProbePath(r.URL.Path) {
+				kind = web.HumorAdminTrap
+			} else if s.cfg.IsWorkerMode() {
+				kind = web.HumorNodeBlocked
+			}
+			s.writeHumorPage(w, r, http.StatusNotFound, kind, "")
+			return
+		}
 		http.NotFound(w, r)
 		return
 	}
-	ready := s.isReady()
-	if strings.Contains(r.Header.Get("Accept"), "text/html") {
+	ready, statusTxt, origin, botUser, tgURL := s.buildPublicBrandingAndBot(r)
+	if wantsHTML(r) {
 		if s.cfg.IsWorkerMode() {
-			brand := html.EscapeString(s.cfg.GetBrandName())
-			buildInfo := version.Current()
-			verLabel := html.EscapeString(buildInfo.Label)
-			stateTxt := "Edge Worker Starting..."
-			if ready {
-				stateTxt = "Edge Stream Worker &bull; Online"
-			}
-			w.Header().Set("Content-Type", "text/html; charset=utf-8")
-			w.WriteHeader(http.StatusOK)
-			_, _ = fmt.Fprintf(w, `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>%s Edge Worker</title><style>body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#040406;color:#f8fafc;font-family:system-ui,sans-serif;padding:20px}.card{max-width:440px;width:100%%;background:rgba(15,16,22,.82);border:1px solid rgba(212,175,55,.28);border-radius:18px;padding:28px;text-align:center}.badge{display:inline-block;margin-top:12px;padding:6px 12px;border-radius:999px;background:rgba(212,175,55,.15);color:#f6df8a;font-size:.82rem;font-weight:700}.ver{margin-top:12px;color:#94a3b8;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:.78rem}</style></head><body><div class="card"><h1 style="margin:0 0 8px">%s</h1><p style="color:#94a3b8;font-size:.92rem;margin:0">Distributed MTProto Range Streaming Node</p><div class="badge">%s</div><div class="ver">Build %s</div></div></body></html>`, brand, brand, stateTxt, verLabel)
+			s.writeHumorPage(w, r, http.StatusOK, web.HumorWorkerRoot, version.Current().Label)
 			return
-		}
-
-		statusTxt := "Cluster Online"
-		if !ready {
-			statusTxt = "Starting Cluster..."
-		}
-		if s.cfg.IsMaintenanceMode() {
-			statusTxt = "Maintenance Mode"
-		}
-
-		origin := s.cfg.GetBaseURL()
-		if origin == "" && r.Host != "" {
-			scheme := "https"
-			if r.TLS == nil && !strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {
-				scheme = "http"
-			}
-			origin = scheme + "://" + r.Host
-		}
-
-		var botUser, tgURL string
-		if s.botUserFn != nil {
-			botUser = strings.TrimPrefix(strings.TrimSpace(s.botUserFn()), "@")
-			if botUser != "" {
-				tgURL = "https://t.me/" + url.PathEscape(botUser) + "?start=app"
-			}
 		}
 
 		dl := s.resolvePublicClientDownloads()
@@ -745,11 +725,11 @@ func (s *Server) handleDownload(disposition string) http.HandlerFunc {
 		}
 		if s.cfg.IsStreamAppOnly() {
 			if disposition == "attachment" {
-				writeNoStoreError(w, "Direct downloads are disabled on this AuroraPlay stream node.", http.StatusForbidden)
+				s.writeClientOrHumorError(w, r, "Direct downloads are disabled on this AuroraPlay stream node.", http.StatusForbidden, web.HumorNodeBlocked)
 				return
 			}
 			if !isAuroraPlayRequest(r) {
-				writeNoStoreError(w, "AuroraPlay app User-Agent is required on this stream node.", http.StatusForbidden)
+				s.writeClientOrHumorError(w, r, "AuroraPlay app User-Agent is required on this stream node.", http.StatusForbidden, web.HumorNodeBlocked)
 				return
 			}
 		}
@@ -759,10 +739,10 @@ func (s *Server) handleDownload(disposition string) http.HandlerFunc {
 		_, msgID, vErr := s.signer.VerifyWithChannel(token)
 		if vErr != nil {
 			if errors.Is(vErr, tgcrypto.ErrExpiredToken) {
-				writeNoStoreError(w, "Download link has expired.", http.StatusGone)
+				s.writeClientOrHumorError(w, r, "Download link has expired.", http.StatusGone, web.HumorNodeBlocked)
 				return
 			}
-			writeNoStoreError(w, "Invalid download link.", http.StatusForbidden)
+			s.writeClientOrHumorError(w, r, "Invalid download link.", http.StatusForbidden, web.HumorNodeBlocked)
 			return
 		}
 
@@ -801,7 +781,7 @@ func (s *Server) handleDownload(disposition string) http.HandlerFunc {
 
 		meta, status, errMsg := s.resolveTokenMeta(r.Context(), token, "Download link has expired.", "Invalid download link.")
 		if status != 0 {
-			writeNoStoreError(w, errMsg, status)
+			s.writeClientOrHumorError(w, r, errMsg, status, web.HumorNodeBlocked)
 			return
 		}
 		if meta == nil {
@@ -1102,6 +1082,89 @@ func isAuroraPlayRequest(r *http.Request) bool {
 func writeNoStoreError(w http.ResponseWriter, msg string, status int) {
 	w.Header().Set("Cache-Control", "no-store")
 	http.Error(w, msg, status)
+}
+
+func wantsHTML(r *http.Request) bool {
+	return r != nil && strings.Contains(r.Header.Get("Accept"), "text/html") && !isPreviewCrawler(r.UserAgent())
+}
+
+func (s *Server) buildPublicBrandingAndBot(r *http.Request) (ready bool, statusTxt, origin, botUser, tgURL string) {
+	ready = s.isReady()
+	statusTxt = "Cluster Online"
+	if !ready {
+		statusTxt = "Starting Cluster..."
+	}
+	if s.cfg.IsMaintenanceMode() {
+		statusTxt = "Maintenance Mode"
+	}
+	origin = s.cfg.GetBaseURL()
+	if origin == "" && r != nil && r.Host != "" {
+		scheme := "https"
+		if r.TLS == nil && !strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {
+			scheme = "http"
+		}
+		origin = scheme + "://" + r.Host
+	}
+	if s.botUserFn != nil {
+		botUser = strings.TrimPrefix(strings.TrimSpace(s.botUserFn()), "@")
+		if botUser != "" {
+			tgURL = "https://t.me/" + url.PathEscape(botUser) + "?start=app"
+		}
+	}
+	return ready, statusTxt, origin, botUser, tgURL
+}
+
+func (s *Server) isAdminProbePath(rawPath string) bool {
+	trimmed := strings.ToLower(strings.Trim(strings.TrimSpace(rawPath), "/"))
+	if trimmed == "" {
+		return false
+	}
+	adminBase := strings.ToLower(strings.Trim(s.cfg.GetAdminPath(), "/"))
+	for _, p := range []string{adminBase, "admin", "ops", "wp-admin", "wp-login.php", "wp-login", "phpmyadmin", "cpanel", "panel", "dashboard", "console", "manage", "login", ".env", ".git"} {
+		if p != "" && (trimmed == p || strings.HasPrefix(trimmed, p+"/")) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Server) writeHumorPage(w http.ResponseWriter, _ *http.Request, status int, kind web.HumorKind, buildLabel string) {
+	showLinks := !s.cfg.IsWorkerMode()
+	pageHTML := web.RenderHumorHTML(web.HumorViewData{
+		BrandName:  s.cfg.GetBrandName(),
+		StatusCode: status,
+		Kind:       kind,
+		ShowLinks:  showLinks,
+		BuildLabel: buildLabel,
+	})
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(status)
+	_, _ = w.Write([]byte(pageHTML))
+}
+
+func (s *Server) writeClientOrHumorError(w http.ResponseWriter, r *http.Request, plainMsg string, status int, kind web.HumorKind) {
+	if wantsHTML(r) {
+		s.writeHumorPage(w, r, status, kind, "")
+		return
+	}
+	writeNoStoreError(w, plainMsg, status)
+}
+
+func (s *Server) handleDecoyRoute(w http.ResponseWriter, r *http.Request) {
+	if isPreviewCrawler(r.UserAgent()) {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	if wantsHTML(r) {
+		kind := web.HumorAdminTrap
+		if s.cfg.IsWorkerMode() {
+			kind = web.HumorNodeBlocked
+		}
+		s.writeHumorPage(w, r, http.StatusNotFound, kind, "")
+		return
+	}
+	writeNoStoreError(w, "Not found", http.StatusNotFound)
 }
 
 func isPreviewCrawler(ua string) bool {

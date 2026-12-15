@@ -2313,7 +2313,7 @@
           <a href="#search-box">Search Library</a>
           <a href="#updates">Latest Index</a>
           <a href="#bot-guide">Telegram Bot</a>
-          <a href="#system">System</a>
+          <a href="/downloads">Downloads</a>
         </nav>
         <div class="top-right">
           <span class="glass-pill hide-sm">
@@ -2343,9 +2343,8 @@
             </div>
             <h1 class="hero-title">Private Streaming, <span class="hero-accent">Zero Compromise.</span></h1>
             <p class="hero-desc hero-copy">
-              Search indexed movies &amp; TV series directly below to open Browser Watch, IDM/FDM Download, or VLC — or
-              stream natively in our <strong>Windows Desktop Theater</strong> &amp; <strong>Android App</strong> synced
-              with Telegram Bot search &amp; auto-add.
+              Search indexed movies &amp; TV series directly below for instant Browser Watch, IDM/FDM Download, or VLC
+              — or get native <strong>Windows Desktop</strong> &amp; <strong>Android</strong> apps synced with Telegram search &amp; auto-add.
             </p>
 
             <div id="search-box" class="search-deck hero-cta-anim">
@@ -2363,22 +2362,15 @@
             </div>
 
             <div class="cta-group hero-cta-anim">
-              __HERO_DL_BTN__
-              __HERO_DESKTOP_BTN__
-              __HERO_TG_BTN__
+              __HERO_CTAS_HTML__
             </div>
 
             <div class="utility-strip hero-util-anim">
               <button type="button" class="util-chip" id="copyServerBtn" title="Copy server URL for Android or Desktop app setup">
                 <span>Server: __SERVER_ORIGIN__</span>
               </button>
-              __APK_SIZE_CHIP__
-              __APK_SHA_CHIP__
-              __DESKTOP_META_CHIP__
-              __DESKTOP_SHA_CHIP__
+              __HERO_APPS_CHIP__
             </div>
-
-            <div class="hero-rel-anim">__RELEASE_NOTES_HTML__</div>
           </div>
 
           <div class="hero-spot-wrap">
@@ -2462,9 +2454,7 @@
                 send your own movie/series files so they automatically appear in the app.</div>
             </div>
             <div class="bot-guide-actions">
-              __GUIDE_DL_BTN__
-              __GUIDE_DESKTOP_BTN__
-              __GUIDE_TG_BTN__
+              __GUIDE_CTAS_HTML__
             </div>
           </div>
           <div class="bot-guide-grid">
@@ -2483,12 +2473,9 @@
                   App</strong>.</p>
             </div>
             <div class="guide-step">
-              <div class="spec-kicker">Step 03 // Android &amp; Windows Desktop Apps</div>
-              <h3>Get AuroraPlay for Desktop &amp; Mobile</h3>
-              <p>Install the native Windows <span class="code-inline">AuroraPlay-Setup.exe</span> (Qt 6 + libmpv Liquid
-                Glass theater with 60fps UI, Skip Intro <span class="code-inline">+85s</span>, offline queue &amp; Live
-                TV) or the signed Android <span class="code-inline">.apk</span> via <span class="code-inline">/app</span>
-                in Telegram.</p>
+              <div class="spec-kicker">Step 03 // Windows &amp; Android Apps</div>
+              <h3>Get Native Apps on /downloads</h3>
+              <p>Open our <a href="/downloads" class="code-inline">/downloads</a> hub for the Windows <span class="code-inline">AuroraPlay-Setup.exe</span> (Qt 6 + libmpv Liquid Glass theater) or signed Android <span class="code-inline">.apk</span>, plus SHA-256 verification and release notes.</p>
             </div>
           </div>
         </div>
@@ -2573,8 +2560,6 @@
       }
 
       const serverOrigin = __JS_SERVER_ORIGIN__;
-      const apkSha = __JS_APK_SHA256__;
-      const winSha = __JS_DESKTOP_SHA256__;
       const toastEl = document.getElementById('toast');
       let toastTimer = null;
 
@@ -2585,17 +2570,12 @@
         toastTimer = setTimeout(() => toastEl.classList.remove('show'), 2200);
       }
 
-      function bindCopy(id, value, msg) {
-        const el = document.getElementById(id);
-        if (el && value) {
-          el.addEventListener('click', () => {
-            if (navigator.clipboard) navigator.clipboard.writeText(value).then(() => showToast(msg));
-          });
-        }
+      const copyServerBtn = document.getElementById('copyServerBtn');
+      if (copyServerBtn && serverOrigin) {
+        copyServerBtn.addEventListener('click', () => {
+          if (navigator.clipboard) navigator.clipboard.writeText(serverOrigin).then(() => showToast('Copied: ' + serverOrigin));
+        });
       }
-      bindCopy('copyServerBtn', serverOrigin, 'Copied: ' + serverOrigin);
-      bindCopy('copyShaBtn', apkSha, 'Copied Android APK SHA-256 checksum');
-      bindCopy('copyWinShaBtn', winSha, 'Copied Windows Desktop SHA-256 checksum');
 
       // Smooth count-up animation for telemetry tiles
       document.querySelectorAll('.tele-val[data-count]').forEach((el) => {

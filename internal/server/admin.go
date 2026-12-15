@@ -149,12 +149,12 @@ func isPrefetchRequest(r *http.Request) bool {
 func (s *Server) handleAdminPage(w http.ResponseWriter, r *http.Request) {
 	pageSlug, ok := web.ResolveAdminPageSlug(r.URL.Path)
 	if !ok {
-		http.NotFound(w, r)
+		s.writeClientOrHumorError(w, r, "Not found", http.StatusNotFound, web.HumorAdminTrap)
 		return
 	}
 	if s.cfg.IsAdminStealth() {
 		if _, ok := s.hasValidAdminCookie(r); !ok {
-			http.NotFound(w, r)
+			s.writeClientOrHumorError(w, r, "Not found", http.StatusNotFound, web.HumorAdminTrap)
 			return
 		}
 	}
@@ -173,11 +173,11 @@ func (s *Server) handleDynamicAdminSSO(w http.ResponseWriter, r *http.Request) {
 	tok := strings.TrimSpace(r.PathValue("token"))
 	sub, nonce, exp, err := s.signer.VerifyAdminSSO(tok)
 	if err != nil || (!strings.HasPrefix(sub, "owner:") && !strings.HasPrefix(sub, "cli:")) {
-		http.Error(w, "Invalid or expired dynamic SSO link. Run /admin in Telegram or aurora-admin on the VPS.", http.StatusForbidden)
+		s.writeClientOrHumorError(w, r, "Invalid or expired dynamic SSO link. Run /admin in Telegram or aurora-admin on the VPS.", http.StatusForbidden, web.HumorSSOFailed)
 		return
 	}
 	if !s.consumeSSONonce(nonce, exp) {
-		http.Error(w, "This dynamic SSO link has already been used. Generate a new link via /admin or aurora-admin.", http.StatusForbidden)
+		s.writeClientOrHumorError(w, r, "This dynamic SSO link has already been used. Generate a new link via /admin or aurora-admin.", http.StatusForbidden, web.HumorSSOFailed)
 		return
 	}
 
@@ -199,18 +199,18 @@ func (s *Server) handleAdminSSO(w http.ResponseWriter, r *http.Request) {
 	var sub string
 	if ssoSub, nonce, exp, ssoErr := s.signer.VerifyAdminSSO(tok); ssoErr == nil {
 		if !strings.HasPrefix(ssoSub, "owner:") && !strings.HasPrefix(ssoSub, "cli:") {
-			http.Error(w, "Invalid SSO subject.", http.StatusForbidden)
+			s.writeClientOrHumorError(w, r, "Invalid SSO subject.", http.StatusForbidden, web.HumorSSOFailed)
 			return
 		}
 		if !s.consumeSSONonce(nonce, exp) {
-			http.Error(w, "This dynamic SSO link has already been used. Generate a new link.", http.StatusForbidden)
+			s.writeClientOrHumorError(w, r, "This dynamic SSO link has already been used. Generate a new link.", http.StatusForbidden, web.HumorSSOFailed)
 			return
 		}
 		sub = ssoSub
 	} else {
 		sessSub, err := s.signer.VerifyAdminSession(tok)
 		if err != nil || (!strings.HasPrefix(sessSub, "owner:") && !strings.HasPrefix(sessSub, "cli:")) {
-			http.Error(w, "Invalid or expired admin login link. Run /admin in Telegram or aurora-admin on the VPS.", http.StatusForbidden)
+			s.writeClientOrHumorError(w, r, "Invalid or expired admin login link. Run /admin in Telegram or aurora-admin on the VPS.", http.StatusForbidden, web.HumorSSOFailed)
 			return
 		}
 		sub = sessSub

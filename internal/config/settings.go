@@ -1906,7 +1906,7 @@ func NormalizeAdminPath(raw string) (string, error) {
 		}
 	}
 	lower := strings.ToLower(p)
-	reserved := []string{"/dl", "/stream", "/watch", "/meta", "/api", "/sso", "/health", "/healthz", "/app", "/download", "/admin"}
+	reserved := []string{"/dl", "/stream", "/watch", "/meta", "/api", "/sso", "/health", "/healthz", "/app", "/download", "/downloads", "/apps", "/admin"}
 	for _, r := range reserved {
 		if lower == r || strings.HasPrefix(lower, r+"/") {
 			return "", fmt.Errorf("admin_path %q is reserved", p)

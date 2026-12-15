@@ -1240,3 +1240,82 @@ func TestWorkerAssignAndReleaseBotsRunConcurrently(t *testing.T) {
 	}
 }
 
+func TestHumorDecoyPagesForWorkerNodesAndBlockedBrowsers(t *testing.T) {
+	signer := tgcrypto.NewSigner([]byte("humor-decoy-node-test-key"))
+	tok, _ := signer.Sign(901, 0)
+	workerCfg := &config.Config{
+		Port:          "0",
+		BotMode:       "worker",
+		StreamAppOnly: true,
+		BrandName:     "AuroraPlay",
+	}
+	workerSrv := NewServerWithStreamer(workerCfg, zap.NewNop(), signer, fakeMetaLookup{}, &fakeRangeStreamer{}, func() bool { return true })
+	wts := httptest.NewServer(workerSrv.Handler())
+	defer wts.Close()
+
+	// 1. Worker paths (/admin, /random, /downloads) with browser Accept return 404 Humor HTML without leaking routes.
+	for _, p := range []string{"/admin", "/wp-admin", "/random-path", "/downloads"} {
+		req, _ := http.NewRequest(http.MethodGet, wts.URL+p, nil)
+		req.Header.Set("Accept", "text/html")
+		res, err := wts.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, _ := io.ReadAll(res.Body)
+		_ = res.Body.Close()
+		if res.StatusCode != http.StatusNotFound {
+			t.Fatalf("expected 404 on worker %s, got %d", p, res.StatusCode)
+		}
+		if !strings.Contains(string(raw), "Roll Another Excuse") || strings.Contains(string(raw), "/admin") || strings.Contains(string(raw), "/ops") {
+			t.Fatalf("unexpected humor response on worker %s: %s", p, string(raw))
+		}
+	}
+
+	// 2. Browser Accept on STREAM_APP_ONLY blocked /dl/, /stream/, and /meta/ returns 403 Humor HTML cleanly.
+	for _, p := range []string{"/dl/" + tok + "/file.mkv", "/stream/" + tok + "/file.mkv", "/meta/" + tok + "/file.meta4"} {
+		req, _ := http.NewRequest(http.MethodGet, wts.URL+p, nil)
+		req.Header.Set("Accept", "text/html")
+		req.Header.Set("User-Agent", "Mozilla/5.0 Chrome/125.0")
+		res, err := wts.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, _ := io.ReadAll(res.Body)
+		_ = res.Body.Close()
+		if res.StatusCode != http.StatusForbidden {
+			t.Fatalf("expected 403 on blocked browser %s, got %d", p, res.StatusCode)
+		}
+		if !strings.Contains(string(raw), "Roll Another Excuse") {
+			t.Fatalf("expected humor HTML on blocked browser %s", p)
+		}
+	}
+
+	// 3. Coordinator /apps -> 301 /downloads and /__decoy -> 404 Humor HTML.
+	mainCfg := &config.Config{Port: "0", AdminPath: "/ops", AdminStealth: true, BrandName: "AuroraPlay"}
+	mainSrv := NewServerWithStreamer(mainCfg, zap.NewNop(), signer, fakeMetaLookup{}, &fakeRangeStreamer{}, func() bool { return true })
+	mts := httptest.NewServer(mainSrv.Handler())
+	defer mts.Close()
+
+	noRedir := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	appsRes, err := noRedir.Get(mts.URL + "/apps")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = appsRes.Body.Close()
+	if appsRes.StatusCode != http.StatusMovedPermanently || appsRes.Header.Get("Location") != "/downloads" {
+		t.Fatalf("expected 301 -> /downloads on /apps, got %d loc=%q", appsRes.StatusCode, appsRes.Header.Get("Location"))
+	}
+
+	decoyReq, _ := http.NewRequest(http.MethodGet, mts.URL+"/__decoy", nil)
+	decoyReq.Header.Set("Accept", "text/html")
+	decoyRes, err := mts.Client().Do(decoyReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoyRaw, _ := io.ReadAll(decoyRes.Body)
+	_ = decoyRes.Body.Close()
+	if decoyRes.StatusCode != http.StatusNotFound || !strings.Contains(string(decoyRaw), "Roll Another Excuse") {
+		t.Fatalf("expected 404 humor page on /__decoy, got %d", decoyRes.StatusCode)
+	}
+}
+

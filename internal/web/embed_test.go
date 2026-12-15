@@ -96,8 +96,10 @@ func TestRenderHomeHTMLStatsEscapingAndNoAdminLeak(t *testing.T) {
 	}
 	collapsed := strings.Join(strings.Fields(rendered), " ")
 	for _, want := range []string{
-		"Download AuroraPlay APK",
-		"v1.0.0 &bull; 27.2 MB",
+		`href="/downloads"`,
+		"Downloads",
+		"Download Apps",
+		"Android v1.0.0 &bull; Windows v1.0.4",
 		"https://t.me/AuroraPlayBot?start=app",
 		"14,820",
 		"3,140",
@@ -105,7 +107,6 @@ func TestRenderHomeHTMLStatsEscapingAndNoAdminLeak(t *testing.T) {
 		"Dune: Part Two",
 		"2160p HDR",
 		"3m ago",
-		"SHA-256: abc123def456...",
 		"goldSweep",
 		"glass-panel",
 		`data-theme="light"`,
@@ -113,19 +114,16 @@ func TestRenderHomeHTMLStatsEscapingAndNoAdminLeak(t *testing.T) {
 		"Type Any Movie Name",
 		"automatically added to the AuroraPlay App",
 		"Open @AuroraPlayBot",
-		"/download/auroraplay-setup.exe",
-		"Windows App",
-		"Windows x64: v1.0.4",
-		"Win SHA-256: 998877665544...",
-		"Android v1.0.0 Release:",
-		"Desktop v1.0.4 Release:",
-		"Get AuroraPlay for Desktop &amp; Mobile",
-		"AuroraPlay-Setup.exe",
+		"Get Native Apps on /downloads",
 		"Hardware libmpv + FFmpeg",
 	} {
 		if !strings.Contains(rendered, want) && !strings.Contains(collapsed, want) {
 			t.Fatalf("expected %q in rendered home HTML", want)
 		}
+	}
+	// Verify home HTML no longer duplicates direct binary downloads when routed via /downloads.
+	if strings.Contains(rendered, `id="copyWinShaBtn"`) || strings.Contains(rendered, `/download/auroraplay-setup.exe`) {
+		t.Fatalf("home HTML should route app installers cleanly through /downloads")
 	}
 
 	adminBytes := AdminHTMLWithBase("/vault-99", "Aurora Ops")
@@ -239,7 +237,8 @@ func TestRenderTitleAndUpgradedHomeWatchTemplates(t *testing.T) {
 		`/watch/tok1/Dune.Part.Two.2024.1080p.mkv`,
 		`https://oracle.hxdev.in/dl/tok1/Dune.Part.Two.2024.1080p.mkv`,
 		`vlc-x-callback://`,
-		`Download v1.1.6 APK`,
+		`href="/downloads"`,
+		`Download AuroraPlay Apps`,
 	} {
 		if !strings.Contains(titleHTML, want) {
 			t.Fatalf("expected %q in rendered title.html", want)
@@ -267,20 +266,22 @@ func TestRenderTitleAndUpgradedHomeWatchTemplates(t *testing.T) {
 	}
 
 	watchHTML := RenderWatchHTML(WatchViewData{
-		BrandName:        "AuroraPlay",
-		FileName:         "Movie.2024.1080p.mkv",
-		FileExt:          "MKV",
-		FormattedSize:    "4.12 GiB",
-		MimeType:         "video/x-matroska",
-		EngineTier:       "Cluster Pool (19 bots)",
-		StreamURL:        "https://oracle.hxdev.in/stream/tok/Movie.2024.1080p.mkv",
-		PrimaryStreamURL: "https://node3.hxdev.in/stream/tok/Movie.2024.1080p.mkv",
-		StreamMirrors:    []string{"https://node3.hxdev.in/stream/tok/Movie.2024.1080p.mkv", "https://oracle.hxdev.in/stream/tok/Movie.2024.1080p.mkv"},
-		DownloadURL:      "https://oracle.hxdev.in/dl/tok/Movie.2024.1080p.mkv",
-		M3UURL:           "/m3u/tok/Movie.2024.1080p.m3u",
-		BackSearchURL:    "/",
-		IsVideo:          true,
-		VideoSourceType:  "video/mp4",
+		BrandName:          "AuroraPlay",
+		FileName:           "Movie.2024.1080p.mkv",
+		FileExt:            "MKV",
+		FormattedSize:      "4.12 GiB",
+		MimeType:           "video/x-matroska",
+		EngineTier:         "Cluster Pool (19 bots)",
+		StreamURL:          "https://oracle.hxdev.in/stream/tok/Movie.2024.1080p.mkv",
+		PrimaryStreamURL:   "https://node3.hxdev.in/stream/tok/Movie.2024.1080p.mkv",
+		StreamMirrors:      []string{"https://node3.hxdev.in/stream/tok/Movie.2024.1080p.mkv", "https://oracle.hxdev.in/stream/tok/Movie.2024.1080p.mkv"},
+		DownloadURL:        "https://oracle.hxdev.in/dl/tok/Movie.2024.1080p.mkv",
+		M3UURL:             "/m3u/tok/Movie.2024.1080p.m3u",
+		BackSearchURL:      "/",
+		APKDownloadURL:     "/download/auroraplay.apk?v=1.1.6",
+		DesktopDownloadURL: "/download/auroraplay-setup.exe?v=1.0.0",
+		IsVideo:            true,
+		VideoSourceType:    "video/mp4",
 	})
 	for _, want := range []string{
 		`data-theme="light"`,
@@ -293,9 +294,104 @@ func TestRenderTitleAndUpgradedHomeWatchTemplates(t *testing.T) {
 		`.plyr--fullscreen-active video`,
 		`max-height: 100dvh !important`,
 		`.app-promo-actions .btn`,
+		`href="/downloads"`,
+		`Download AuroraPlay Apps`,
 	} {
 		if !strings.Contains(watchHTML, want) {
 			t.Fatalf("expected %q in upgraded watch.html", want)
+		}
+	}
+}
+
+func TestRenderDownloadsHTMLAndEscaping(t *testing.T) {
+	rendered := RenderDownloadsHTML(DownloadsViewData{
+		BrandName:           `Aurora<script>Play`,
+		StatusText:          "Cluster Online",
+		IsOnline:            true,
+		ServerOrigin:        "https://play.hxdev.in",
+		BotUsername:         "AuroraPlayBot",
+		TelegramBotURL:      "https://t.me/AuroraPlayBot?start=app",
+		AppVersion:          "1.1.6",
+		APKDownloadURL:      "/download/auroraplay.apk?v=1.1.6",
+		APKSizeText:         "26.4 MB",
+		APKSHA256:           "abc123def4567890fedcba",
+		ReleaseNotes:        `Glossy Gold <img onerror=alert(1)> Android release`,
+		DesktopVersion:      "1.0.0",
+		DesktopDownloadURL:  "/download/auroraplay-setup.exe?v=1.0.0",
+		DesktopSizeText:     "52.7 MB",
+		DesktopSHA256:       "99887766554433221100fedcba",
+		DesktopReleaseNotes: `Qt6 Theater <script>alert(2)</script> ready`,
+		Year:                "2026",
+	})
+	if strings.Contains(rendered, `<script>Play`) || strings.Contains(rendered, `<script>alert(2)`) || strings.Contains(rendered, `<img onerror`) {
+		t.Fatalf("unescaped user input rendered into downloads HTML")
+	}
+	if strings.Contains(rendered, "/admin") || strings.Contains(rendered, "/ops") || strings.Contains(rendered, "/sso/") {
+		t.Fatalf("public downloads HTML leaked admin or SSO paths")
+	}
+	for _, want := range []string{
+		"/download/auroraplay.apk?v=1.1.6",
+		"/download/auroraplay-setup.exe?v=1.0.0",
+		"v1.0.0 &bull; 52.7 MB",
+		"v1.1.6 &bull; 26.4 MB",
+		"APK SHA-256: abc123def456...",
+		"Win SHA-256: 998877665544...",
+		`id="copyWinShaBtn"`,
+		`id="copyShaBtn"`,
+		"Android v1.1.6 Release:",
+		"Desktop v1.0.0 Release:",
+		"Open @AuroraPlayBot",
+		"Server: https://play.hxdev.in",
+	} {
+		if !strings.Contains(rendered, want) {
+			t.Fatalf("expected %q in downloads HTML", want)
+		}
+	}
+	for _, ph := range []string{"__BRAND__", "__DESKTOP_DL_BTN__", "__APK_DL_BTN__", "__DESKTOP_NOTES_HTML__", "__APK_NOTES_HTML__", "__JS_SERVER_ORIGIN__"} {
+		if strings.Contains(rendered, ph) {
+			t.Fatalf("unreplaced downloads template placeholder: %s", ph)
+		}
+	}
+}
+
+func TestRenderHumorHTMLPoolsAndNoLeaks(t *testing.T) {
+	kinds := []struct {
+		kind      HumorKind
+		code      int
+		showLinks bool
+		build     string
+	}{
+		{HumorWorkerRoot, 200, false, "v2.3.0 (test)"},
+		{HumorNodeBlocked, 403, false, ""},
+		{HumorAdminTrap, 404, true, ""},
+		{HumorSSOFailed, 403, true, ""},
+		{HumorNotFound, 404, true, ""},
+	}
+	for _, tc := range kinds {
+		out := RenderHumorHTML(HumorViewData{
+			BrandName:  "Aurora<script>Play",
+			StatusCode: tc.code,
+			Kind:       tc.kind,
+			ShowLinks:  tc.showLinks,
+			BuildLabel: tc.build,
+		})
+		if strings.Contains(out, `<script>Play`) {
+			t.Fatalf("unescaped brand in humor HTML (%s)", tc.kind)
+		}
+		if strings.Contains(out, "/admin") || strings.Contains(out, "/ops") || strings.Contains(out, "/sso/") {
+			t.Fatalf("humor HTML (%s) leaked restricted routes", tc.kind)
+		}
+		if !strings.Contains(out, "Roll Another Excuse") || !strings.Contains(out, "HTTP ") {
+			t.Fatalf("expected interactive humor card content for %s", tc.kind)
+		}
+		if tc.build != "" && !strings.Contains(out, "Build "+tc.build) {
+			t.Fatalf("expected worker build label %q in humor HTML", tc.build)
+		}
+		if tc.showLinks && (!strings.Contains(out, `href="/"`) || !strings.Contains(out, `href="/downloads"`)) {
+			t.Fatalf("expected safe catalog/downloads CTAs in %s", tc.kind)
+		}
+		if !tc.showLinks && (strings.Contains(out, `href="/downloads"`) || strings.Contains(out, `oracle.hxdev.in`)) {
+			t.Fatalf("worker humor HTML (%s) should stay self-contained without main/admin links", tc.kind)
 		}
 	}
 }

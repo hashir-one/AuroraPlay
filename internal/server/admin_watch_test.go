@@ -125,7 +125,8 @@ func TestWatchPlayerPageAndEscaping(t *testing.T) {
 		`id="speedBtn"`,
 		`VLC Player`,
 		`MX Player Pro`,
-		`Download AuroraPlay App (v1.0.6)`,
+		`Download AuroraPlay Apps`,
+		`href="/downloads"`,
 		`Search &amp; Upload via @AuroraPlayBot`,
 		`automatically be added to the AuroraPlay App`,
 	} {
@@ -659,12 +660,21 @@ func TestDynamicSSOAndStealthAdminPanel(t *testing.T) {
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
 
-	// 1. Both /admin and unauthenticated /ops must return 404 in stealth mode; password login disabled.
+	// 1. Both /admin and unauthenticated /ops must return 404 in stealth mode (with humor decoy HTML for browsers); password login disabled.
 	for _, p := range []string{"/admin", "/admin/api/overview", "/ops"} {
-		res, _ := noRedir.Get(ts.URL + p)
+		req, _ := http.NewRequest(http.MethodGet, ts.URL+p, nil)
+		req.Header.Set("Accept", "text/html")
+		res, _ := noRedir.Do(req)
+		raw, _ := io.ReadAll(res.Body)
 		_ = res.Body.Close()
 		if res.StatusCode != http.StatusNotFound {
 			t.Fatalf("expected 404 on %s in stealth mode, got %d", p, res.StatusCode)
+		}
+		if p != "/admin/api/overview" && !strings.Contains(string(raw), "Roll Another Excuse") {
+			t.Fatalf("expected humor decoy HTML on stealth 404 %s, got %q", p, string(raw))
+		}
+		if strings.Contains(string(raw), "/ops") || strings.Contains(string(raw), "/admin") || strings.Contains(string(raw), "/sso/") {
+			t.Fatalf("stealth decoy leaked restricted paths on %s", p)
 		}
 	}
 	loginRes, _ := noRedir.Post(ts.URL+"/ops/api/login", "application/json", strings.NewReader(`{"username":"admin","password":"secret-password"}`))
@@ -835,9 +845,26 @@ func TestAuroraPlayPublicHomeAndAPKDelivery(t *testing.T) {
 	if strings.Contains(htmlStr, "/admin") || strings.Contains(htmlStr, "/ops") || strings.Contains(htmlStr, "/sso") {
 		t.Fatalf("public homepage leaked admin/SSO route!")
 	}
-	for _, want := range []string{"14,820", "3,140", "550,258", "Interstellar", "2160p", "https://t.me/AuroraPlayTestBot?start=app", "/download/auroraplay.apk", "v1.0.5"} {
+	for _, want := range []string{"14,820", "3,140", "550,258", "Interstellar", "2160p", "https://t.me/AuroraPlayTestBot?start=app", `href="/downloads"`, "Android v1.0.5"} {
 		if !strings.Contains(htmlStr, want) {
 			t.Fatalf("expected %q in public landing HTML", want)
+		}
+	}
+	dlPageReq, _ := http.NewRequest(http.MethodGet, ts.URL+"/downloads", nil)
+	dlPageReq.Header.Set("Accept", "text/html")
+	dlPageRes, dlPageErr := ts.Client().Do(dlPageReq)
+	if dlPageErr != nil {
+		t.Fatal(dlPageErr)
+	}
+	dlPageRaw, _ := io.ReadAll(dlPageRes.Body)
+	_ = dlPageRes.Body.Close()
+	dlPageStr := string(dlPageRaw)
+	if dlPageRes.StatusCode != http.StatusOK || strings.Contains(dlPageStr, "/admin") || strings.Contains(dlPageStr, "/ops") || strings.Contains(dlPageStr, "/sso") {
+		t.Fatalf("unexpected /downloads status=%d or leaked admin paths", dlPageRes.StatusCode)
+	}
+	for _, want := range []string{"/download/auroraplay.apk?v=1.0.5", "v1.0.5", "Obsidian Gold release build", `id="copyShaBtn"`} {
+		if !strings.Contains(dlPageStr, want) {
+			t.Fatalf("expected %q in /downloads HTML", want)
 		}
 	}
 
@@ -927,8 +954,18 @@ func TestAuroraPlayPublicHomeAndAPKDelivery(t *testing.T) {
 	homeRes2, _ := ts.Client().Do(homeReq2)
 	homeRaw2, _ := io.ReadAll(homeRes2.Body)
 	_ = homeRes2.Body.Close()
-	if !strings.Contains(string(homeRaw2), "/download/auroraplay-setup.exe?v=1.0.2") || !strings.Contains(string(homeRaw2), "Windows App") {
-		t.Fatalf("expected versioned Windows desktop download CTA in homepage HTML")
+	if !strings.Contains(string(homeRaw2), `href="/downloads"`) || !strings.Contains(string(homeRaw2), "Windows v1.0.2") {
+		t.Fatalf("expected streamlined /downloads CTA with desktop version in homepage HTML")
+	}
+	dlHubReq2, _ := http.NewRequest(http.MethodGet, ts.URL+"/downloads", nil)
+	dlHubReq2.Header.Set("Accept", "text/html")
+	dlHubRes2, _ := ts.Client().Do(dlHubReq2)
+	dlHubRaw2, _ := io.ReadAll(dlHubRes2.Body)
+	_ = dlHubRes2.Body.Close()
+	for _, want := range []string{"/download/auroraplay-setup.exe?v=1.0.2", "Download Windows Setup", "Qt 6 + libmpv desktop build", `id="copyWinShaBtn"`} {
+		if !strings.Contains(string(dlHubRaw2), want) {
+			t.Fatalf("expected %q in /downloads HTML after desktop release upload", want)
+		}
 	}
 
 	infoRes2, _ := ts.Client().Get(ts.URL + "/api/app/info")

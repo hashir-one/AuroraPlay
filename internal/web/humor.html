@@ -1,0 +1,297 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="theme-color" id="metaThemeColor" content="#f5f2eb">
+  <meta name="robots" content="noindex, nofollow">
+  <title>__PAGE_TITLE__</title>
+  <link rel="icon" type="image/svg+xml"
+    href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 108 108'%3E%3Cdefs%3E%3ClinearGradient id='aT' x1='18' y1='22' x2='88' y2='56' gradientUnits='userSpaceOnUse'%3E%3Cstop offset='0%25' stop-color='%2338BDF8'/%3E%3Cstop offset='52%25' stop-color='%2334D399'/%3E%3Cstop offset='100%25' stop-color='%23F6DF8A'/%3E%3C/linearGradient%3E%3ClinearGradient id='aM' x1='30' y1='30' x2='86' y2='62' gradientUnits='userSpaceOnUse'%3E%3Cstop offset='0%25' stop-color='%23FFF7D6'/%3E%3Cstop offset='55%25' stop-color='%23E6C35A'/%3E%3Cstop offset='100%25' stop-color='%23D4AF37'/%3E%3C/linearGradient%3E%3ClinearGradient id='aL' x1='24' y1='62' x2='84' y2='86' gradientUnits='userSpaceOnUse'%3E%3Cstop offset='0%25' stop-color='%23D4AF37'/%3E%3Cstop offset='100%25' stop-color='%23825D0D'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='108' height='108' rx='26' fill='%23050609'/%3E%3Cpath d='M26 28C44 16 66 24 85 48C70 40 50 35 34 42Z' fill='url(%23aT)'/%3E%3Cpath d='M34 31L84 54L34 77C39 63 39 45 34 31Z' fill='url(%23aM)'/%3E%3Cpath d='M26 80C44 92 66 84 85 60C70 68 50 73 34 66Z' fill='url(%23aL)'/%3E%3Cpath d='M39 42L67 54L39 66Z' fill='%230A0B10'/%3E%3C/svg%3E">
+  <style>
+    :root,
+    [data-theme="light"] {
+      --bg: #f4f1ea;
+      --bg-elev: rgba(255, 255, 255, 0.62);
+      --glass: rgba(255, 255, 255, 0.50);
+      --glass-strong: rgba(255, 255, 255, 0.80);
+      --glass-hover: rgba(255, 255, 255, 0.92);
+      --border: rgba(255, 255, 255, 0.76);
+      --border-soft: rgba(15, 23, 42, 0.08);
+      --border-gold: rgba(180, 134, 24, 0.42);
+      --specular: rgba(255, 255, 255, 0.98);
+      --gloss-dome: linear-gradient(180deg, rgba(255, 255, 255, 0.72) 0%, rgba(255, 255, 255, 0.16) 44%, transparent 100%);
+      --text: #111827;
+      --text-soft: #334155;
+      --muted: #5b6779;
+      --gold-bright: #966a08;
+      --gold: #c69622;
+      --shadow: 0 24px 60px rgba(17, 24, 39, 0.10);
+    }
+
+    [data-theme="dark"] {
+      --bg: #050507;
+      --bg-elev: rgba(16, 16, 22, 0.66);
+      --glass: rgba(255, 255, 255, 0.055);
+      --glass-strong: rgba(20, 20, 28, 0.76);
+      --glass-hover: rgba(255, 255, 255, 0.11);
+      --border: rgba(255, 255, 255, 0.15);
+      --border-soft: rgba(255, 255, 255, 0.08);
+      --border-gold: rgba(212, 175, 55, 0.44);
+      --specular: rgba(255, 255, 255, 0.18);
+      --gloss-dome: linear-gradient(180deg, rgba(255, 255, 255, 0.14) 0%, rgba(255, 255, 255, 0.03) 45%, transparent 100%);
+      --text: #f8fafc;
+      --text-soft: #cbd5e1;
+      --muted: #8a94a6;
+      --gold-bright: #fae39c;
+      --gold: #d4af37;
+      --shadow: 0 28px 68px rgba(0, 0, 0, 0.68);
+    }
+
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+
+    html, body {
+      margin: 0;
+      width: 100%;
+      max-width: 100vw;
+      overflow-x: clip;
+      min-height: 100vh;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", Roboto, Inter, sans-serif;
+      line-height: 1.5;
+      transition: background-color 0.25s ease, color 0.25s ease;
+    }
+
+    a { color: inherit; text-decoration: none; }
+
+    .ambient-stage { position: fixed; inset: 0; pointer-events: none; z-index: 0; overflow: hidden; }
+    .aura-orb { position: absolute; border-radius: 50%; filter: blur(95px); opacity: 0.45; }
+    .aura-1 { width: 520px; height: 420px; top: -120px; left: 15%; background: radial-gradient(circle, rgba(212, 175, 55, 0.34), rgba(150, 112, 22, 0.06) 70%); }
+    .aura-2 { width: 460px; height: 460px; bottom: -120px; right: 10%; background: radial-gradient(circle, rgba(56, 189, 248, 0.16), rgba(45, 55, 88, 0.10) 70%); }
+    .mesh-veil {
+      position: absolute; inset: 0;
+      background-image: linear-gradient(to right, rgba(15, 23, 42, 0.03) 1px, transparent 1px), linear-gradient(to bottom, rgba(15, 23, 42, 0.03) 1px, transparent 1px);
+      background-size: 64px 64px;
+      mask-image: radial-gradient(ellipse 85% 65% at 50% 35%, black 20%, transparent 80%);
+      -webkit-mask-image: radial-gradient(ellipse 85% 65% at 50% 35%, black 20%, transparent 80%);
+    }
+    [data-theme="dark"] .mesh-veil {
+      background-image: linear-gradient(to right, rgba(255, 255, 255, 0.024) 1px, transparent 1px), linear-gradient(to bottom, rgba(255, 255, 255, 0.024) 1px, transparent 1px);
+    }
+
+    .wrap {
+      position: relative; z-index: 1; min-height: 100vh;
+      display: flex; flex-direction: column; align-items: center; justify-content: center;
+      padding: 24px 18px;
+    }
+
+    .card {
+      position: relative; width: 100%; max-width: 610px;
+      background: var(--bg-elev);
+      border: 1px solid var(--border);
+      border-radius: 26px;
+      padding: 30px;
+      backdrop-filter: blur(34px) saturate(195%);
+      -webkit-backdrop-filter: blur(34px) saturate(195%);
+      box-shadow: var(--shadow), inset 0 1.5px 0 var(--specular);
+      overflow: hidden;
+    }
+    .card::before {
+      content: ""; position: absolute; inset: 0 0 auto 0; height: 40%;
+      background: var(--gloss-dome); pointer-events: none; z-index: 0;
+    }
+    .card > * { position: relative; z-index: 1; }
+
+    .card-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 18px; }
+    .brand-mark { display: inline-flex; align-items: center; gap: 10px; font-weight: 800; font-size: 0.96rem; }
+    .logo-tile {
+      width: 34px; height: 34px; border-radius: 10px;
+      background: linear-gradient(145deg, #1b170e, #0a0a0d);
+      border: 1px solid var(--border-gold); display: grid; place-items: center;
+      box-shadow: 0 6px 18px rgba(212, 175, 55, 0.22);
+    }
+    .logo-tile svg { width: 20px; height: 20px; }
+
+    .icon-btn {
+      width: 36px; height: 36px; border-radius: 10px;
+      background: var(--glass); border: 1px solid var(--border); color: var(--gold-bright);
+      display: inline-flex; align-items: center; justify-content: center; cursor: pointer;
+    }
+    .icon-btn svg { width: 16px; height: 16px; }
+
+    .badges { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+    .pill-gold {
+      padding: 5px 12px; border-radius: 999px; font-size: 0.75rem; font-weight: 760; letter-spacing: 0.05em; text-transform: uppercase;
+      color: var(--gold-bright); background: rgba(212, 175, 55, 0.14); border: 1px solid var(--border-gold);
+    }
+    .pill-soft {
+      padding: 5px 11px; border-radius: 999px; font-size: 0.74rem; font-weight: 680;
+      color: var(--text-soft); background: var(--glass); border: 1px solid var(--border-soft);
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+
+    h1 { margin: 0 0 10px; font-size: clamp(1.5rem, 4vw, 2.05rem); font-weight: 850; letter-spacing: -0.025em; line-height: 1.15; }
+    .punch { margin: 0 0 20px; color: var(--text-soft); font-size: 0.96rem; line-height: 1.62; }
+
+    .gauges {
+      display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px;
+      margin-bottom: 22px;
+    }
+    .g-cell {
+      padding: 11px 12px; border-radius: 14px;
+      background: var(--glass); border: 1px solid var(--border-soft);
+    }
+    .g-lbl { font-size: 0.7rem; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); font-weight: 700; margin-bottom: 3px; }
+    .g-val { font-size: 0.86rem; font-weight: 760; color: var(--text); word-break: break-word; }
+
+    .actions { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+    .btn-gold {
+      display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+      min-height: 44px; padding: 0 18px; border-radius: 12px; font-weight: 760; font-size: 0.88rem;
+      color: #141005; cursor: pointer;
+      background: linear-gradient(135deg, #fbe8a6 0%, #dfc053 50%, #b5891d 100%);
+      border: 1px solid rgba(255, 246, 209, 0.76);
+      box-shadow: 0 10px 24px rgba(212, 175, 55, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.72);
+      transition: transform 0.16s ease, box-shadow 0.2s ease;
+    }
+    .btn-gold:hover { transform: translateY(-1px); box-shadow: 0 14px 30px rgba(212, 175, 55, 0.36); }
+    .btn-glass {
+      display: inline-flex; align-items: center; justify-content: center; gap: 7px;
+      min-height: 44px; padding: 0 15px; border-radius: 12px;
+      background: var(--glass); border: 1px solid var(--border); color: var(--text); font-weight: 650; font-size: 0.85rem;
+      cursor: pointer; transition: border-color 0.16s ease, background 0.16s ease;
+    }
+    .btn-glass:hover { border-color: var(--border-gold); background: var(--glass-hover); }
+
+    .foot {
+      margin-top: 20px; padding-top: 14px; border-top: 1px solid var(--border-soft);
+      display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+      font-size: 0.76rem; color: var(--muted);
+    }
+
+    @media (max-width: 600px) {
+      .card { padding: 22px; border-radius: 22px; }
+      .gauges { grid-template-columns: 1fr; gap: 8px; }
+      .btn-gold, .btn-glass { width: 100%; }
+    }
+  </style>
+</head>
+
+<body>
+  <div class="ambient-stage" aria-hidden="true">
+    <div class="aura-orb aura-1"></div>
+    <div class="aura-orb aura-2"></div>
+    <div class="mesh-veil"></div>
+  </div>
+
+  <main class="wrap">
+    <section class="card" aria-live="polite">
+      <div class="card-top">
+        <span class="brand-mark">
+          <span class="logo-tile" aria-hidden="true">
+            <svg viewBox="0 0 108 108" fill="none">
+              <defs>
+                <linearGradient id="hmAurTop" x1="18" y1="22" x2="88" y2="56" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#38BDF8"/><stop offset="52%" stop-color="#34D399"/><stop offset="100%" stop-color="#F6DF8A"/></linearGradient>
+                <linearGradient id="hmAurMid" x1="30" y1="30" x2="86" y2="62" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#FFF7D6"/><stop offset="55%" stop-color="#E6C35A"/><stop offset="100%" stop-color="#D4AF37"/></linearGradient>
+                <linearGradient id="hmAurLow" x1="24" y1="62" x2="84" y2="86" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#D4AF37"/><stop offset="100%" stop-color="#825D0D"/></linearGradient>
+              </defs>
+              <path d="M26 28C44 16 66 24 85 48C70 40 50 35 34 42Z" fill="url(#hmAurTop)"/>
+              <path d="M34 31L84 54L34 77C39 63 39 45 34 31Z" fill="url(#hmAurMid)"/>
+              <path d="M26 80C44 92 66 84 85 60C70 68 50 73 34 66Z" fill="url(#hmAurLow)"/>
+              <path d="M39 42L67 54L39 66Z" fill="#0A0B10"/>
+            </svg>
+          </span>
+          <span>__BRAND__</span>
+        </span>
+        <button type="button" class="icon-btn" id="themeToggleBtn" aria-label="Toggle Light/Dark theme" title="Switch Smoked Obsidian / Frosted Pearl Glass">
+          <svg id="themeIcon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+      </div>
+
+      <div class="badges">
+        <span class="pill-gold" id="codeBadge">__CODE_BADGE__</span>
+        <span class="pill-soft" id="subBadge">__SUB_BADGE__</span>
+      </div>
+
+      <h1 id="humorHeadline">__HEADLINE__</h1>
+      <p class="punch" id="humorPunch">__PUNCHLINE__</p>
+
+      <div class="gauges">
+        <div class="g-cell">
+          <div class="g-lbl" id="g1Lbl">__G1_LBL__</div>
+          <div class="g-val" id="g1Val">__G1_VAL__</div>
+        </div>
+        <div class="g-cell">
+          <div class="g-lbl" id="g2Lbl">__G2_LBL__</div>
+          <div class="g-val" id="g2Val">__G2_VAL__</div>
+        </div>
+        <div class="g-cell">
+          <div class="g-lbl" id="g3Lbl">__G3_LBL__</div>
+          <div class="g-val" id="g3Val">__G3_VAL__</div>
+        </div>
+      </div>
+
+      <div class="actions">
+        <button type="button" class="btn-gold" id="rerollBtn">Roll Another Excuse</button>
+        __ACTIONS_HTML__
+      </div>
+
+      <div class="foot">
+        <span>No secrets, keys, or controls live here — move along nicely.</span>
+        __BUILD_STAMP_HTML__
+      </div>
+    </section>
+  </main>
+
+  <script>
+    (function () {
+      const root = document.documentElement;
+      const metaTheme = document.getElementById('metaThemeColor');
+      const savedTheme = localStorage.getItem('auroraplay_home_theme_v1') || localStorage.getItem('auroraflix_home_theme_v2') || 'light';
+      root.setAttribute('data-theme', savedTheme);
+
+      const themeBtn = document.getElementById('themeToggleBtn');
+      const themeIcon = document.getElementById('themeIcon');
+      function updateThemeIcon() {
+        const isLight = root.getAttribute('data-theme') === 'light';
+        if (metaTheme) metaTheme.setAttribute('content', isLight ? '#f5f2eb' : '#050507');
+        if (!themeIcon) return;
+        themeIcon.innerHTML = isLight
+          ? '<path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>'
+          : '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/>';
+      }
+      updateThemeIcon();
+      if (themeBtn) {
+        themeBtn.addEventListener('click', () => {
+          const next = root.getAttribute('data-theme') === 'light' ? 'dark' : 'light';
+          root.setAttribute('data-theme', next);
+          localStorage.setItem('auroraplay_home_theme_v1', next);
+          updateThemeIcon();
+        });
+      }
+
+      const pool = __JS_HUMOR_POOL__;
+      let idx = Number(__JS_HUMOR_IDX__) || 0;
+      const btn = document.getElementById('rerollBtn');
+      if (btn && Array.isArray(pool) && pool.length > 1) {
+        btn.addEventListener('click', () => {
+          let next = Math.floor(Math.random() * pool.length);
+          if (next === idx) next = (idx + 1) % pool.length;
+          idx = next;
+          const item = pool[idx];
+          if (!item) return;
+          document.getElementById('subBadge').textContent = item.badge || 'CLEARANCE: POTATO';
+          document.getElementById('humorHeadline').textContent = item.title || '';
+          document.getElementById('humorPunch').textContent = item.punch || '';
+          document.getElementById('g1Val').textContent = item.g1 || 'Confused';
+          document.getElementById('g2Val').textContent = item.g2 || '420 RPM';
+          document.getElementById('g3Val').textContent = item.g3 || 'Decaf';
+        });
+      }
+    })();
+  </script>
+</body>
+
+</html>

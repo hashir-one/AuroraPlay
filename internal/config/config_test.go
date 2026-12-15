@@ -225,7 +225,7 @@ func TestAdminPathStealthAndAppReleaseConfig(t *testing.T) {
 	}
 
 	// Reserved paths must fail normalization.
-	for _, bad := range []string{"/", "/admin", "/admin/sub", "/dl", "/api", "/sso", "/download", "/bad path!"} {
+	for _, bad := range []string{"/", "/admin", "/admin/sub", "/dl", "/api", "/sso", "/download", "/downloads", "/apps", "/bad path!"} {
 		if _, err := NormalizeAdminPath(bad); err == nil {
 			t.Fatalf("expected NormalizeAdminPath(%q) to fail", bad)
 		}

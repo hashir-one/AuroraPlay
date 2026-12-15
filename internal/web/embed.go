@@ -1,10 +1,12 @@
 package web
 
 import (
+	"crypto/rand"
 	_ "embed"
 	"encoding/json"
 	"fmt"
 	"html"
+	"math/big"
 	"strings"
 	"time"
 )
@@ -17,6 +19,12 @@ var homeTemplateHTML string
 
 //go:embed title.html
 var titleTemplateHTML string
+
+//go:embed downloads.html
+var downloadsTemplateHTML string
+
+//go:embed humor.html
+var humorTemplateHTML string
 
 //go:embed admin/layout.html
 var adminLayoutHTML string
@@ -272,12 +280,8 @@ func FormatRelativeTime(t, now time.Time) string {
 
 // RenderHomeHTML renders the smoked-glass Obsidian & Gold AuroraPlay homepage.
 func RenderHomeHTML(d HomeViewData) string {
-	displayBrand := strings.TrimSpace(d.BrandName)
-	if displayBrand == "" || strings.EqualFold(displayBrand, "tg-dirl") {
-		displayBrand = "AuroraPlay"
-	}
-	safeBrand := html.EscapeString(displayBrand)
-	safeStatus := html.EscapeString(d.StatusText)
+	safeBrand := html.EscapeString(normalizeDisplayBrand(d.BrandName))
+	safeStatus := html.EscapeString(strings.TrimSpace(d.StatusText))
 	if safeStatus == "" {
 		safeStatus = "Online & Ready"
 	}
@@ -285,27 +289,12 @@ func RenderHomeHTML(d HomeViewData) string {
 	if d.MaintenanceMode || !d.IsOnline {
 		dotClass = "warn"
 	}
-	safeVer := html.EscapeString(d.AppVersion)
-	if safeVer == "" {
-		safeVer = "1.0.0"
-	}
+	safeVer := html.EscapeString(fallbackVersion(d.AppVersion, "1.0.0"))
 	safeOrigin := html.EscapeString(d.ServerOrigin)
-	year := html.EscapeString(d.Year)
-	if year == "" {
-		year = "2026"
-	}
-	movies := html.EscapeString(d.MoviesCount)
-	if movies == "" {
-		movies = "0"
-	}
-	series := html.EscapeString(d.SeriesCount)
-	if series == "" {
-		series = "0"
-	}
-	files := html.EscapeString(d.IndexedFiles)
-	if files == "" {
-		files = "0"
-	}
+	year := html.EscapeString(fallbackYear(d.Year))
+	movies := html.EscapeString(fallbackZero(d.MoviesCount))
+	series := html.EscapeString(fallbackZero(d.SeriesCount))
+	files := html.EscapeString(fallbackZero(d.IndexedFiles))
 	bots := d.HealthyBots
 	if bots < 0 {
 		bots = 0
@@ -315,102 +304,37 @@ func RenderHomeHTML(d HomeViewData) string {
 		nodes = 1
 	}
 
-	dlAnimIcon := `<span class="dl-arrow-anim" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><g class="arrow-head"><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></g></svg></span>`
 	dlSmallIcon := `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>`
-	winIcon := `<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M3 5.5L10.5 4.4V11.3H3V5.5ZM11.5 4.2L21 2.8V11.3H11.5V4.2ZM3 12.3H10.5V19.6L3 18.5V12.3ZM11.5 12.3H21V21.2L11.5 19.8V12.3Z"/></svg>`
 	tgIcon := `<svg viewBox="0 0 24 24" fill="currentColor"><path d="M21.94 3.46a1.1 1.1 0 0 0-1.15-.16L2.46 10.67a1.08 1.08 0 0 0 .06 2.02l4.7 1.56 1.8 5.75a1.05 1.05 0 0 0 1.76.43l2.63-2.6 4.74 3.5a1.1 1.1 0 0 0 1.73-.66l2.6-16.1a1.1 1.1 0 0 0-.54-1.11zM9.2 13.73l8.67-5.58-6.98 6.64-.31 3.1-1.38-4.16z"/></svg>`
 
-	headerDLBtn := `<a class="btn-dl-hero btn-dl-compact btn-disabled" href="#updates">Pending</a>`
-	heroDLBtn := `<span class="btn-dl-hero btn-disabled">` + dlAnimIcon + `<span>APK Pending</span></span>`
-	modalDLBtn := ""
-	if strings.TrimSpace(d.APKDownloadURL) != "" {
-		safeDL := html.EscapeString(d.APKDownloadURL)
-		headerDLBtn = `<a class="btn-dl-hero btn-dl-compact" href="` + safeDL + `">` + dlSmallIcon + `<span>Download</span></a>`
-		metaSpan := `<span class="btn-dl-meta">v` + safeVer + `</span>`
-		if strings.TrimSpace(d.APKSizeText) != "" {
-			metaSpan = `<span class="btn-dl-meta">v` + safeVer + ` &bull; ` + html.EscapeString(d.APKSizeText) + `</span>`
-		}
-		heroDLBtn = `<a class="btn-dl-hero" href="` + safeDL + `">` + dlAnimIcon + `<span>Download AuroraPlay APK</span>` + metaSpan + `</a>`
-		modalDLBtn = `<a class="btn-dl-hero" style="justify-content:center;" href="` + safeDL + `">` + dlAnimIcon + `<span>Download AuroraPlay APK</span></a>`
-	}
+	headerDLBtn := `<a class="btn-dl-hero btn-dl-compact" href="/downloads">` + dlSmallIcon + `<span>Downloads</span></a>`
 
-	heroDesktopBtn := ""
-	guideDesktopBtn := ""
-	modalDesktopBtn := ""
-	desktopMetaChip := ""
-	desktopSHAChip := ""
+	var appSummaryParts []string
+	if strings.TrimSpace(d.APKDownloadURL) != "" {
+		appSummaryParts = append(appSummaryParts, "Android v"+safeVer)
+	}
 	if strings.TrimSpace(d.DesktopDownloadURL) != "" {
-		safeWinDL := html.EscapeString(d.DesktopDownloadURL)
-		safeWinVer := html.EscapeString(strings.TrimSpace(d.DesktopVersion))
-		if safeWinVer == "" {
-			safeWinVer = "1.0.0"
-		}
-		winMeta := "v" + safeWinVer
-		if strings.TrimSpace(d.DesktopSizeText) != "" {
-			winMeta += " • " + html.EscapeString(d.DesktopSizeText)
-		}
-		heroDesktopBtn = `<a class="btn-glass" href="` + safeWinDL + `">` + winIcon + `<span>Windows App</span><span class="win-pill">` + winMeta + `</span></a>`
-		guideDesktopBtn = `<a class="btn-glass" style="height:44px;padding:0 16px;font-size:.86rem;" href="` + safeWinDL + `">` + winIcon + `<span>Windows Desktop (` + winMeta + `)</span></a>`
-		modalDesktopBtn = `<a class="btn-glass" href="` + safeWinDL + `">` + winIcon + `<span>Windows App (` + winMeta + `)</span></a>`
-		desktopMetaChip = `<span class="util-chip">Windows x64: ` + winMeta + `</span>`
-		if fullWinSHA := strings.TrimSpace(d.DesktopSHA256); fullWinSHA != "" {
-			shortWinSHA := fullWinSHA
-			if len(shortWinSHA) > 12 {
-				shortWinSHA = shortWinSHA[:12] + "..."
-			}
-			desktopSHAChip = `<button type="button" class="util-chip" id="copyWinShaBtn" title="Copy Windows Setup SHA-256 checksum"><span>Win SHA-256: ` + html.EscapeString(shortWinSHA) + `</span></button>`
-		}
+		appSummaryParts = append(appSummaryParts, "Windows v"+html.EscapeString(fallbackVersion(d.DesktopVersion, "1.0.0")))
 	}
-
-	guideDLBtn := `<a class="btn-glass" href="#updates">APK Pending</a>`
-	if strings.TrimSpace(d.APKDownloadURL) != "" {
-		safeDL := html.EscapeString(d.APKDownloadURL)
-		guideDLBtn = `<a class="btn-dl-hero" style="height:44px;padding:0 18px;font-size:.88rem;" href="` + safeDL + `">` + dlSmallIcon + `<span>Download AuroraPlay App</span></a>`
+	heroAppsPill := "Android &bull; Windows"
+	appsChipText := "Apps Hub: Downloads &amp; Checksums &rarr;"
+	if len(appSummaryParts) > 0 {
+		joined := strings.Join(appSummaryParts, " &bull; ")
+		heroAppsPill = joined
+		appsChipText = "Latest: " + joined + " &rarr;"
 	}
+	heroAppsBtn := `<a class="btn-dl-hero" href="/downloads">` + downloadAnimIconSVG + `<span>Download Apps</span><span class="btn-dl-meta">` + heroAppsPill + `</span></a>`
+	heroAppsChip := `<a class="util-chip" href="/downloads">` + appsChipText + `</a>`
+	guideAppsBtn := `<a class="btn-dl-hero" style="height:44px;padding:0 18px;font-size:.88rem;" href="/downloads">` + dlSmallIcon + `<span>Download Apps</span></a>`
+	modalAppsBtn := `<a class="btn-dl-hero" style="justify-content:center;" href="/downloads">` + downloadAnimIconSVG + `<span>Download Apps</span></a>`
 
 	heroTGBtn := `<a class="btn-glass" href="#bot-guide">` + tgIcon + `<span>Search &amp; /app in Telegram</span></a>`
 	guideTGBtn := `<span class="util-chip">Send title or file to Telegram bot</span>`
 	modalTGBtn := `<span class="util-chip">Send /app or title in Telegram bot</span>`
-	if strings.TrimSpace(d.TelegramBotURL) != "" {
-		safeTG := html.EscapeString(d.TelegramBotURL)
-		label := "Open Telegram Bot"
-		if strings.TrimSpace(d.BotUsername) != "" {
-			label = "Open @" + html.EscapeString(d.BotUsername)
-		}
-		heroTGBtn = `<a class="btn-glass" href="` + safeTG + `" target="_blank" rel="noopener noreferrer">` + tgIcon + `<span>` + label + `</span></a>`
-		guideTGBtn = `<a class="btn-glass" style="height:44px;padding:0 16px;font-size:.86rem;" href="` + safeTG + `" target="_blank" rel="noopener noreferrer">` + tgIcon + `<span>` + label + `</span></a>`
-		modalTGBtn = `<a class="btn-glass" href="` + safeTG + `" target="_blank" rel="noopener noreferrer">` + tgIcon + `<span>` + label + `</span></a>`
-	}
-
-	apkSizeChip := ""
-	if strings.TrimSpace(d.APKSizeText) != "" {
-		apkSizeChip = `<span class="util-chip">Size: ` + html.EscapeString(d.APKSizeText) + `</span>`
-	}
-	apkSHAChip := ""
-	if sha := strings.TrimSpace(d.APKSHA256); sha != "" {
-		shortSHA := sha
-		if len(shortSHA) > 12 {
-			shortSHA = shortSHA[:12] + "..."
-		}
-		apkSHAChip = `<button type="button" class="util-chip" id="copyShaBtn" title="Copy full SHA-256 checksum">SHA-256: ` + html.EscapeString(shortSHA) + `</button>`
-	}
-
-	var releaseBars []string
-	if notes := strings.TrimSpace(d.ReleaseNotes); notes != "" {
-		releaseBars = append(releaseBars, `<div class="release-bar"><strong>Android v`+safeVer+` Release:</strong> `+html.EscapeString(notes)+`</div>`)
-	}
-	if strings.TrimSpace(d.DesktopDownloadURL) != "" {
-		if winNotes := strings.TrimSpace(d.DesktopReleaseNotes); winNotes != "" {
-			safeWinVer := html.EscapeString(strings.TrimSpace(d.DesktopVersion))
-			if safeWinVer == "" {
-				safeWinVer = "1.0.0"
-			}
-			releaseBars = append(releaseBars, `<div class="release-bar"><strong>Desktop v`+safeWinVer+` Release:</strong> `+html.EscapeString(winNotes)+`</div>`)
-		}
-	}
-	releaseNotesHTML := ""
-	if len(releaseBars) > 0 {
-		releaseNotesHTML = `<div class="release-stack">` + strings.Join(releaseBars, "") + `</div>`
+	if safeTG, tgLabel, ok := formatTelegramCTA(d.TelegramBotURL, d.BotUsername); ok {
+		heroTGBtn = `<a class="btn-glass" href="` + safeTG + `" target="_blank" rel="noopener noreferrer">` + tgIcon + `<span>` + tgLabel + `</span></a>`
+		guideTGBtn = `<a class="btn-glass" style="height:44px;padding:0 16px;font-size:.86rem;" href="` + safeTG + `" target="_blank" rel="noopener noreferrer">` + tgIcon + `<span>` + tgLabel + `</span></a>`
+		modalTGBtn = `<a class="btn-glass" href="` + safeTG + `" target="_blank" rel="noopener noreferrer">` + tgIcon + `<span>` + tgLabel + `</span></a>`
 	}
 
 	// Pick spotlight from the newest update with backdrop/poster artwork, or newest item overall.
@@ -513,8 +437,6 @@ func RenderHomeHTML(d HomeViewData) string {
 	}
 
 	jsOrigin, _ := json.Marshal(d.ServerOrigin)
-	jsSHA, _ := json.Marshal(strings.TrimSpace(d.APKSHA256))
-	jsWinSHA, _ := json.Marshal(strings.TrimSpace(d.DesktopSHA256))
 	updatesSlice := d.Updates
 	if updatesSlice == nil {
 		updatesSlice = []PublicIndexItem{}
@@ -527,20 +449,12 @@ func RenderHomeHTML(d HomeViewData) string {
 		"__STATUS_DOT_CLASS__", dotClass,
 		"__STATUS_TEXT__", safeStatus,
 		"__HEADER_DL_BTN__", headerDLBtn,
-		"__HERO_DL_BTN__", heroDLBtn,
-		"__HERO_DESKTOP_BTN__", heroDesktopBtn,
-		"__HERO_TG_BTN__", heroTGBtn,
-		"__GUIDE_DL_BTN__", guideDLBtn,
-		"__GUIDE_DESKTOP_BTN__", guideDesktopBtn,
-		"__GUIDE_TG_BTN__", guideTGBtn,
-		"__MODAL_CTAS_HTML__", modalDLBtn+modalDesktopBtn+modalTGBtn,
+		"__HERO_CTAS_HTML__", heroAppsBtn+heroTGBtn,
+		"__HERO_APPS_CHIP__", heroAppsChip,
+		"__GUIDE_CTAS_HTML__", guideAppsBtn+guideTGBtn,
+		"__MODAL_CTAS_HTML__", modalAppsBtn+modalTGBtn,
 		"__APP_VERSION__", safeVer,
-		"__APK_SIZE_CHIP__", apkSizeChip,
-		"__APK_SHA_CHIP__", apkSHAChip,
-		"__DESKTOP_META_CHIP__", desktopMetaChip,
-		"__DESKTOP_SHA_CHIP__", desktopSHAChip,
 		"__SERVER_ORIGIN__", safeOrigin,
-		"__RELEASE_NOTES_HTML__", releaseNotesHTML,
 		"__SPOTLIGHT_ART_HTML__", spotArtHTML,
 		"__SPOT_TITLE__", spotTitle,
 		"__SPOT_META__", spotMeta,
@@ -556,8 +470,6 @@ func RenderHomeHTML(d HomeViewData) string {
 		"__INITIAL_FEED_ROWS__", rowsSB.String(),
 		"__YEAR__", year,
 		"__JS_SERVER_ORIGIN__", string(jsOrigin),
-		"__JS_APK_SHA256__", string(jsSHA),
-		"__JS_DESKTOP_SHA256__", string(jsWinSHA),
 		"__JS_INITIAL_UPDATES__", string(jsUpdates),
 	)
 	return replacer.Replace(homeTemplateHTML)
@@ -742,26 +654,16 @@ func RenderWatchHTML(d WatchViewData) string {
 	}
 
 	var appCTAs []string
-	if strings.TrimSpace(d.APKDownloadURL) != "" {
-		lbl := "Download AuroraPlay App"
-		if ver := strings.TrimSpace(d.AppVersion); ver != "" {
-			lbl += " (v" + html.EscapeString(ver) + ")"
-		}
-		appCTAs = append(appCTAs, `<a class="btn btn-gold" href="`+html.EscapeString(d.APKDownloadURL)+`">`+lbl+`</a>`)
+	appLbl := "Download AuroraPlay Apps"
+	if strings.TrimSpace(d.APKDownloadURL) != "" || strings.TrimSpace(d.DesktopDownloadURL) != "" {
+		appCTAs = append(appCTAs, `<a class="btn btn-gold" href="/downloads">`+appLbl+`</a>`)
 	}
-	if strings.TrimSpace(d.DesktopDownloadURL) != "" {
-		lbl := "Windows Desktop App"
-		if ver := strings.TrimSpace(d.DesktopVersion); ver != "" {
-			lbl += " (v" + html.EscapeString(ver) + ")"
-		}
-		appCTAs = append(appCTAs, `<a class="btn" href="`+html.EscapeString(d.DesktopDownloadURL)+`">`+lbl+`</a>`)
-	}
-	if strings.TrimSpace(d.TelegramBotURL) != "" {
+	if safeTG, _, ok := formatTelegramCTA(d.TelegramBotURL, d.BotUsername); ok {
 		botLbl := "Open Telegram Bot"
 		if strings.TrimSpace(d.BotUsername) != "" {
 			botLbl = "Search &amp; Upload via @" + html.EscapeString(d.BotUsername)
 		}
-		appCTAs = append(appCTAs, `<a class="btn" href="`+html.EscapeString(d.TelegramBotURL)+`" target="_blank" rel="noopener noreferrer">`+botLbl+`</a>`)
+		appCTAs = append(appCTAs, `<a class="btn" href="`+safeTG+`" target="_blank" rel="noopener noreferrer">`+botLbl+`</a>`)
 	}
 	appPromoHTML := `<section class="deck-card app-promo"><div><div class="app-promo-kicker">AuroraPlay App &amp; Telegram Bot Sync</div><div class="app-promo-sub">Type any movie name in our Telegram Bot for instant Watch &amp; Download links — or send any movie/series file to the bot and it will automatically be added to the AuroraPlay App.</div></div>`
 	if len(appCTAs) > 0 {
@@ -839,33 +741,11 @@ func RenderTitleHTML(d TitleViewData) string {
 		backdropHTML = `<img class="hero-backdrop-img" src="` + html.EscapeString(art) + `" alt="" loading="eager" decoding="async">`
 	}
 
-	apkBtnHTML := `<a class="btn-glass" href="/#updates">APK Ready Soon</a>`
-	if strings.TrimSpace(d.APKDownloadURL) != "" {
-		lbl := "Download v" + safeVer + " APK"
-		if strings.TrimSpace(d.APKSizeText) != "" {
-			lbl += " • " + html.EscapeString(d.APKSizeText)
-		}
-		apkBtnHTML = `<a class="btn-gold-sm" href="` + html.EscapeString(d.APKDownloadURL) + `">` + lbl + `</a>`
-	}
-	desktopBtnHTML := ""
-	if strings.TrimSpace(d.DesktopDownloadURL) != "" {
-		dVer := html.EscapeString(strings.TrimSpace(d.DesktopVersion))
-		if dVer == "" {
-			dVer = "1.0.0"
-		}
-		dLbl := "Windows App v" + dVer
-		if strings.TrimSpace(d.DesktopSizeText) != "" {
-			dLbl += " • " + html.EscapeString(d.DesktopSizeText)
-		}
-		desktopBtnHTML = `<a class="btn-glass" href="` + html.EscapeString(d.DesktopDownloadURL) + `">` + dLbl + `</a>`
-	}
+	downloadsTopBtn := `<a class="btn-gold-sm" href="/downloads">Downloads</a>`
+	appsBtnHTML := `<a class="btn-gold" href="/downloads">Download AuroraPlay Apps</a>`
 	tgBtnHTML := ""
-	if strings.TrimSpace(d.TelegramBotURL) != "" {
-		lbl := "Open Telegram Bot"
-		if strings.TrimSpace(d.BotUsername) != "" {
-			lbl = "Open @" + html.EscapeString(d.BotUsername)
-		}
-		tgBtnHTML = `<a class="btn-glass" href="` + html.EscapeString(d.TelegramBotURL) + `" target="_blank" rel="noopener noreferrer">` + lbl + `</a>`
+	if safeTG, tgLbl, ok := formatTelegramCTA(d.TelegramBotURL, d.BotUsername); ok {
+		tgBtnHTML = `<a class="btn-glass" href="` + safeTG + `" target="_blank" rel="noopener noreferrer">` + tgLbl + `</a>`
 	}
 
 	var rowsSB strings.Builder
@@ -947,8 +827,8 @@ func RenderTitleHTML(d TitleViewData) string {
 		"__BEST_WATCH_URL__", html.EscapeString(bestWatch),
 		"__BEST_DL_URL__", html.EscapeString(bestDL),
 		"__APP_VERSION__", safeVer,
-		"__APK_BTN_HTML__", apkBtnHTML,
-		"__DESKTOP_BTN_HTML__", desktopBtnHTML,
+		"__DOWNLOADS_TOP_BTN__", downloadsTopBtn,
+		"__APPS_BTN_HTML__", appsBtnHTML,
 		"__TG_BTN_HTML__", tgBtnHTML,
 		"__SEASONS_OR_EDITIONS_HTML__", rowsSB.String(),
 		"__YEAR__", year,
@@ -1021,3 +901,398 @@ const externalPlayersSectionHTML = `<section class="deck-card ext-panel">
         </button>
       </div>
     </section>`
+
+const downloadAnimIconSVG = `<span class="dl-arrow-anim" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><g class="arrow-head"><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></g></svg></span>`
+
+func normalizeDisplayBrand(raw string) string {
+	b := strings.TrimSpace(raw)
+	if b == "" || strings.EqualFold(b, "tg-dirl") {
+		return "AuroraPlay"
+	}
+	return b
+}
+
+func fallbackVersion(raw, def string) string {
+	v := strings.TrimSpace(raw)
+	if v == "" {
+		return def
+	}
+	return v
+}
+
+func fallbackYear(raw string) string {
+	y := strings.TrimSpace(raw)
+	if y == "" {
+		return "2026"
+	}
+	return y
+}
+
+func fallbackZero(raw string) string {
+	v := strings.TrimSpace(raw)
+	if v == "" {
+		return "0"
+	}
+	return v
+}
+
+func truncateDigest(digest string) string {
+	s := strings.TrimSpace(digest)
+	if len(s) > 12 {
+		return s[:12] + "..."
+	}
+	return s
+}
+
+func formatTelegramCTA(tgURL, botUser string) (string, string, bool) {
+	u := strings.TrimSpace(tgURL)
+	if u == "" {
+		return "", "", false
+	}
+	label := "Open Telegram Bot"
+	if user := strings.TrimSpace(botUser); user != "" {
+		label = "Open @" + html.EscapeString(user)
+	}
+	return html.EscapeString(u), label, true
+}
+
+// DownloadsViewData holds sanitized release metadata rendered into GET /downloads.
+type DownloadsViewData struct {
+	BrandName           string
+	StatusText          string
+	IsOnline            bool
+	MaintenanceMode     bool
+	ServerOrigin        string
+	BotUsername         string
+	TelegramBotURL      string
+	AppVersion          string
+	APKDownloadURL      string
+	APKSizeText         string
+	APKSHA256           string
+	ReleaseNotes        string
+	DesktopVersion      string
+	DesktopDownloadURL  string
+	DesktopSizeText     string
+	DesktopSHA256       string
+	DesktopReleaseNotes string
+	Year                string
+}
+
+// RenderDownloadsHTML renders GET /downloads in AuroraPlay's Warm Ivory & Obsidian liquid-glass aesthetic.
+func RenderDownloadsHTML(d DownloadsViewData) string {
+	safeBrand := html.EscapeString(normalizeDisplayBrand(d.BrandName))
+	safeStatus := html.EscapeString(strings.TrimSpace(d.StatusText))
+	if safeStatus == "" {
+		safeStatus = "Online & Ready"
+	}
+	dotClass := ""
+	if d.MaintenanceMode || !d.IsOnline {
+		dotClass = "warn"
+	}
+	safeOrigin := html.EscapeString(strings.TrimSpace(d.ServerOrigin))
+	year := html.EscapeString(fallbackYear(d.Year))
+	safeAppVer := html.EscapeString(fallbackVersion(d.AppVersion, "1.0.0"))
+	safeDeskVer := html.EscapeString(fallbackVersion(d.DesktopVersion, "1.0.0"))
+
+	tgBtnHTML := `<a class="btn-glass" href="/#bot-guide">Telegram /app Guide</a>`
+	if safeTG, tgLabel, ok := formatTelegramCTA(d.TelegramBotURL, d.BotUsername); ok {
+		tgBtnHTML = `<a class="btn-glass" href="` + safeTG + `" target="_blank" rel="noopener noreferrer">` + tgLabel + `</a>`
+	}
+
+	deskVerMeta := "v" + safeDeskVer
+	if strings.TrimSpace(d.DesktopSizeText) != "" {
+		deskVerMeta += " &bull; " + html.EscapeString(d.DesktopSizeText)
+	}
+	desktopVerBadge := `<span class="ver-badge">Pending</span>`
+	desktopDLBtn := `<span class="btn-disabled">Windows Setup Pending</span>`
+	desktopSHAChip := ""
+	if strings.TrimSpace(d.DesktopDownloadURL) != "" {
+		desktopVerBadge = `<span class="ver-badge">` + deskVerMeta + `</span>`
+		desktopDLBtn = `<a class="btn-gold" href="` + html.EscapeString(d.DesktopDownloadURL) + `"><span>Download Windows Setup</span><span>v` + safeDeskVer + `</span></a>`
+		if short := truncateDigest(d.DesktopSHA256); short != "" {
+			desktopSHAChip = `<button type="button" class="util-chip" id="copyWinShaBtn" title="Copy full Windows Setup SHA-256 checksum">Win SHA-256: ` + html.EscapeString(short) + `</button>`
+		}
+	}
+	desktopNotesHTML := `<strong>Desktop Release:</strong> Build pending publication — check back shortly.`
+	if notes := strings.TrimSpace(d.DesktopReleaseNotes); notes != "" {
+		desktopNotesHTML = `<strong>Desktop v` + safeDeskVer + ` Release:</strong> ` + html.EscapeString(notes)
+	}
+
+	apkVerMeta := "v" + safeAppVer
+	if strings.TrimSpace(d.APKSizeText) != "" {
+		apkVerMeta += " &bull; " + html.EscapeString(d.APKSizeText)
+	}
+	apkVerBadge := `<span class="ver-badge">Pending</span>`
+	apkDLBtn := `<span class="btn-disabled">Android APK Pending</span>`
+	apkSHAChip := ""
+	if strings.TrimSpace(d.APKDownloadURL) != "" {
+		apkVerBadge = `<span class="ver-badge">` + apkVerMeta + `</span>`
+		apkDLBtn = `<a class="btn-gold" href="` + html.EscapeString(d.APKDownloadURL) + `"><span>Download Android APK</span><span>v` + safeAppVer + `</span></a>`
+		if short := truncateDigest(d.APKSHA256); short != "" {
+			apkSHAChip = `<button type="button" class="util-chip" id="copyShaBtn" title="Copy full Android APK SHA-256 checksum">APK SHA-256: ` + html.EscapeString(short) + `</button>`
+		}
+	}
+	apkNotesHTML := `<strong>Android Release:</strong> APK upload pending publication.`
+	if notes := strings.TrimSpace(d.ReleaseNotes); notes != "" {
+		apkNotesHTML = `<strong>Android v` + safeAppVer + ` Release:</strong> ` + html.EscapeString(notes)
+	}
+
+	jsOrigin, _ := json.Marshal(strings.TrimSpace(d.ServerOrigin))
+	jsApkSHA, _ := json.Marshal(strings.TrimSpace(d.APKSHA256))
+	jsWinSHA, _ := json.Marshal(strings.TrimSpace(d.DesktopSHA256))
+
+	replacer := strings.NewReplacer(
+		"__BRAND__", safeBrand,
+		"__STATUS_DOT_CLASS__", dotClass,
+		"__STATUS_TEXT__", safeStatus,
+		"__SERVER_ORIGIN__", safeOrigin,
+		"__TG_BTN_HTML__", tgBtnHTML,
+		"__DESKTOP_VER_BADGE__", desktopVerBadge,
+		"__DESKTOP_DL_BTN__", desktopDLBtn,
+		"__DESKTOP_SHA_CHIP__", desktopSHAChip,
+		"__DESKTOP_NOTES_HTML__", desktopNotesHTML,
+		"__APK_VER_BADGE__", apkVerBadge,
+		"__APK_DL_BTN__", apkDLBtn,
+		"__APK_SHA_CHIP__", apkSHAChip,
+		"__APK_NOTES_HTML__", apkNotesHTML,
+		"__YEAR__", year,
+		"__JS_SERVER_ORIGIN__", string(jsOrigin),
+		"__JS_APK_SHA256__", string(jsApkSHA),
+		"__JS_DESKTOP_SHA256__", string(jsWinSHA),
+	)
+	return replacer.Replace(downloadsTemplateHTML)
+}
+
+// HumorKind classifies which curated decoy comedy bank serves an intercepted or edge request.
+type HumorKind string
+
+const (
+	HumorWorkerRoot  HumorKind = "worker_root"
+	HumorNodeBlocked HumorKind = "node_blocked"
+	HumorAdminTrap   HumorKind = "admin_trap"
+	HumorSSOFailed   HumorKind = "sso_failed"
+	HumorNotFound    HumorKind = "not_found"
+)
+
+// HumorViewData customizes the rendered Liquid Glass humor decoy page.
+type HumorViewData struct {
+	BrandName  string
+	StatusCode int
+	Kind       HumorKind
+	ShowLinks  bool
+	BuildLabel string
+}
+
+type humorScenario struct {
+	Badge string `json:"badge"`
+	Title string `json:"title"`
+	Punch string `json:"punch"`
+	G1    string `json:"g1"`
+	G2    string `json:"g2"`
+	G3    string `json:"g3"`
+}
+
+var humorScenariosByKind = map[HumorKind][]humorScenario{
+	HumorWorkerRoot: {
+		{
+			Badge: "ROLE: CARGO GOBLIN",
+			Title: "Hold On — This Is Just a Cargo Truck",
+			Punch: "You knocked on an edge relay dock! No glossy homepage lives here — I just haul spicy 4K byte ranges in the dark while humming quietly.",
+			G1:    "Confused",
+			G2:    "420 RPM",
+			G3:    "Cold Espresso",
+		},
+		{
+			Badge: "STATUS: VIBING IN BYTES",
+			Title: "Worker Node Nap Time Violation",
+			Punch: "Congratulations, you discovered a worker node! Its entire personality is pushing HTTP 206 chunks at unhealthy speeds. Nothing clickable in sight.",
+			G1:    "Sleepy",
+			G2:    "9000 RPM",
+			G3:    "Half-Full Mug",
+		},
+		{
+			Badge: "DELIVERY BAY ONLY",
+			Title: "No Popcorn Counter at This Door",
+			Punch: "This server wears safety boots and moves packets from vault to player. If you wanted movie posters, check the cinema entrance instead.",
+			G1:    "Busy Hauling",
+			G2:    "1337 RPM",
+			G3:    "Double Chai",
+		},
+		{
+			Badge: "EDGE RELAY // HUSH",
+			Title: "Nothing Here Except Flying Packets",
+			Punch: "Respect for checking the node URL directly! Sadly there are zero buttons here, unless you count the imaginary 'don't touch me' sticker on the rack.",
+			G1:    "Inspecting You",
+			G2:    "777 RPM",
+			G3:    "Empty Pot",
+		},
+	},
+	HumorNodeBlocked: {
+		{
+			Badge: "CLEARANCE: VIPONLY",
+			Title: "Tinted Windows & Bouncer Mode Active",
+			Punch: "Looks like you tried opening a private media relay link directly in the browser. This hallway only unlocks for AuroraPlay players — everyone else gets a sarcastic greeting card.",
+			G1:    "Suspicious",
+			G2:    "Locked Tight",
+			G3:    "No Donuts Left",
+		},
+		{
+			Badge: "403 // NICE INSPECT",
+			Title: "Respect the DevTools Hustle, Wrong Door",
+			Punch: "Saw you peeking at stream URLs! Unfortunately this node checks VIP passes before spilling a single byte, and browsers don't make the guest list.",
+			G1:    "Unimpressed",
+			G2:    "Brick Wall RPM",
+			G3:    "Cold Matcha",
+		},
+		{
+			Badge: "TOKEN // NAP TIME",
+			Title: "That Ticket Already Tuned Out",
+			Punch: "Either that link expired, got tampered with on a napkin, or this worker strictly serves native app traffic. Try refreshing from your library instead.",
+			G1:    "Judgey Eyebrow",
+			G2:    "0 Bytes/sec",
+			G3:    "Iced Latte",
+		},
+	},
+	HumorAdminTrap: {
+		{
+			Badge: "CLEARANCE: POTATO",
+			Title: "CLASSIFIED: Guarded by One Sleeping Golden Retriever",
+			Punch: "Bold of you to stroll straight toward restricted controls! Our 300 IQ firewall checked your vibe and respectfully handed you a fake badge and an empty hallway.",
+			G1:    "Amused",
+			G2:    "Laser Sharks: 4",
+			G3:    "Decaf Only",
+		},
+		{
+			Badge: "404 // MOVED TO MOON",
+			Title: "Wrong Secret Door, Agent 007",
+			Punch: "You knocked with real executive confidence, sadly this door opens into a broom closet packed with stale cookies and imaginary server logs.",
+			G1:    "Giggling",
+			G2:    "BroomCloset-v9",
+			G3:    "Tea Bag Reused",
+		},
+		{
+			Badge: "HONEYPOT // NOT REALLY",
+			Title: "Congratulations, You Earned Zero Points",
+			Punch: "Whether you're a curious human or an enthusiastic scanner script, the real control panel doesn't live on public guesswork. Nice try though!",
+			G1:    "Watching Closely",
+			G2:    "640K Should Do",
+			G3:    "3% Left",
+		},
+		{
+			Badge: "VAULT // CLOAKED",
+			Title: "404: Control Deck Currently Wearing Camouflage",
+			Punch: "There is definitely nothing sneaky behind this curtain. Also definitely no big red buttons here. Definitely go grab some popcorn elsewhere.",
+			G1:    "Mysterious",
+			G2:    "Stealth-100",
+			G3:    "Sparkling Water",
+		},
+	},
+	HumorSSOFailed: {
+		{
+			Badge: "MISSION DESTRUCTED",
+			Title: "That Golden Ticket Self-Destructed",
+			Punch: "Dynamic access links are single-use like cinema popcorn: once redeemed or expired, all you get back is salty crumbs and a polite shrug.",
+			G1:    "Ashamed Printer",
+			G2:    "Nonce: Vaporized",
+			G3:    "Warm Water",
+		},
+		{
+			Badge: "403 // ONCE ONLY",
+			Title: "Nice Replay — Wrong Magic Scroll",
+			Punch: "One click per magic key! If you still need inside, mint a fresh key through official channels instead of refreshing this tab furiously.",
+			G1:    "Unmoved",
+			G2:    "Key Shards: 0",
+			G3:    "Black Coffee",
+		},
+	},
+	HumorNotFound: {
+		{
+			Badge: "SCREEN 99 // MISSING",
+			Title: "Wrong Cinema Auditorium",
+			Punch: "Looks like you walked into Screen 99 holding warm popcorn, only to discover an extension cord plugged into a slightly confused toaster.",
+			G1:    "Lost Usher",
+			G2:    "Projector: Asleep",
+			G3:    "Extra Butter",
+		},
+		{
+			Badge: "404 // PLOT HOLE",
+			Title: "We Checked Behind the Projector Too",
+			Punch: "Searched the catalog, peeked under the velvet curtains, and asked a friendly Telegram bot — this route definitely never made the final cut.",
+			G1:    "Shrugging",
+			G2:    "Reels Found: 0",
+			G3:    "Flat Soda",
+		},
+		{
+			Badge: "MATRIX GLITCH",
+			Title: "Congratulations, You Found Uncharted Empty Space",
+			Punch: "Nothing is broken, you just wandered slightly past the carpet edge. Head back toward the library or official app downloads!",
+			G1:    "Chill",
+			G2:    "Gravity: Optional",
+			G3:    "Late Night Chai",
+		},
+	},
+}
+
+func pickCryptoRandIndex(n int) int {
+	if n <= 1 {
+		return 0
+	}
+	v, err := rand.Int(rand.Reader, big.NewInt(int64(n)))
+	if err != nil {
+		return int(time.Now().UnixNano() % int64(n))
+	}
+	return int(v.Int64())
+}
+
+// RenderHumorHTML renders a dynamic Liquid Glass humor decoy page for node/admin/404 paths.
+func RenderHumorHTML(d HumorViewData) string {
+	safeBrand := html.EscapeString(normalizeDisplayBrand(d.BrandName))
+	pool, ok := humorScenariosByKind[d.Kind]
+	if !ok || len(pool) == 0 {
+		pool = humorScenariosByKind[HumorNotFound]
+	}
+	idx := pickCryptoRandIndex(len(pool))
+	chosen := pool[idx]
+
+	code := d.StatusCode
+	if code <= 0 {
+		code = 404
+	}
+	codeTag := fmt.Sprintf("HTTP %d", code)
+	g1Lbl, g2Lbl, g3Lbl := "Node Mood", "Turbo Engine", "Ops Fuel"
+	if d.Kind == HumorAdminTrap || d.Kind == HumorSSOFailed {
+		g1Lbl, g2Lbl, g3Lbl = "Security Mood", "Trap Calibration", "Guard Fuel"
+	}
+
+	var actionsSB strings.Builder
+	if d.ShowLinks {
+		actionsSB.WriteString(`<a class="btn-glass" href="/">Back to Library</a>`)
+		actionsSB.WriteString(`<a class="btn-glass" href="/downloads">Download Apps</a>`)
+	}
+	buildStampHTML := `<span>Aurora Signal Network</span>`
+	if lbl := strings.TrimSpace(d.BuildLabel); lbl != "" {
+		buildStampHTML = `<span>Build ` + html.EscapeString(lbl) + `</span>`
+	}
+
+	jsPool, _ := json.Marshal(pool)
+
+	replacer := strings.NewReplacer(
+		"__PAGE_TITLE__", html.EscapeString(chosen.Title)+" — "+safeBrand,
+		"__BRAND__", safeBrand,
+		"__CODE_BADGE__", html.EscapeString(codeTag),
+		"__SUB_BADGE__", html.EscapeString(chosen.Badge),
+		"__HEADLINE__", html.EscapeString(chosen.Title),
+		"__PUNCHLINE__", html.EscapeString(chosen.Punch),
+		"__G1_LBL__", g1Lbl,
+		"__G1_VAL__", html.EscapeString(chosen.G1),
+		"__G2_LBL__", g2Lbl,
+		"__G2_VAL__", html.EscapeString(chosen.G2),
+		"__G3_LBL__", g3Lbl,
+		"__G3_VAL__", html.EscapeString(chosen.G3),
+		"__ACTIONS_HTML__", actionsSB.String(),
+		"__BUILD_STAMP_HTML__", buildStampHTML,
+		"__JS_HUMOR_POOL__", string(jsPool),
+		"__JS_HUMOR_IDX__", strconvItoa(idx),
+	)
+	return replacer.Replace(humorTemplateHTML)
+}

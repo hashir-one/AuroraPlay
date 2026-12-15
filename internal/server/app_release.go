@@ -12,11 +12,13 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"go.uber.org/zap"
 
 	"tg-dirl/internal/config"
 	tgcrypto "tg-dirl/internal/crypto"
+	"tg-dirl/internal/web"
 )
 
 const maxAPKUploadBytes int64 = 512 << 20 // 512 MiB ceiling for streaming APK / desktop installer uploads
@@ -217,6 +219,39 @@ func (s *Server) resolvePublicClientDownloads() publicClientDownloads {
 		}
 	}
 	return out
+}
+
+func (s *Server) handleDownloadsPage(w http.ResponseWriter, r *http.Request) {
+	if s.cfg.IsWorkerMode() {
+		s.writeClientOrHumorError(w, r, "Not found on edge node.", http.StatusNotFound, web.HumorNodeBlocked)
+		return
+	}
+	ready, statusTxt, origin, botUser, tgURL := s.buildPublicBrandingAndBot(r)
+	dl := s.resolvePublicClientDownloads()
+	pageHTML := web.RenderDownloadsHTML(web.DownloadsViewData{
+		BrandName:           s.cfg.GetBrandName(),
+		StatusText:          statusTxt,
+		IsOnline:            ready,
+		MaintenanceMode:     s.cfg.IsMaintenanceMode(),
+		ServerOrigin:        origin,
+		BotUsername:         botUser,
+		TelegramBotURL:      tgURL,
+		AppVersion:          dl.apkRel.Version,
+		APKDownloadURL:      dl.apkDLURL,
+		APKSizeText:         dl.apkSizeTxt,
+		APKSHA256:           dl.apkRel.SHA256,
+		ReleaseNotes:        dl.apkRel.ReleaseNotes,
+		DesktopVersion:      dl.desktopRel.Version,
+		DesktopDownloadURL:  dl.desktopDLURL,
+		DesktopSizeText:     dl.desktopSizeTxt,
+		DesktopSHA256:       dl.desktopRel.SHA256,
+		DesktopReleaseNotes: dl.desktopRel.ReleaseNotes,
+		Year:                time.Now().UTC().Format("2006"),
+	})
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write([]byte(pageHTML))
 }
 
 func (s *Server) serveReleaseBinaryDownload(w http.ResponseWriter, r *http.Request, spec releaseBinaryDownloadSpec) {

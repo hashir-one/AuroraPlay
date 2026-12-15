@@ -1,0 +1,483 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="theme-color" id="metaThemeColor" content="#f5f2eb">
+  <meta name="description" content="__BRAND__ — Download native Windows Desktop and Android apps with SHA-256 verification and release notes.">
+  <meta name="robots" content="noindex, nofollow">
+  <title>Downloads — __BRAND__ Apps</title>
+  <link rel="icon" type="image/svg+xml"
+    href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 108 108'%3E%3Cdefs%3E%3ClinearGradient id='aT' x1='18' y1='22' x2='88' y2='56' gradientUnits='userSpaceOnUse'%3E%3Cstop offset='0%25' stop-color='%2338BDF8'/%3E%3Cstop offset='52%25' stop-color='%2334D399'/%3E%3Cstop offset='100%25' stop-color='%23F6DF8A'/%3E%3C/linearGradient%3E%3ClinearGradient id='aM' x1='30' y1='30' x2='86' y2='62' gradientUnits='userSpaceOnUse'%3E%3Cstop offset='0%25' stop-color='%23FFF7D6'/%3E%3Cstop offset='55%25' stop-color='%23E6C35A'/%3E%3Cstop offset='100%25' stop-color='%23D4AF37'/%3E%3C/linearGradient%3E%3ClinearGradient id='aL' x1='24' y1='62' x2='84' y2='86' gradientUnits='userSpaceOnUse'%3E%3Cstop offset='0%25' stop-color='%23D4AF37'/%3E%3Cstop offset='100%25' stop-color='%23825D0D'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='108' height='108' rx='26' fill='%23050609'/%3E%3Cpath d='M26 28C44 16 66 24 85 48C70 40 50 35 34 42Z' fill='url(%23aT)'/%3E%3Cpath d='M34 31L84 54L34 77C39 63 39 45 34 31Z' fill='url(%23aM)'/%3E%3Cpath d='M26 80C44 92 66 84 85 60C70 68 50 73 34 66Z' fill='url(%23aL)'/%3E%3Cpath d='M39 42L67 54L39 66Z' fill='%230A0B10'/%3E%3C/svg%3E">
+  <style>
+    :root,
+    [data-theme="light"] {
+      --bg: #f4f1ea;
+      --bg-elev: rgba(255, 255, 255, 0.58);
+      --glass: rgba(255, 255, 255, 0.50);
+      --glass-strong: rgba(255, 255, 255, 0.78);
+      --glass-hover: rgba(255, 255, 255, 0.92);
+      --border: rgba(255, 255, 255, 0.74);
+      --border-soft: rgba(15, 23, 42, 0.08);
+      --border-gold: rgba(180, 134, 24, 0.42);
+      --specular: rgba(255, 255, 255, 0.98);
+      --gloss-dome: linear-gradient(180deg, rgba(255, 255, 255, 0.72) 0%, rgba(255, 255, 255, 0.16) 44%, transparent 100%);
+      --text: #111827;
+      --text-soft: #334155;
+      --muted: #5b6779;
+      --gold-bright: #966a08;
+      --gold: #c69622;
+      --gold-deep: #7a5607;
+      --ok: #16a34a;
+      --warn: #d97706;
+      --shadow: 0 22px 54px rgba(17, 24, 39, 0.09);
+    }
+
+    [data-theme="dark"] {
+      --bg: #050507;
+      --bg-elev: rgba(16, 16, 22, 0.64);
+      --glass: rgba(255, 255, 255, 0.055);
+      --glass-strong: rgba(20, 20, 28, 0.74);
+      --glass-hover: rgba(255, 255, 255, 0.11);
+      --border: rgba(255, 255, 255, 0.15);
+      --border-soft: rgba(255, 255, 255, 0.08);
+      --border-gold: rgba(212, 175, 55, 0.44);
+      --specular: rgba(255, 255, 255, 0.18);
+      --gloss-dome: linear-gradient(180deg, rgba(255, 255, 255, 0.14) 0%, rgba(255, 255, 255, 0.03) 45%, transparent 100%);
+      --text: #f8fafc;
+      --text-soft: #cbd5e1;
+      --muted: #8a94a6;
+      --gold-bright: #fae39c;
+      --gold: #d4af37;
+      --gold-deep: #967016;
+      --ok: #22c55e;
+      --warn: #f59e0b;
+      --shadow: 0 28px 68px rgba(0, 0, 0, 0.65);
+    }
+
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+
+    html, body {
+      margin: 0;
+      width: 100%;
+      max-width: 100vw;
+      overflow-x: clip;
+      min-height: 100vh;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", Roboto, Inter, sans-serif;
+      line-height: 1.5;
+      transition: background-color 0.25s ease, color 0.25s ease;
+    }
+
+    a { color: inherit; text-decoration: none; }
+
+    .ambient-stage { position: fixed; inset: 0; pointer-events: none; z-index: 0; overflow: hidden; }
+    .aura-orb { position: absolute; border-radius: 50%; filter: blur(95px); opacity: 0.45; }
+    .aura-1 { width: 600px; height: 420px; top: -150px; left: 10%; background: radial-gradient(circle, rgba(212, 175, 55, 0.34), rgba(150, 112, 22, 0.06) 70%); }
+    .aura-2 { width: 480px; height: 480px; top: 20%; right: -120px; background: radial-gradient(circle, rgba(56, 189, 248, 0.16), rgba(45, 55, 88, 0.10) 70%); }
+    .mesh-veil {
+      position: absolute; inset: 0;
+      background-image: linear-gradient(to right, rgba(15, 23, 42, 0.03) 1px, transparent 1px), linear-gradient(to bottom, rgba(15, 23, 42, 0.03) 1px, transparent 1px);
+      background-size: 64px 64px;
+      mask-image: radial-gradient(ellipse 85% 65% at 50% 15%, black 20%, transparent 80%);
+      -webkit-mask-image: radial-gradient(ellipse 85% 65% at 50% 15%, black 20%, transparent 80%);
+    }
+    [data-theme="dark"] .mesh-veil {
+      background-image: linear-gradient(to right, rgba(255, 255, 255, 0.024) 1px, transparent 1px), linear-gradient(to bottom, rgba(255, 255, 255, 0.024) 1px, transparent 1px);
+    }
+
+    .app-shell { position: relative; z-index: 1; }
+    .container { max-width: 1180px; margin: 0 auto; padding: 0 20px; }
+
+    .topbar {
+      position: sticky; top: 0; z-index: 40;
+      background: var(--glass-strong);
+      backdrop-filter: blur(28px) saturate(185%);
+      -webkit-backdrop-filter: blur(28px) saturate(185%);
+      border-bottom: 1px solid var(--border);
+      box-shadow: inset 0 1px 0 var(--specular), 0 8px 30px rgba(15, 23, 42, 0.05);
+    }
+    .topbar-inner {
+      min-height: 66px;
+      display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap;
+      padding: 8px 0;
+    }
+    .brand { display: inline-flex; align-items: center; gap: 10px; font-weight: 800; font-size: 1.05rem; letter-spacing: -0.02em; }
+    .brand-logo {
+      width: 34px; height: 34px; border-radius: 10px;
+      background: linear-gradient(145deg, #1b170e, #0a0a0d);
+      border: 1px solid rgba(212, 175, 55, 0.55);
+      display: grid; place-items: center;
+      box-shadow: 0 6px 18px rgba(212, 175, 55, 0.22);
+    }
+    .brand-logo svg { width: 22px; height: 22px; }
+    .top-nav { display: flex; align-items: center; gap: 6px; }
+    .top-nav a {
+      padding: 7px 12px; border-radius: 9px; font-size: 0.84rem; font-weight: 600; color: var(--muted);
+      transition: color 0.16s ease, background 0.16s ease;
+    }
+    .top-nav a:hover { color: var(--text); background: var(--glass); }
+    .top-nav a.active { color: var(--gold-bright); background: rgba(212, 175, 55, 0.14); border: 1px solid var(--border-gold); }
+    .top-right { display: flex; align-items: center; gap: 8px; }
+    .glass-pill {
+      display: inline-flex; align-items: center; gap: 7px; height: 36px; padding: 0 12px;
+      border-radius: 999px; font-size: 0.78rem; font-weight: 650;
+      background: var(--glass); border: 1px solid var(--border); color: var(--text-soft);
+    }
+    .icon-btn {
+      width: 36px; height: 36px; border-radius: 10px;
+      background: var(--glass); border: 1px solid var(--border); color: var(--gold-bright);
+      display: inline-flex; align-items: center; justify-content: center; cursor: pointer;
+    }
+    .icon-btn svg { width: 16px; height: 16px; }
+    .pulse-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); box-shadow: 0 0 8px var(--ok); }
+    .pulse-dot.warn { background: var(--warn); box-shadow: 0 0 8px var(--warn); }
+
+    .hero-head { padding: 38px 0 24px; }
+    .kicker {
+      display: inline-flex; align-items: center; gap: 8px;
+      padding: 6px 13px; border-radius: 999px; font-size: 0.76rem; font-weight: 700;
+      letter-spacing: 0.04em; text-transform: uppercase;
+      color: var(--gold-bright); background: rgba(212, 175, 55, 0.12); border: 1px solid var(--border-gold);
+      margin-bottom: 14px;
+    }
+    .hero-title { margin: 0 0 10px; font-size: clamp(1.85rem, 4vw, 2.9rem); font-weight: 850; letter-spacing: -0.03em; line-height: 1.1; }
+    .hero-accent {
+      background: linear-gradient(125deg, var(--text) 15%, var(--gold-bright) 58%, var(--gold) 100%);
+      -webkit-background-clip: text; background-clip: text; -webkit-text-fill-color: transparent;
+    }
+    .hero-sub { margin: 0 0 18px; color: var(--text-soft); font-size: 0.98rem; max-width: 700px; }
+    .util-row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+
+    .util-chip {
+      display: inline-flex; align-items: center; gap: 7px; padding: 8px 13px; border-radius: 10px;
+      font-size: 0.78rem; font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      color: var(--text-soft); background: var(--glass); border: 1px solid var(--border-soft);
+      backdrop-filter: blur(12px); cursor: pointer; transition: border-color 0.16s ease, color 0.16s ease;
+    }
+    .util-chip:hover { border-color: var(--border-gold); color: var(--gold-bright); }
+
+    .glass-panel {
+      position: relative;
+      background: var(--bg-elev);
+      border: 1px solid var(--border);
+      border-radius: 24px;
+      backdrop-filter: blur(32px) saturate(190%);
+      -webkit-backdrop-filter: blur(32px) saturate(190%);
+      box-shadow: var(--shadow), inset 0 1.5px 0 var(--specular);
+      overflow: hidden;
+    }
+    .glass-panel::before {
+      content: ""; position: absolute; inset: 0 0 auto 0; height: 42%;
+      background: var(--gloss-dome); pointer-events: none; z-index: 0;
+    }
+    .glass-panel > * { position: relative; z-index: 1; }
+
+    .apps-grid {
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(330px, 1fr));
+      gap: 22px; margin-bottom: 24px;
+    }
+    .app-card { padding: 26px; display: flex; flex-direction: column; gap: 16px; }
+    .app-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; }
+    .app-id { display: flex; align-items: center; gap: 13px; }
+    .app-badge-ico {
+      width: 48px; height: 48px; border-radius: 14px;
+      background: linear-gradient(145deg, #1b170e, #0a0a0d);
+      border: 1px solid var(--border-gold);
+      color: #f6df8a; display: grid; place-items: center; flex-shrink: 0;
+      box-shadow: 0 8px 20px rgba(212, 175, 55, 0.22);
+    }
+    .app-badge-ico svg { width: 24px; height: 24px; }
+    .app-kicker { font-size: 0.72rem; font-weight: 750; letter-spacing: 0.08em; text-transform: uppercase; color: var(--gold-bright); }
+    .app-name { margin: 2px 0 0; font-size: 1.28rem; font-weight: 820; letter-spacing: -0.02em; }
+    .ver-badge {
+      padding: 5px 11px; border-radius: 999px; font-size: 0.76rem; font-weight: 750; white-space: nowrap;
+      color: var(--gold-bright); background: rgba(212, 175, 55, 0.14); border: 1px solid var(--border-gold);
+    }
+    .app-desc { margin: 0; font-size: 0.9rem; color: var(--text-soft); }
+
+    .feat-chips { display: flex; flex-wrap: wrap; gap: 7px; }
+    .feat-chip {
+      padding: 5px 10px; border-radius: 8px; font-size: 0.75rem; font-weight: 650;
+      background: var(--glass); border: 1px solid var(--border-soft); color: var(--text-soft);
+    }
+
+    .app-actions { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+    .btn-gold {
+      display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+      min-height: 46px; padding: 0 20px; border-radius: 12px; font-weight: 750; font-size: 0.9rem;
+      color: #141005; cursor: pointer;
+      background: linear-gradient(135deg, #fbe8a6 0%, #dfc053 50%, #b5891d 100%);
+      border: 1px solid rgba(255, 246, 209, 0.76);
+      box-shadow: 0 12px 26px rgba(212, 175, 55, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.72);
+      transition: transform 0.16s ease, box-shadow 0.2s ease;
+    }
+    .btn-gold:hover { transform: translateY(-1px); box-shadow: 0 16px 32px rgba(212, 175, 55, 0.36); }
+    .btn-gold svg, .btn-glass svg { width: 17px; height: 17px; flex-shrink: 0; }
+    .btn-disabled {
+      display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+      min-height: 46px; padding: 0 20px; border-radius: 12px; font-weight: 700; font-size: 0.88rem;
+      background: var(--glass); border: 1px solid var(--border-soft); color: var(--muted); cursor: default;
+    }
+    .btn-glass {
+      display: inline-flex; align-items: center; justify-content: center; gap: 7px;
+      min-height: 40px; padding: 0 14px; border-radius: 10px;
+      background: var(--glass); border: 1px solid var(--border); color: var(--text); font-weight: 650; font-size: 0.83rem;
+      transition: border-color 0.16s ease, background 0.16s ease;
+    }
+    .btn-glass:hover { border-color: var(--border-gold); background: var(--glass-hover); }
+
+    .release-box {
+      margin-top: auto; padding: 12px 14px; border-radius: 14px;
+      background: var(--glass); border: 1px solid var(--border-soft);
+      font-size: 0.82rem; color: var(--text-soft);
+    }
+    .release-box strong { color: var(--gold-bright); }
+
+    .sync-card {
+      padding: 22px 26px; margin-bottom: 30px;
+      display: flex; align-items: center; justify-content: space-between; gap: 18px; flex-wrap: wrap;
+    }
+    .sync-title { margin: 0 0 4px; font-size: 1.04rem; font-weight: 780; }
+    .sync-sub { margin: 0; font-size: 0.86rem; color: var(--muted); max-width: 660px; }
+    .code-inline {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.84em;
+      padding: 2px 6px; border-radius: 6px; background: rgba(212, 175, 55, 0.14); color: var(--gold-bright);
+    }
+
+    footer { border-top: 1px solid var(--border-soft); padding: 18px 0 30px; color: var(--muted); font-size: 0.8rem; }
+    .foot-inner { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+
+    .toast {
+      position: fixed; left: 50%; bottom: 24px; transform: translate(-50%, 10px);
+      background: var(--glass-strong); color: var(--text); border: 1px solid var(--border-gold);
+      padding: 10px 16px; border-radius: 12px; font-size: 0.84rem; font-weight: 650;
+      backdrop-filter: blur(20px); opacity: 0; pointer-events: none; transition: opacity 0.2s ease, transform 0.2s ease; z-index: 99;
+    }
+    .toast.show { opacity: 1; transform: translate(-50%, 0); }
+
+    @media (max-width: 900px) {
+      .top-nav { display: none; }
+      .hide-sm { display: none; }
+    }
+    @media (max-width: 760px) {
+      .hero-head { padding: 26px 0 18px; }
+      .apps-grid { grid-template-columns: 1fr; }
+      .app-card { padding: 20px; }
+      .btn-gold { width: 100%; }
+      .util-chip { width: 100%; justify-content: center; }
+      .sync-card { padding: 18px 20px; }
+    }
+  </style>
+</head>
+
+<body>
+  <div class="ambient-stage" aria-hidden="true">
+    <div class="aura-orb aura-1"></div>
+    <div class="aura-orb aura-2"></div>
+    <div class="mesh-veil"></div>
+  </div>
+
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="container topbar-inner">
+        <a href="/" class="brand">
+          <span class="brand-logo" aria-hidden="true">
+            <svg viewBox="0 0 108 108" fill="none">
+              <defs>
+                <linearGradient id="dlAurTop" x1="18" y1="22" x2="88" y2="56" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#38BDF8"/><stop offset="52%" stop-color="#34D399"/><stop offset="100%" stop-color="#F6DF8A"/></linearGradient>
+                <linearGradient id="dlAurMid" x1="30" y1="30" x2="86" y2="62" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#FFF7D6"/><stop offset="55%" stop-color="#E6C35A"/><stop offset="100%" stop-color="#D4AF37"/></linearGradient>
+                <linearGradient id="dlAurLow" x1="24" y1="62" x2="84" y2="86" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#D4AF37"/><stop offset="100%" stop-color="#825D0D"/></linearGradient>
+              </defs>
+              <path d="M26 28C44 16 66 24 85 48C70 40 50 35 34 42Z" fill="url(#dlAurTop)"/>
+              <path d="M34 31L84 54L34 77C39 63 39 45 34 31Z" fill="url(#dlAurMid)"/>
+              <path d="M26 80C44 92 66 84 85 60C70 68 50 73 34 66Z" fill="url(#dlAurLow)"/>
+              <path d="M39 42L67 54L39 66Z" fill="#0A0B10"/>
+            </svg>
+          </span>
+          <span>__BRAND__</span>
+        </a>
+
+        <nav class="top-nav" aria-label="Primary">
+          <a href="/">Library</a>
+          <a href="/#updates">Latest Index</a>
+          <a href="/#bot-guide">Telegram Bot</a>
+          <a href="/downloads" class="active">Downloads</a>
+        </nav>
+
+        <div class="top-right">
+          <span class="glass-pill hide-sm">
+            <span class="pulse-dot __STATUS_DOT_CLASS__"></span>
+            <span>__STATUS_TEXT__</span>
+          </span>
+          <button type="button" class="icon-btn" id="themeToggleBtn" aria-label="Toggle Light/Dark theme" title="Switch Smoked Obsidian / Frosted Pearl Glass">
+            <svg id="themeIcon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+          </button>
+          <a class="btn-glass" href="/">&larr; Library</a>
+        </div>
+      </div>
+    </header>
+
+    <main class="container">
+      <section class="hero-head">
+        <div class="kicker">Official Client Builds &bull; Zero Ads &bull; Direct Cluster Sync</div>
+        <h1 class="hero-title">AuroraPlay <span class="hero-accent">Apps &amp; Releases.</span></h1>
+        <p class="hero-sub">
+          Install our native Windows Desktop theater and Android TV / mobile player to stream indexed 4K libraries, Live TV channels, and Telegram bot uploads directly from <span class="code-inline">__SERVER_ORIGIN__</span>.
+        </p>
+        <div class="util-row">
+          <button type="button" class="util-chip" id="copyServerBtn" title="Copy cluster URL for initial sign-in">
+            <span>Server: __SERVER_ORIGIN__</span>
+          </button>
+          __TG_BTN_HTML__
+        </div>
+      </section>
+
+      <section class="apps-grid" aria-label="Official Downloads">
+        <article class="glass-panel app-card">
+          <div class="app-top">
+            <div class="app-id">
+              <span class="app-badge-ico" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="currentColor"><path d="M3 5.5L10.5 4.4V11.3H3V5.5ZM11.5 4.2L21 2.8V11.3H11.5V4.2ZM3 12.3H10.5V19.6L3 18.5V12.3ZM11.5 12.3H21V21.2L11.5 19.8V12.3Z"/></svg>
+              </span>
+              <div>
+                <div class="app-kicker">Windows 10 / 11 &bull; x64</div>
+                <h2 class="app-name">AuroraPlay Desktop</h2>
+              </div>
+            </div>
+            __DESKTOP_VER_BADGE__
+          </div>
+
+          <p class="app-desc">
+            Native C++ / Qt 6 theater powered by hardware <span class="code-inline">libmpv</span> (<span class="code-inline">d3d11va</span>), Liquid Glass UI, smooth 60fps scrolling, multi-threaded offline downloads, and synchronized Continue Watching.
+          </p>
+
+          <div class="feat-chips">
+            <span class="feat-chip">Qt 6.8 + libmpv</span>
+            <span class="feat-chip">HEVC 10-bit Hardware</span>
+            <span class="feat-chip">Skip Intro +85s</span>
+            <span class="feat-chip">Offline Queue</span>
+            <span class="feat-chip">Categorized Live TV</span>
+          </div>
+
+          <div class="app-actions">
+            __DESKTOP_DL_BTN__
+            __DESKTOP_SHA_CHIP__
+          </div>
+
+          <div class="release-box">__DESKTOP_NOTES_HTML__</div>
+        </article>
+
+        <article class="glass-panel app-card">
+          <div class="app-top">
+            <div class="app-id">
+              <span class="app-badge-ico" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="2" width="14" height="20" rx="3"/><line x1="12" y1="18" x2="12.01" y2="18"/></svg>
+              </span>
+              <div>
+                <div class="app-kicker">Android 8.0+ &bull; Mobile &amp; TV</div>
+                <h2 class="app-name">AuroraPlay Android</h2>
+              </div>
+            </div>
+            __APK_VER_BADGE__
+          </div>
+
+          <p class="app-desc">
+            Signed Kotlin + Jetpack Compose player built on Media3 + Jellyfin FFmpeg with DDP 5.1 / TrueHD / DTS decoding, ASS/SRT subtitle selection, PIN-protected Kids profiles, and 1-click VLC handoff.
+          </p>
+
+          <div class="feat-chips">
+            <span class="feat-chip">Media3 + Jellyfin FFmpeg</span>
+            <span class="feat-chip">HLS / DASH Live TV</span>
+            <span class="feat-chip">ASS / SRT Tracks</span>
+            <span class="feat-chip">PIN Kids Profiles</span>
+            <span class="feat-chip">Online OTA Alerts</span>
+          </div>
+
+          <div class="app-actions">
+            __APK_DL_BTN__
+            __APK_SHA_CHIP__
+          </div>
+
+          <div class="release-box">__APK_NOTES_HTML__</div>
+        </article>
+      </section>
+
+      <section class="glass-panel sync-card">
+        <div>
+          <h3 class="sync-title">Telegram Bot <span class="code-inline">/app</span> &amp; External Player Sync</h3>
+          <p class="sync-sub">
+            Prefer instant Telegram chat links or VLC? Send any movie title or media file up to <span class="code-inline">4 GB</span> in Telegram to receive browser stream URLs, direct download tokens, and automatic app indexing — or type <span class="code-inline">/app</span> anytime to fetch builds in chat.
+          </p>
+        </div>
+        <div class="app-actions">
+          __TG_BTN_HTML__
+          <a class="btn-glass" href="/">Open Library Search</a>
+        </div>
+      </section>
+    </main>
+
+    <footer>
+      <div class="container foot-inner">
+        <span>&copy; __YEAR__ __BRAND__ — Official Client Releases</span>
+        <span>SHA-256 verified installers &bull; <span class="code-inline">/download/auroraplay-setup.exe</span> &bull; <span class="code-inline">/download/auroraplay.apk</span></span>
+      </div>
+    </footer>
+  </div>
+
+  <div id="toast" class="toast">Copied</div>
+
+  <script>
+    (function () {
+      const root = document.documentElement;
+      const metaTheme = document.getElementById('metaThemeColor');
+      const savedTheme = localStorage.getItem('auroraplay_home_theme_v1') || localStorage.getItem('auroraflix_home_theme_v2') || 'light';
+      root.setAttribute('data-theme', savedTheme);
+
+      const themeBtn = document.getElementById('themeToggleBtn');
+      const themeIcon = document.getElementById('themeIcon');
+      function updateThemeIcon() {
+        const isLight = root.getAttribute('data-theme') === 'light';
+        if (metaTheme) metaTheme.setAttribute('content', isLight ? '#f5f2eb' : '#050507');
+        if (!themeIcon) return;
+        themeIcon.innerHTML = isLight
+          ? '<path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>'
+          : '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/>';
+      }
+      updateThemeIcon();
+      if (themeBtn) {
+        themeBtn.addEventListener('click', () => {
+          const next = root.getAttribute('data-theme') === 'light' ? 'dark' : 'light';
+          root.setAttribute('data-theme', next);
+          localStorage.setItem('auroraplay_home_theme_v1', next);
+          updateThemeIcon();
+        });
+      }
+
+      const toastEl = document.getElementById('toast');
+      let toastTimer = null;
+      function showToast(msg) {
+        toastEl.textContent = msg;
+        toastEl.classList.add('show');
+        clearTimeout(toastTimer);
+        toastTimer = setTimeout(() => toastEl.classList.remove('show'), 2200);
+      }
+
+      function bindCopy(id, value, msg) {
+        const el = document.getElementById(id);
+        if (el && value) {
+          el.addEventListener('click', () => {
+            if (navigator.clipboard) navigator.clipboard.writeText(value).then(() => showToast(msg));
+          });
+        }
+      }
+      bindCopy('copyServerBtn', __JS_SERVER_ORIGIN__, 'Copied: ' + __JS_SERVER_ORIGIN__);
+      bindCopy('copyShaBtn', __JS_APK_SHA256__, 'Copied Android APK SHA-256 checksum');
+      bindCopy('copyWinShaBtn', __JS_DESKTOP_SHA256__, 'Copied Windows Desktop SHA-256 checksum');
+    })();
+  </script>
+</body>
+
+</html>
