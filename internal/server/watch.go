@@ -34,33 +34,13 @@ func (s *Server) handleWatch(w http.ResponseWriter, r *http.Request) {
 
 	baseURL := s.requestBaseURL(r)
 	escapedName := url.PathEscape(meta.FileName)
-	streamURL := fmt.Sprintf("%s/stream/%s/%s", baseURL, token, escapedName)
+	streamURL, primaryStreamURL, preconnectOrigin, streamMirrors := s.buildWatchStreamTargets(baseURL, token, escapedName, true)
 	downloadURL := fmt.Sprintf("%s/dl/%s/%s", baseURL, token, escapedName)
+	m3uURL := fmt.Sprintf("/m3u/%s/%s", token, url.PathEscape(sanitizeM3UFilename(meta.FileName)))
 
 	isVideo, isAudio, isImage, videoType := classifyMediaForPlayer(meta.FileName, meta.MimeType)
 	tier := s.watchEngineLabel()
 	ext := strings.ToUpper(strings.TrimPrefix(path.Ext(meta.FileName), "."))
-
-	primaryStreamURL := streamURL
-	preconnectOrigin := ""
-	var streamMirrors []string
-	if !s.cfg.IsWorkerMode() && s.nodes != nil && s.cfg.GetWorkerRoutingMode() != "off" {
-		for _, origin := range s.nodes.HealthyWatchMirrors() {
-			clean := strings.TrimRight(origin, "/")
-			if clean == "" {
-				continue
-			}
-			streamMirrors = append(streamMirrors, fmt.Sprintf("%s/stream/%s/%s", clean, token, escapedName))
-		}
-		if len(streamMirrors) > 0 {
-			primaryStreamURL = streamMirrors[0]
-			preconnectOrigin = extractOrigin(primaryStreamURL)
-			streamMirrors = append(streamMirrors, streamURL+"?local=1")
-		}
-	}
-	if len(streamMirrors) == 0 {
-		streamMirrors = []string{streamURL}
-	}
 
 	if bw, ok := s.streamer.(BoundaryWarmer); ok && (isVideo || isAudio) && !s.cfg.IsMaintenanceMode() {
 		warmMeta := *meta
@@ -81,7 +61,7 @@ func (s *Server) handleWatch(w http.ResponseWriter, r *http.Request) {
 	rel, hasAPK, _ := s.inspectAPKAvailability()
 	apkDLURL := ""
 	if hasAPK {
-		apkDLURL = baseURL + "/download/auroraplay.apk"
+		apkDLURL = "/download/auroraplay.apk"
 	}
 
 	rendered := web.RenderWatchHTML(web.WatchViewData{
@@ -96,20 +76,106 @@ func (s *Server) handleWatch(w http.ResponseWriter, r *http.Request) {
 		PreconnectOrigin: preconnectOrigin,
 		StreamMirrors:    streamMirrors,
 		DownloadURL:      downloadURL,
-		APKDownloadURL:  apkDLURL,
-		AppVersion:      rel.Version,
-		TelegramBotURL:  tgURL,
-		BotUsername:     botUser,
-		IsVideo:         isVideo,
-		IsAudio:         isAudio,
-		IsImage:         isImage,
-		VideoSourceType: videoType,
+		M3UURL:           m3uURL,
+		BackSearchURL:    "/",
+		APKDownloadURL:   apkDLURL,
+		AppVersion:       rel.Version,
+		TelegramBotURL:   tgURL,
+		BotUsername:      botUser,
+		IsVideo:          isVideo,
+		IsAudio:          isAudio,
+		IsImage:          isImage,
+		VideoSourceType:  videoType,
 	})
 
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "private, no-store")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write([]byte(rendered))
+}
+
+func (s *Server) handleM3UPlaylist(w http.ResponseWriter, r *http.Request) {
+	token := r.PathValue("token")
+	meta, status, errMsg := s.resolveTokenMeta(r.Context(), token, "Playlist link has expired.", "Invalid playlist link.")
+	if status != 0 {
+		writeNoStoreError(w, errMsg, status)
+		return
+	}
+	if meta == nil {
+		return
+	}
+
+	baseURL := s.requestBaseURL(r)
+	escapedName := url.PathEscape(meta.FileName)
+	_, _, _, mirrors := s.buildWatchStreamTargets(baseURL, token, escapedName, false)
+
+	displayTitle := strings.NewReplacer("\r", "", "\n", "").Replace(strings.TrimSpace(meta.FileName))
+	if displayTitle == "" {
+		displayTitle = "AuroraPlay Stream"
+	}
+	var sb strings.Builder
+	sb.WriteString("#EXTM3U\n")
+	for i, mURL := range mirrors {
+		label := displayTitle
+		if host := extractOrigin(mURL); host != "" {
+			cleanHost := strings.TrimPrefix(strings.TrimPrefix(host, "https://"), "http://")
+			if i == 0 {
+				label = fmt.Sprintf("%s [%s]", displayTitle, cleanHost)
+			} else {
+				label = fmt.Sprintf("%s [Mirror %d - %s]", displayTitle, i+1, cleanHost)
+			}
+		} else if i > 0 {
+			label = fmt.Sprintf("%s [Mirror %d]", displayTitle, i+1)
+		}
+		fmt.Fprintf(&sb, "#EXTINF:-1,%s\n%s\n", label, mURL)
+	}
+
+	m3uName := sanitizeM3UFilename(meta.FileName)
+	w.Header().Set("Content-Type", "audio/x-mpegurl; charset=utf-8")
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, m3uName))
+	w.Header().Set("Cache-Control", "private, no-store")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write([]byte(sb.String()))
+}
+
+func (s *Server) buildWatchStreamTargets(baseURL, token, escapedName string, localFallbackParam bool) (streamURL, primaryStreamURL, preconnectOrigin string, streamMirrors []string) {
+	streamURL = fmt.Sprintf("%s/stream/%s/%s", baseURL, token, escapedName)
+	primaryStreamURL = streamURL
+	if !s.cfg.IsWorkerMode() && s.nodes != nil && s.cfg.GetWorkerRoutingMode() != "off" {
+		for _, origin := range s.nodes.HealthyWatchMirrors() {
+			clean := strings.TrimRight(origin, "/")
+			if clean == "" {
+				continue
+			}
+			streamMirrors = append(streamMirrors, fmt.Sprintf("%s/stream/%s/%s", clean, token, escapedName))
+		}
+		if len(streamMirrors) > 0 {
+			primaryStreamURL = streamMirrors[0]
+			preconnectOrigin = extractOrigin(primaryStreamURL)
+			if localFallbackParam {
+				streamMirrors = append(streamMirrors, streamURL+"?local=1")
+			} else {
+				streamMirrors = append(streamMirrors, streamURL)
+			}
+		}
+	}
+	if len(streamMirrors) == 0 {
+		streamMirrors = []string{streamURL}
+	}
+	return streamURL, primaryStreamURL, preconnectOrigin, streamMirrors
+}
+
+func sanitizeM3UFilename(raw string) string {
+	clean := strings.TrimSpace(raw)
+	clean = strings.NewReplacer("\r", "", "\n", "", `"`, "", `/`, "_", `\`, "_").Replace(clean)
+	if ext := path.Ext(clean); ext != "" && len(ext) < len(clean) {
+		clean = strings.TrimSuffix(clean, ext)
+	}
+	clean = strings.Trim(clean, ". ")
+	if clean == "" {
+		return "auroraplay.m3u"
+	}
+	return clean + ".m3u"
 }
 
 func (s *Server) watchEngineLabel() string {

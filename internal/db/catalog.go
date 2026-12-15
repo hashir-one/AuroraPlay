@@ -1316,14 +1316,22 @@ FROM tg_catalog_titles`).Scan(&out.Movies, &out.Series, &out.TotalTitles, &out.I
 
 // CatalogPublicUpdate holds safe metadata for one recently indexed catalog title on the public website.
 type CatalogPublicUpdate struct {
-	Title        string    `json:"title"`
-	MediaType    string    `json:"media_type"`
-	Year         int       `json:"year"`
-	Rating       float64   `json:"rating,omitempty"`
-	QualityLabel string    `json:"quality_label,omitempty"`
-	PosterURL    string    `json:"poster_url,omitempty"`
-	BackdropURL  string    `json:"backdrop_url,omitempty"`
-	UpdatedAt    time.Time `json:"updated_at"`
+	ID            int64     `json:"-"`
+	Title         string    `json:"title"`
+	MediaType     string    `json:"media_type"`
+	Year          int       `json:"year"`
+	Rating        float64   `json:"rating,omitempty"`
+	Genres        string    `json:"-"`
+	QualityLabel  string    `json:"quality_label,omitempty"`
+	PosterURL     string    `json:"poster_url,omitempty"`
+	BackdropURL   string    `json:"backdrop_url,omitempty"`
+	UpdatedAt     time.Time `json:"updated_at"`
+	FileCount     int       `json:"-"`
+	EpisodeCount  int       `json:"-"`
+	BestChannelID int64     `json:"-"`
+	BestMsgID     int       `json:"-"`
+	BestFileName  string    `json:"-"`
+	BestSize      int64     `json:"-"`
 }
 
 func sanitizePublicTMDBURL(raw string) string {
@@ -1343,7 +1351,8 @@ func (s *Store) GetCatalogRecentUpdates(ctx context.Context, limit int) ([]Catal
 		limit = 12
 	}
 	rows, err := s.pool.Query(ctx, `
-SELECT title, media_type, year, rating, best_quality_label, poster_url, backdrop_url, updated_at
+SELECT id, title, media_type, year, rating, genres, best_quality_label, poster_url, backdrop_url, updated_at,
+       active_file_count, active_ep_count, best_channel_id, best_msg_id, best_file_name, best_size
 FROM tg_catalog_titles
 WHERE active_file_count > 0
 ORDER BY updated_at DESC, id DESC
@@ -1356,7 +1365,11 @@ LIMIT $1`, limit)
 	out := make([]CatalogPublicUpdate, 0, limit)
 	for rows.Next() {
 		var u CatalogPublicUpdate
-		if sErr := rows.Scan(&u.Title, &u.MediaType, &u.Year, &u.Rating, &u.QualityLabel, &u.PosterURL, &u.BackdropURL, &u.UpdatedAt); sErr == nil {
+		if sErr := rows.Scan(
+			&u.ID, &u.Title, &u.MediaType, &u.Year, &u.Rating, &u.Genres,
+			&u.QualityLabel, &u.PosterURL, &u.BackdropURL, &u.UpdatedAt,
+			&u.FileCount, &u.EpisodeCount, &u.BestChannelID, &u.BestMsgID, &u.BestFileName, &u.BestSize,
+		); sErr == nil {
 			u.PosterURL = sanitizePublicTMDBURL(u.PosterURL)
 			u.BackdropURL = sanitizePublicTMDBURL(u.BackdropURL)
 			out = append(out, u)

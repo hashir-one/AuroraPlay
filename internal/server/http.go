@@ -92,6 +92,7 @@ type Server struct {
 	catalog   CatalogProvider
 	appDB     AppUserDatabase
 	loginLim  *loginLimiter
+	publicLim *ipWindowLimiter
 	botUserFn  func() string
 	apkPubFn   AppAPKPublisher
 	hbNotifyFn func()
@@ -148,6 +149,7 @@ func NewServerWithStreamer(
 		streamer:   streamer,
 		readyFn:    readyFn,
 		loginLim:   newLoginLimiter(),
+		publicLim:  newIPWindowLimiter(60, time.Minute),
 		startedAt:  time.Now(),
 		ipStreams:  make(map[string]int),
 	}
@@ -162,6 +164,9 @@ func NewServerWithStreamer(
 	mux.HandleFunc("GET /stream/{token}/{filename}", s.handleDownload("inline"))
 	mux.HandleFunc("GET /watch/{token}", s.handleWatch)
 	mux.HandleFunc("GET /watch/{token}/{filename}", s.handleWatch)
+	mux.HandleFunc("GET /m3u/{token}", s.handleM3UPlaylist)
+	mux.HandleFunc("GET /m3u/{token}/{filename}", s.handleM3UPlaylist)
+	mux.HandleFunc("GET /title/{id}", s.handleTitlePage)
 	mux.HandleFunc("GET /meta/{token}", s.handleMetalink)
 	mux.HandleFunc("GET /meta/{token}/{filename}", s.handleMetalink)
 	mux.HandleFunc("GET /sso/{token}", s.handleDynamicAdminSSO)
@@ -171,6 +176,8 @@ func NewServerWithStreamer(
 	mux.HandleFunc("GET /app/AuroraPlay.apk", s.handleAppAPKDownload)
 	mux.HandleFunc("GET /app/AuroraFlix.apk", s.handleAppAPKDownload)
 	mux.HandleFunc("GET /api/public/updates", s.handlePublicUpdates)
+	mux.HandleFunc("GET /api/public/search", s.handlePublicSearch)
+	mux.HandleFunc("GET /api/public/title/{id}", s.handlePublicTitleDetail)
 	mux.HandleFunc("GET /robots.txt", s.handleRobotsTxt)
 	mux.HandleFunc("POST /internal/cluster/heartbeat", s.handleClusterHeartbeat)
 
@@ -358,7 +365,7 @@ func (s *Server) handleRoot(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 
-		stats, pubItems, healthyBots, clusterNodes := s.gatherPublicSnapshot(r.Context())
+		stats, pubItems, healthyBots, clusterNodes := s.gatherPublicSnapshot(r.Context(), r)
 
 		pageHTML := web.RenderHomeHTML(web.HomeViewData{
 			BrandName:       s.cfg.GetBrandName(),
@@ -405,7 +412,7 @@ func (s *Server) handleRobotsTxt(w http.ResponseWriter, _ *http.Request) {
 	_, _ = w.Write([]byte("User-agent: *\nAllow: /\n"))
 }
 
-func (s *Server) gatherPublicSnapshot(ctx context.Context) (db.CatalogPublicStats, []web.PublicIndexItem, int, int) {
+func (s *Server) gatherPublicSnapshot(ctx context.Context, r *http.Request) (db.CatalogPublicStats, []web.PublicIndexItem, int, int) {
 	var stats db.CatalogPublicStats
 	if sp, ok := s.catalog.(interface {
 		PublicStats(context.Context) (db.CatalogPublicStats, error)
@@ -415,6 +422,7 @@ func (s *Server) gatherPublicSnapshot(ctx context.Context) (db.CatalogPublicStat
 		}
 	}
 
+	mediaBase := s.requestBaseURL(r)
 	var items []web.PublicIndexItem
 	if up, ok := s.catalog.(interface {
 		PublicUpdates(context.Context, int) ([]db.CatalogPublicUpdate, error)
@@ -423,15 +431,35 @@ func (s *Server) gatherPublicSnapshot(ctx context.Context) (db.CatalogPublicStat
 			now := time.Now().UTC()
 			items = make([]web.PublicIndexItem, 0, len(list))
 			for _, u := range list {
+				watchURL, dlURL, streamURL, m3uURL := s.signPublicFileLinks(mediaBase, u.BestChannelID, u.BestMsgID, u.BestFileName)
+				var sizeTxt string
+				if u.BestSize > 0 {
+					sizeTxt = formatHumanBytes(u.BestSize)
+				}
+				titleURL := ""
+				if u.ID > 0 {
+					titleURL = fmt.Sprintf("/title/%d", u.ID)
+				}
 				items = append(items, web.PublicIndexItem{
-					Title:        u.Title,
-					MediaType:    u.MediaType,
-					Year:         u.Year,
-					Rating:       u.Rating,
-					QualityLabel: u.QualityLabel,
-					PosterURL:    u.PosterURL,
-					BackdropURL:  u.BackdropURL,
-					TimeAgo:      web.FormatRelativeTime(u.UpdatedAt, now),
+					ID:              u.ID,
+					Title:           u.Title,
+					MediaType:       u.MediaType,
+					Year:            u.Year,
+					Rating:          u.Rating,
+					Genres:          u.Genres,
+					QualityLabel:    u.QualityLabel,
+					PosterURL:       u.PosterURL,
+					BackdropURL:     u.BackdropURL,
+					TimeAgo:         web.FormatRelativeTime(u.UpdatedAt, now),
+					FileCount:       u.FileCount,
+					EpisodeCount:    u.EpisodeCount,
+					BestFileName:    u.BestFileName,
+					BestSizeText:    sizeTxt,
+					BestWatchURL:    watchURL,
+					BestDownloadURL: dlURL,
+					BestStreamURL:   streamURL,
+					BestM3UURL:      m3uURL,
+					TitleURL:        titleURL,
 				})
 			}
 		}
@@ -458,7 +486,7 @@ func (s *Server) gatherPublicSnapshot(ctx context.Context) (db.CatalogPublicStat
 }
 
 func (s *Server) handlePublicUpdates(w http.ResponseWriter, r *http.Request) {
-	stats, items, healthyBots, clusterNodes := s.gatherPublicSnapshot(r.Context())
+	stats, items, healthyBots, clusterNodes := s.gatherPublicSnapshot(r.Context(), r)
 	if items == nil {
 		items = []web.PublicIndexItem{}
 	}

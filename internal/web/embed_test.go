@@ -175,3 +175,110 @@ func TestResolveAdminPageSlugAndRenderPages(t *testing.T) {
 		t.Fatalf("expected overview section to be hidden when rendering cluster page")
 	}
 }
+
+func TestRenderTitleAndUpgradedHomeWatchTemplates(t *testing.T) {
+	titleHTML := RenderTitleHTML(TitleViewData{
+		BrandName:      "AuroraPlay",
+		ServerOrigin:   "https://oracle.hxdev.in",
+		AppVersion:     "1.1.6",
+		APKDownloadURL: "/download/auroraplay.apk",
+		APKSizeText:    "27.6 MB",
+		TelegramBotURL: "https://t.me/AuroraPlayBot?start=app",
+		BotUsername:    "AuroraPlayBot",
+		Year:           "2026",
+		Title: PublicIndexItem{
+			ID:           101,
+			Title:        `Dune: Part Two <script>alert(1)</script>`,
+			MediaType:    "movie",
+			Year:         2024,
+			Rating:       8.3,
+			Genres:       "Sci-Fi, Adventure",
+			Overview:     "Paul Atreides unites with Chani.",
+			PosterURL:    "https://image.tmdb.org/t/p/w342/dune.jpg",
+			BestWatchURL: "/watch/tok1/dune.mkv",
+		},
+		Editions: []PublicEditionItem{
+			{
+				FileName:      "Dune.Part.Two.2024.1080p.mkv",
+				FileExt:       "MKV",
+				Size:          4423815168,
+				FormattedSize: "4.12 GiB",
+				MimeType:      "video/x-matroska",
+				QualityLabel:  "1080p WEB-DL",
+				WatchURL:      "/watch/tok1/Dune.Part.Two.2024.1080p.mkv",
+				DownloadURL:   "https://oracle.hxdev.in/dl/tok1/Dune.Part.Two.2024.1080p.mkv",
+				StreamURL:     "https://node3.hxdev.in/stream/tok1/Dune.Part.Two.2024.1080p.mkv",
+				M3UURL:        "/m3u/tok1/Dune.Part.Two.2024.1080p.m3u",
+			},
+		},
+	})
+	if strings.Contains(titleHTML, `<script>alert(1)</script>`) {
+		t.Fatalf("unescaped title rendered into title.html")
+	}
+	if strings.Contains(titleHTML, "/admin") || strings.Contains(titleHTML, "/ops") || strings.Contains(titleHTML, "/sso/") {
+		t.Fatalf("public title HTML leaked admin or SSO routes")
+	}
+	for _, want := range []string{
+		`data-theme="light"`,
+		`#f4f1ea`,
+		`Dune.Part.Two.2024.1080p.mkv`,
+		`/watch/tok1/Dune.Part.Two.2024.1080p.mkv`,
+		`https://oracle.hxdev.in/dl/tok1/Dune.Part.Two.2024.1080p.mkv`,
+		`vlc-x-callback://`,
+		`Download v1.1.6 APK`,
+	} {
+		if !strings.Contains(titleHTML, want) {
+			t.Fatalf("expected %q in rendered title.html", want)
+		}
+	}
+
+	homeHTML := RenderHomeHTML(HomeViewData{
+		BrandName:      "AuroraPlay",
+		ServerOrigin:   "https://oracle.hxdev.in",
+		AppVersion:     "1.1.6",
+		APKDownloadURL: "/download/auroraplay.apk",
+		APKSizeText:    "27.6 MB",
+	})
+	for _, want := range []string{
+		`id="catalogSearchInput"`,
+		`/api/public/search`,
+		`/api/public/title/`,
+		`id="modalQuickGrid"`,
+		`data-theme="light"`,
+		`#f4f1ea`,
+	} {
+		if !strings.Contains(homeHTML, want) {
+			t.Fatalf("expected %q in upgraded home.html", want)
+		}
+	}
+
+	watchHTML := RenderWatchHTML(WatchViewData{
+		BrandName:        "AuroraPlay",
+		FileName:         "Movie.2024.1080p.mkv",
+		FileExt:          "MKV",
+		FormattedSize:    "4.12 GiB",
+		MimeType:         "video/x-matroska",
+		EngineTier:       "Cluster Pool (19 bots)",
+		StreamURL:        "https://oracle.hxdev.in/stream/tok/Movie.2024.1080p.mkv",
+		PrimaryStreamURL: "https://node3.hxdev.in/stream/tok/Movie.2024.1080p.mkv",
+		StreamMirrors:    []string{"https://node3.hxdev.in/stream/tok/Movie.2024.1080p.mkv", "https://oracle.hxdev.in/stream/tok/Movie.2024.1080p.mkv"},
+		DownloadURL:      "https://oracle.hxdev.in/dl/tok/Movie.2024.1080p.mkv",
+		M3UURL:           "/m3u/tok/Movie.2024.1080p.m3u",
+		BackSearchURL:    "/",
+		IsVideo:          true,
+		VideoSourceType:  "video/mp4",
+	})
+	for _, want := range []string{
+		`data-theme="light"`,
+		`#f4f1ea`,
+		`id="mirrorNodeSelect"`,
+		`id="deviceRecDeck"`,
+		`href="/m3u/tok/Movie.2024.1080p.m3u"`,
+		`vlc-x-callback://`,
+		`android-chooser`,
+	} {
+		if !strings.Contains(watchHTML, want) {
+			t.Fatalf("expected %q in upgraded watch.html", want)
+		}
+	}
+}

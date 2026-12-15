@@ -15,6 +15,9 @@ var watchTemplateHTML string
 //go:embed home.html
 var homeTemplateHTML string
 
+//go:embed title.html
+var titleTemplateHTML string
+
 //go:embed admin/layout.html
 var adminLayoutHTML string
 
@@ -138,16 +141,77 @@ func AdminHTMLPageWithBase(pageSlug, adminPath, brandName string) []byte {
 	return []byte(replacer.Replace(adminLayoutHTML))
 }
 
-// PublicIndexItem describes one sanitized recently indexed movie or series for the homepage feed.
+// PublicIndexItem describes one sanitized indexed movie or series for public web search & updates.
 type PublicIndexItem struct {
-	Title        string  `json:"title"`
-	MediaType    string  `json:"media_type"`
-	Year         int     `json:"year,omitempty"`
-	Rating       float64 `json:"rating,omitempty"`
-	QualityLabel string  `json:"quality_label,omitempty"`
-	PosterURL    string  `json:"poster_url,omitempty"`
-	BackdropURL  string  `json:"backdrop_url,omitempty"`
-	TimeAgo      string  `json:"time_ago"`
+	ID              int64   `json:"id,omitempty"`
+	Title           string  `json:"title"`
+	MediaType       string  `json:"media_type"`
+	Year            int     `json:"year,omitempty"`
+	Rating          float64 `json:"rating,omitempty"`
+	Genres          string  `json:"genres,omitempty"`
+	Overview        string  `json:"overview,omitempty"`
+	RuntimeSec      int     `json:"runtime_sec,omitempty"`
+	QualityLabel    string  `json:"quality_label,omitempty"`
+	PosterURL       string  `json:"poster_url,omitempty"`
+	BackdropURL     string  `json:"backdrop_url,omitempty"`
+	TimeAgo         string  `json:"time_ago,omitempty"`
+	FileCount       int     `json:"file_count,omitempty"`
+	EpisodeCount    int     `json:"episode_count,omitempty"`
+	BestFileName    string  `json:"best_file_name,omitempty"`
+	BestSizeText    string  `json:"best_size_text,omitempty"`
+	BestWatchURL    string  `json:"best_watch_url,omitempty"`
+	BestDownloadURL string  `json:"best_download_url,omitempty"`
+	BestStreamURL   string  `json:"best_stream_url,omitempty"`
+	BestM3UURL      string  `json:"best_m3u_url,omitempty"`
+	TitleURL        string  `json:"title_url,omitempty"`
+}
+
+// PublicEditionItem describes one playable/downloadable release file on /title/{id} and /api/public/title/{id}.
+type PublicEditionItem struct {
+	FileName      string `json:"file_name"`
+	FileExt       string `json:"file_ext"`
+	Size          int64  `json:"size"`
+	FormattedSize string `json:"formatted_size"`
+	MimeType      string `json:"mime_type"`
+	QualityLabel  string `json:"quality_label,omitempty"`
+	QualityBadge  string `json:"quality_badge,omitempty"`
+	Season        int    `json:"season,omitempty"`
+	Episode       int    `json:"episode,omitempty"`
+	WatchURL      string `json:"watch_url"`
+	DownloadURL   string `json:"download_url"`
+	StreamURL     string `json:"stream_url"`
+	M3UURL        string `json:"m3u_url"`
+}
+
+// PublicEpisodeSection groups quality editions for one episode of a TV series.
+type PublicEpisodeSection struct {
+	Season   int                 `json:"season"`
+	Episode  int                 `json:"episode"`
+	Name     string              `json:"name"`
+	Overview string              `json:"overview,omitempty"`
+	Best     *PublicEditionItem  `json:"best,omitempty"`
+	Editions []PublicEditionItem `json:"editions"`
+}
+
+// PublicSeasonSection groups episodes within one TV season.
+type PublicSeasonSection struct {
+	Season   int                    `json:"season"`
+	Episodes []PublicEpisodeSection `json:"episodes"`
+}
+
+// TitleViewData holds sanitized values rendered into GET /title/{id}.
+type TitleViewData struct {
+	BrandName      string
+	ServerOrigin   string
+	AppVersion     string
+	APKDownloadURL string
+	APKSizeText    string
+	TelegramBotURL string
+	BotUsername    string
+	Title          PublicIndexItem
+	Editions       []PublicEditionItem
+	Seasons        []PublicSeasonSection
+	Year           string
 }
 
 // HomeViewData holds sanitized values rendered into GET / on AuroraPlay.
@@ -361,8 +425,15 @@ func RenderHomeHTML(d HomeViewData) string {
 			yrTxt = strconvItoa(item.Year)
 		}
 		fmt.Fprintf(&cardsSB,
-			`<article class="poster-card" style="animation-delay:%dms">%s<div class="poster-scrim"></div><div class="poster-top"><span class="p-pill">%s</span>%s</div><div class="poster-foot"><div class="poster-title">%s</div><div class="poster-sub"><span>%s</span><span class="poster-time">%s</span></div></div></article>`,
+			`<article class="poster-card" style="animation-delay:%dms" data-id="%d" data-title="%s" data-watch="%s" data-dl="%s" data-m3u="%s" data-stream="%s" data-page="%s">%s<div class="poster-scrim"></div><div class="poster-top"><span class="p-pill">%s</span>%s</div><div class="poster-foot"><div class="poster-title">%s</div><div class="poster-sub"><span>%s</span><span class="poster-time">%s</span></div></div></article>`,
 			delay,
+			item.ID,
+			html.EscapeString(item.Title),
+			html.EscapeString(item.BestWatchURL),
+			html.EscapeString(item.BestDownloadURL),
+			html.EscapeString(item.BestM3UURL),
+			html.EscapeString(item.BestStreamURL),
+			html.EscapeString(item.TitleURL),
 			artHTML,
 			typeLbl,
 			qBadge,
@@ -505,14 +576,16 @@ type WatchViewData struct {
 	PreconnectOrigin string
 	StreamMirrors    []string
 	DownloadURL      string
-	APKDownloadURL  string
-	AppVersion      string
-	TelegramBotURL  string
-	BotUsername     string
-	IsVideo         bool
-	IsAudio         bool
-	IsImage         bool
-	VideoSourceType string
+	M3UURL           string
+	BackSearchURL    string
+	APKDownloadURL   string
+	AppVersion       string
+	TelegramBotURL   string
+	BotUsername      string
+	IsVideo          bool
+	IsAudio          bool
+	IsImage          bool
+	VideoSourceType  string
 }
 
 // RenderWatchHTML renders watch.html cleanly without html/template reflection bloat.
@@ -580,7 +653,11 @@ func RenderWatchHTML(d WatchViewData) string {
 	extPlayers := ""
 	deckClass := "bento-deck bento-single"
 	if d.IsVideo || d.IsAudio {
-		m3uBtn = `<button type="button" class="btn" id="m3uBtn">` + iconPlaylistSVG + `<span>Playlist .m3u</span></button>`
+		if m3uHref := strings.TrimSpace(d.M3UURL); m3uHref != "" {
+			m3uBtn = `<a class="btn" id="m3uBtn" href="` + html.EscapeString(m3uHref) + `">` + iconPlaylistSVG + `<span>Playlist .m3u</span></a>`
+		} else {
+			m3uBtn = `<button type="button" class="btn" id="m3uBtn">` + iconPlaylistSVG + `<span>Playlist .m3u</span></button>`
+		}
 		extPlayers = externalPlayersSectionHTML
 		deckClass = "bento-deck"
 	}
@@ -592,7 +669,14 @@ func RenderWatchHTML(d WatchViewData) string {
 	}
 	jsMirrors, _ := json.Marshal(mirrors)
 	jsDL, _ := json.Marshal(d.DownloadURL)
+	jsM3U, _ := json.Marshal(strings.TrimSpace(d.M3UURL))
+	jsAPK, _ := json.Marshal(strings.TrimSpace(d.APKDownloadURL))
 	jsFile, _ := json.Marshal(d.FileName)
+	backSearch := strings.TrimSpace(d.BackSearchURL)
+	if backSearch == "" {
+		backSearch = "/"
+	}
+	safeM3U := html.EscapeString(strings.TrimSpace(d.M3UURL))
 
 	preconnectTag := ""
 	if origin := strings.TrimSpace(d.PreconnectOrigin); strings.HasPrefix(origin, "https://") || strings.HasPrefix(origin, "http://") {
@@ -631,6 +715,8 @@ func RenderWatchHTML(d WatchViewData) string {
 		"__PRECONNECT_LINK__", preconnectTag,
 		"__STREAM_URL__", safeStream,
 		"__DOWNLOAD_URL__", safeDL,
+		"__M3U_URL__", safeM3U,
+		"__BACK_SEARCH_URL__", html.EscapeString(backSearch),
 		"__MEDIA_ICON__", mediaTypeIcon,
 		"__THEATER_BTN__", theaterBtn,
 		"__MEDIA_BLOCK__", mediaBlock,
@@ -641,9 +727,156 @@ func RenderWatchHTML(d WatchViewData) string {
 		"__JS_STREAM_URL__", string(jsStream),
 		"__JS_STREAM_MIRRORS__", string(jsMirrors),
 		"__JS_DOWNLOAD_URL__", string(jsDL),
+		"__JS_M3U_URL__", string(jsM3U),
+		"__JS_APK_URL__", string(jsAPK),
 		"__JS_FILENAME__", string(jsFile),
 	)
 	return replacer.Replace(watchTemplateHTML)
+}
+
+// RenderTitleHTML renders GET /title/{id} in AuroraPlay's Warm Ivory & Obsidian liquid-glass aesthetic.
+func RenderTitleHTML(d TitleViewData) string {
+	displayBrand := strings.TrimSpace(d.BrandName)
+	if displayBrand == "" || strings.EqualFold(displayBrand, "tg-dirl") {
+		displayBrand = "AuroraPlay"
+	}
+	safeBrand := html.EscapeString(displayBrand)
+	safeVer := html.EscapeString(strings.TrimSpace(d.AppVersion))
+	if safeVer == "" {
+		safeVer = "1.0.0"
+	}
+	year := html.EscapeString(strings.TrimSpace(d.Year))
+	if year == "" {
+		year = "2026"
+	}
+
+	safeTitle := html.EscapeString(d.Title.Title)
+	pageTitle := safeTitle
+	if d.Title.Year > 0 {
+		pageTitle = fmt.Sprintf("%s (%d)", safeTitle, d.Title.Year)
+	}
+	typeBadge := "Movie"
+	if d.Title.MediaType == "series" {
+		typeBadge = "TV Series"
+	}
+	ratingBadge := ""
+	if d.Title.Rating > 0 {
+		ratingBadge = fmt.Sprintf("%.1f ★", d.Title.Rating)
+	}
+	posterHTML := `<div class="poster-fallback">` + html.EscapeString(monogram2(d.Title.Title)) + `</div>`
+	if strings.TrimSpace(d.Title.PosterURL) != "" {
+		posterHTML = `<img src="` + html.EscapeString(d.Title.PosterURL) + `" alt="` + safeTitle + `" loading="eager" decoding="async">`
+	}
+	backdropHTML := ""
+	if art := strings.TrimSpace(d.Title.BackdropURL); art != "" {
+		backdropHTML = `<img class="hero-backdrop-img" src="` + html.EscapeString(art) + `" alt="" loading="eager" decoding="async">`
+	} else if art := strings.TrimSpace(d.Title.PosterURL); art != "" {
+		backdropHTML = `<img class="hero-backdrop-img" src="` + html.EscapeString(art) + `" alt="" loading="eager" decoding="async">`
+	}
+
+	apkBtnHTML := `<a class="btn-glass" href="/#updates">APK Ready Soon</a>`
+	if strings.TrimSpace(d.APKDownloadURL) != "" {
+		lbl := "Download v" + safeVer + " APK"
+		if strings.TrimSpace(d.APKSizeText) != "" {
+			lbl += " • " + html.EscapeString(d.APKSizeText)
+		}
+		apkBtnHTML = `<a class="btn-gold-sm" href="` + html.EscapeString(d.APKDownloadURL) + `">` + lbl + `</a>`
+	}
+	tgBtnHTML := ""
+	if strings.TrimSpace(d.TelegramBotURL) != "" {
+		lbl := "Open Telegram Bot"
+		if strings.TrimSpace(d.BotUsername) != "" {
+			lbl = "Open @" + html.EscapeString(d.BotUsername)
+		}
+		tgBtnHTML = `<a class="btn-glass" href="` + html.EscapeString(d.TelegramBotURL) + `" target="_blank" rel="noopener noreferrer">` + lbl + `</a>`
+	}
+
+	var rowsSB strings.Builder
+	for i, ed := range d.Editions {
+		qLbl := ed.QualityLabel
+		if qLbl == "" {
+			qLbl = ed.FileExt
+		}
+		if qLbl == "" {
+			qLbl = "Direct"
+		}
+		epTag := ""
+		if ed.Season > 0 && ed.Episode > 0 {
+			epTag = fmt.Sprintf(`<span class="ed-pill">S%02dE%02d</span>`, ed.Season, ed.Episode)
+		}
+		fmt.Fprintf(&rowsSB,
+			`<div class="ed-row" data-season="%d" data-idx="%d"><div class="ed-info"><div class="ed-badges"><span class="ed-pill gold">%s</span>%s<span class="ed-pill">%s</span><span class="ed-pill">%s</span></div><div class="ed-name">%s</div></div><div class="ed-actions"><a class="btn-gold" href="%s">Watch Online</a><a class="btn-glass" href="%s">Download</a><button type="button" class="btn-glass vlc-btn" data-idx="%d">Open in VLC</button><button type="button" class="btn-glass copy-btn" data-idx="%d" title="Copy direct stream URL">Copy</button></div></div>`,
+			ed.Season,
+			i,
+			html.EscapeString(qLbl),
+			epTag,
+			html.EscapeString(ed.FileExt),
+			html.EscapeString(ed.FormattedSize),
+			html.EscapeString(ed.FileName),
+			html.EscapeString(ed.WatchURL),
+			html.EscapeString(ed.DownloadURL),
+			i,
+			i,
+		)
+	}
+	if len(d.Editions) == 0 {
+		rowsSB.WriteString(`<div class="glass-panel" style="padding:24px;text-align:center;color:var(--muted);">No downloadable files are currently attached to this title.</div>`)
+	}
+
+	payloadJSON, _ := json.Marshal(map[string]any{
+		"title":        d.Title,
+		"editions":     d.Editions,
+		"seasons":      d.Seasons,
+		"apk_url":      d.APKDownloadURL,
+		"server":       d.ServerOrigin,
+	})
+
+	bestWatch := strings.TrimSpace(d.Title.BestWatchURL)
+	bestDL := strings.TrimSpace(d.Title.BestDownloadURL)
+	if bestWatch == "" && len(d.Editions) > 0 {
+		bestWatch = d.Editions[0].WatchURL
+		bestDL = d.Editions[0].DownloadURL
+	}
+
+	var genresSB strings.Builder
+	genresSB.WriteString(`<span class="meta-pill">` + typeBadge + `</span>`)
+	if d.Title.Year > 0 {
+		genresSB.WriteString(`<span class="meta-pill">` + strconvItoa(d.Title.Year) + `</span>`)
+	}
+	if ratingBadge != "" {
+		genresSB.WriteString(`<span class="meta-pill gold">` + html.EscapeString(ratingBadge) + `</span>`)
+	}
+	for _, g := range strings.Split(d.Title.Genres, ",") {
+		g = strings.TrimSpace(g)
+		if g != "" {
+			genresSB.WriteString(`<span class="meta-pill">` + html.EscapeString(g) + `</span>`)
+		}
+	}
+
+	replacer := strings.NewReplacer(
+		"__BRAND__", safeBrand,
+		"__PAGE_TITLE__", pageTitle,
+		"__TITLE__", safeTitle,
+		"__TITLE_YEAR__", func() string {
+			if d.Title.Year > 0 {
+				return fmt.Sprintf("(%d)", d.Title.Year)
+			}
+			return ""
+		}(),
+		"__OVERVIEW__", html.EscapeString(d.Title.Overview),
+		"__GENRE_PILLS__", genresSB.String(),
+		"__POSTER_HTML__", posterHTML,
+		"__BACKDROP_HTML__", backdropHTML,
+		"__BEST_WATCH_URL__", html.EscapeString(bestWatch),
+		"__BEST_DL_URL__", html.EscapeString(bestDL),
+		"__APP_VERSION__", safeVer,
+		"__APK_BTN_HTML__", apkBtnHTML,
+		"__TG_BTN_HTML__", tgBtnHTML,
+		"__SEASONS_OR_EDITIONS_HTML__", rowsSB.String(),
+		"__YEAR__", year,
+		"__JS_TITLE_PAYLOAD__", string(payloadJSON),
+	)
+	return replacer.Replace(titleTemplateHTML)
 }
 
 const (
@@ -664,20 +897,29 @@ const (
 const externalPlayersSectionHTML = `<section class="deck-card ext-panel">
       <div class="deck-head">
         <h2 class="deck-title">Open in External Player</h2>
-        <span class="deck-sub">Hardware decode for MKV / HEVC</span>
+        <span class="deck-sub" id="extDeviceHint">Hardware decode for MKV / HEVC</span>
       </div>
-      <div class="player-grid">
+      <div class="device-rec-bar" id="deviceRecDeck"></div>
+      <div class="ext-tools-head">
+        <span>All Players &amp; Launchers</span>
+        <button type="button" class="mini-btn" id="togglePlayersBtn" aria-expanded="true">All Apps</button>
+      </div>
+      <div class="player-grid" id="allPlayersGrid">
         <button type="button" class="p-btn" data-player="vlc-android">
           <span class="p-ico"><svg viewBox="0 0 24 24" fill="none"><path d="M12 3L6.5 19h11L12 3z" fill="#fb923c"/><path d="M8.7 12.5h6.6l.8 2.4H7.9l.8-2.4z" fill="#fff7ed"/><rect x="4" y="19" width="16" height="2.4" rx="1.2" fill="#ea580c"/></svg></span>
-          <span class="p-meta"><strong>VLC Player</strong><small>Android App</small></span>
+          <span class="p-meta"><strong>VLC Player</strong><small>Android Intent</small></span>
+        </button>
+        <button type="button" class="p-btn" data-player="android-chooser">
+          <span class="p-ico"><svg viewBox="0 0 24 24" fill="none"><rect x="4" y="4" width="16" height="16" rx="4" fill="#16a34a"/><path d="M10 8.5l6 3.5-6 3.5V8.5z" fill="#f0fdf4"/></svg></span>
+          <span class="p-meta"><strong>Any Android App</strong><small>System Chooser</small></span>
         </button>
         <button type="button" class="p-btn" data-player="vlc">
           <span class="p-ico"><svg viewBox="0 0 24 24" fill="none"><path d="M12 3L6.5 19h11L12 3z" fill="#f97316"/><path d="M8.7 12.5h6.6l.8 2.4H7.9l.8-2.4z" fill="#fff7ed"/><rect x="4" y="19" width="16" height="2.4" rx="1.2" fill="#c2410c"/></svg></span>
-          <span class="p-meta"><strong>VLC Media</strong><small>PC / Mac / iOS</small></span>
+          <span class="p-meta"><strong>VLC Desktop / iOS</strong><small>.m3u &amp; Callback</small></span>
         </button>
         <button type="button" class="p-btn" data-player="mx">
           <span class="p-ico"><svg viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="9" fill="#38bdf8"/><path d="M10 8.5l6 3.5-6 3.5V8.5z" fill="#082f49"/></svg></span>
-          <span class="p-meta"><strong>MX Player</strong><small>Android</small></span>
+          <span class="p-meta"><strong>MX Player</strong><small>Android HW+</small></span>
         </button>
         <button type="button" class="p-btn" data-player="mxpro">
           <span class="p-ico"><svg viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="9" fill="#d4af37"/><path d="M10 8.5l6 3.5-6 3.5V8.5z" fill="#141006"/></svg></span>
@@ -689,7 +931,7 @@ const externalPlayersSectionHTML = `<section class="deck-card ext-panel">
         </button>
         <button type="button" class="p-btn" data-player="nplayer">
           <span class="p-ico"><svg viewBox="0 0 24 24" fill="none"><rect x="3" y="4" width="18" height="16" rx="4" fill="#a855f7"/><path d="M9.5 8.5l6.5 3.5-6.5 3.5V8.5z" fill="#faf5ff"/></svg></span>
-          <span class="p-meta"><strong>nPlayer</strong><small>iOS / Mobile</small></span>
+          <span class="p-meta"><strong>nPlayer / Infuse</strong><small>iOS / iPadOS</small></span>
         </button>
         <button type="button" class="p-btn" data-player="km">
           <span class="p-ico"><svg viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="9" fill="#14b8a6"/><path d="M10 8.5l6 3.5-6 3.5V8.5z" fill="#042f2e"/></svg></span>

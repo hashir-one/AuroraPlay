@@ -28,16 +28,20 @@ class LiveStreamHelperTest {
     }
 
     @Test
-    fun `pickInitialStreamIndex prefers HTTPS streams and detects disallowed cleartext`() {
+    fun `pickInitialStreamIndex prefers HTTPS streams and falls back to HTTP`() {
         val mixed = listOf(
             LiveStreamDto(url = "http://cdn.example/live.m3u8"),
             LiveStreamDto(url = "https://cdn2.example/live.m3u8"),
         )
         assertEquals(1, LiveStreamHelper.pickInitialStreamIndex(mixed))
-        assertTrue(LiveStreamHelper.isDisallowedCleartextUrl("http://cdn.example/live.m3u8"))
-        assertFalse(LiveStreamHelper.isDisallowedCleartextUrl("http://127.0.0.1:8080/live.m3u8"))
-        assertFalse(LiveStreamHelper.isDisallowedCleartextUrl("http://localhost:8080/live.m3u8"))
-        assertFalse(LiveStreamHelper.isDisallowedCleartextUrl("https://cdn2.example/live.m3u8"))
+
+        val httpOnly = listOf(
+            LiveStreamDto(url = "http://cdn.example/live.m3u8"),
+            LiveStreamDto(url = "http://cdn2.example/live.m3u8"),
+        )
+        assertEquals(0, LiveStreamHelper.pickInitialStreamIndex(httpOnly))
+        assertTrue(LiveStreamHelper.isHttpsStreamUrl("https://cdn2.example/live.m3u8"))
+        assertFalse(LiveStreamHelper.isHttpsStreamUrl("http://cdn.example/live.m3u8"))
     }
 
     @Test

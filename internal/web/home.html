@@ -470,6 +470,186 @@
       }
     }
 
+    /* Instant Glass Library Search */
+    .search-deck {
+      margin: 0 0 18px;
+      max-width: 560px;
+    }
+
+    .search-box-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 6px 6px 14px;
+      border-radius: 15px;
+      background: var(--glass-strong);
+      border: 1px solid var(--border);
+      backdrop-filter: blur(22px) saturate(185%);
+      -webkit-backdrop-filter: blur(22px) saturate(185%);
+      box-shadow: 0 10px 28px rgba(17, 24, 39, 0.07), inset 0 1px 0 var(--specular);
+      transition: border-color 0.2s ease, box-shadow 0.2s ease;
+    }
+
+    .search-box-row:focus-within {
+      border-color: var(--border-gold);
+      box-shadow: 0 12px 32px rgba(212, 175, 55, 0.16), inset 0 1px 0 var(--specular);
+    }
+
+    .search-box-row svg {
+      width: 17px;
+      height: 17px;
+      color: var(--gold-bright);
+      flex-shrink: 0;
+    }
+
+    .search-input {
+      flex: 1;
+      min-width: 0;
+      border: 0;
+      background: transparent;
+      color: var(--text);
+      font-size: 0.94rem;
+      font-weight: 550;
+      outline: none;
+      padding: 6px 0;
+    }
+
+    .search-input::placeholder {
+      color: var(--muted);
+      font-weight: 450;
+    }
+
+    .search-kbd {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 0.72rem;
+      font-weight: 700;
+      padding: 3px 7px;
+      border-radius: 7px;
+      background: var(--glass);
+      border: 1px solid var(--border-soft);
+      color: var(--muted);
+    }
+
+    .search-clear {
+      border: 0;
+      background: var(--glass);
+      color: var(--text-soft);
+      width: 26px;
+      height: 26px;
+      border-radius: 8px;
+      cursor: pointer;
+      font-size: 1rem;
+      display: grid;
+      place-items: center;
+    }
+
+    .search-clear.hidden {
+      display: none;
+    }
+
+    .search-go-btn {
+      min-height: 38px;
+      padding: 0 15px;
+      border-radius: 11px;
+      border: 1px solid rgba(255, 246, 209, 0.72);
+      background: linear-gradient(135deg, #fbe8a6 0%, #dfc053 50%, #b5891d 100%);
+      color: #141005;
+      font-weight: 780;
+      font-size: 0.84rem;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: transform 0.14s ease, box-shadow 0.18s ease;
+    }
+
+    .search-go-btn:hover {
+      transform: translateY(-1px);
+      box-shadow: 0 8px 20px rgba(212, 175, 55, 0.28);
+    }
+
+    .search-reset-btn {
+      padding: 6px 12px;
+      border-radius: 999px;
+      border: 1px solid var(--border-gold);
+      background: rgba(212, 175, 55, 0.12);
+      color: var(--gold-bright);
+      font-size: 0.76rem;
+      font-weight: 700;
+      cursor: pointer;
+    }
+
+    .search-reset-btn.hidden {
+      display: none;
+    }
+
+    .modal-quick-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 8px;
+      margin-bottom: 12px;
+    }
+
+    .modal-editions {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      max-height: 230px;
+      overflow-y: auto;
+      margin-bottom: 12px;
+    }
+
+    .modal-ed-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 9px 11px;
+      border-radius: 12px;
+      background: var(--glass);
+      border: 1px solid var(--border-soft);
+    }
+
+    .modal-ed-meta {
+      min-width: 0;
+      flex: 1;
+    }
+
+    .modal-ed-q {
+      font-size: 0.78rem;
+      font-weight: 750;
+      color: var(--gold-bright);
+    }
+
+    .modal-ed-name {
+      font-size: 0.76rem;
+      color: var(--text-soft);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .modal-ed-links {
+      display: flex;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+
+    .modal-mini-link {
+      padding: 6px 10px;
+      border-radius: 9px;
+      font-size: 0.75rem;
+      font-weight: 720;
+      border: 1px solid var(--border);
+      background: var(--glass-strong);
+      color: var(--text);
+      cursor: pointer;
+    }
+
+    .modal-mini-link.gold {
+      background: linear-gradient(135deg, #fbe8a6 0%, #dfc053 55%, #b5891d 100%);
+      color: #141005;
+      border-color: rgba(255, 246, 209, 0.72);
+    }
+
     .btn-glass {
       position: relative;
       overflow: hidden;
@@ -1688,7 +1868,21 @@
       .hero-desc {
         font-size: 0.93rem;
         line-height: 1.54;
-        margin-bottom: 18px;
+        margin-bottom: 14px;
+      }
+
+      .search-deck {
+        margin-bottom: 14px;
+      }
+
+      .search-kbd {
+        display: none;
+      }
+
+      .search-go-btn {
+        min-height: 36px;
+        padding: 0 12px;
+        font-size: 0.8rem;
       }
 
       .cta-group {
@@ -1709,7 +1903,187 @@
         justify-content: center;
       }
 
-      .btn-glass {
+      /* Instant Glass Library Search */
+    .search-deck {
+      margin: 0 0 18px;
+      max-width: 560px;
+    }
+
+    .search-box-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 6px 6px 14px;
+      border-radius: 15px;
+      background: var(--glass-strong);
+      border: 1px solid var(--border);
+      backdrop-filter: blur(22px) saturate(185%);
+      -webkit-backdrop-filter: blur(22px) saturate(185%);
+      box-shadow: 0 10px 28px rgba(17, 24, 39, 0.07), inset 0 1px 0 var(--specular);
+      transition: border-color 0.2s ease, box-shadow 0.2s ease;
+    }
+
+    .search-box-row:focus-within {
+      border-color: var(--border-gold);
+      box-shadow: 0 12px 32px rgba(212, 175, 55, 0.16), inset 0 1px 0 var(--specular);
+    }
+
+    .search-box-row svg {
+      width: 17px;
+      height: 17px;
+      color: var(--gold-bright);
+      flex-shrink: 0;
+    }
+
+    .search-input {
+      flex: 1;
+      min-width: 0;
+      border: 0;
+      background: transparent;
+      color: var(--text);
+      font-size: 0.94rem;
+      font-weight: 550;
+      outline: none;
+      padding: 6px 0;
+    }
+
+    .search-input::placeholder {
+      color: var(--muted);
+      font-weight: 450;
+    }
+
+    .search-kbd {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 0.72rem;
+      font-weight: 700;
+      padding: 3px 7px;
+      border-radius: 7px;
+      background: var(--glass);
+      border: 1px solid var(--border-soft);
+      color: var(--muted);
+    }
+
+    .search-clear {
+      border: 0;
+      background: var(--glass);
+      color: var(--text-soft);
+      width: 26px;
+      height: 26px;
+      border-radius: 8px;
+      cursor: pointer;
+      font-size: 1rem;
+      display: grid;
+      place-items: center;
+    }
+
+    .search-clear.hidden {
+      display: none;
+    }
+
+    .search-go-btn {
+      min-height: 38px;
+      padding: 0 15px;
+      border-radius: 11px;
+      border: 1px solid rgba(255, 246, 209, 0.72);
+      background: linear-gradient(135deg, #fbe8a6 0%, #dfc053 50%, #b5891d 100%);
+      color: #141005;
+      font-weight: 780;
+      font-size: 0.84rem;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: transform 0.14s ease, box-shadow 0.18s ease;
+    }
+
+    .search-go-btn:hover {
+      transform: translateY(-1px);
+      box-shadow: 0 8px 20px rgba(212, 175, 55, 0.28);
+    }
+
+    .search-reset-btn {
+      padding: 6px 12px;
+      border-radius: 999px;
+      border: 1px solid var(--border-gold);
+      background: rgba(212, 175, 55, 0.12);
+      color: var(--gold-bright);
+      font-size: 0.76rem;
+      font-weight: 700;
+      cursor: pointer;
+    }
+
+    .search-reset-btn.hidden {
+      display: none;
+    }
+
+    .modal-quick-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 8px;
+      margin-bottom: 12px;
+    }
+
+    .modal-editions {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      max-height: 230px;
+      overflow-y: auto;
+      margin-bottom: 12px;
+    }
+
+    .modal-ed-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 9px 11px;
+      border-radius: 12px;
+      background: var(--glass);
+      border: 1px solid var(--border-soft);
+    }
+
+    .modal-ed-meta {
+      min-width: 0;
+      flex: 1;
+    }
+
+    .modal-ed-q {
+      font-size: 0.78rem;
+      font-weight: 750;
+      color: var(--gold-bright);
+    }
+
+    .modal-ed-name {
+      font-size: 0.76rem;
+      color: var(--text-soft);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .modal-ed-links {
+      display: flex;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+
+    .modal-mini-link {
+      padding: 6px 10px;
+      border-radius: 9px;
+      font-size: 0.75rem;
+      font-weight: 720;
+      border: 1px solid var(--border);
+      background: var(--glass-strong);
+      color: var(--text);
+      cursor: pointer;
+    }
+
+    .modal-mini-link.gold {
+      background: linear-gradient(135deg, #fbe8a6 0%, #dfc053 55%, #b5891d 100%);
+      color: #141005;
+      border-color: rgba(255, 246, 209, 0.72);
+    }
+
+    .btn-glass {
         width: 100%;
         max-width: 100%;
         min-height: 46px;
@@ -1911,6 +2285,7 @@
           <span class="ver-pill">v__APP_VERSION__</span>
         </a>
         <nav class="top-nav" aria-label="Primary">
+          <a href="#search-box">Search Library</a>
           <a href="#updates">Latest Index</a>
           <a href="#bot-guide">Telegram Bot</a>
           <a href="#system">System</a>
@@ -1943,10 +2318,23 @@
             </div>
             <h1 class="hero-title">Private Streaming, <span class="hero-accent">Zero Compromise.</span></h1>
             <p class="hero-desc hero-copy">
-              Type any movie name in our Telegram Bot to get instant Watch Online &amp; Download links, or send any
-              movie/series file to automatically add it to the AuroraPlay Android App — backed by Media3, Jellyfin
-              FFmpeg, and direct MTProto APK delivery.
+              Search indexed movies &amp; TV series directly below to open Browser Watch, IDM/FDM Download, or VLC — or
+              use our Telegram Bot to search and auto-add your own files into the AuroraPlay Android App.
             </p>
+
+            <div id="search-box" class="search-deck hero-cta-anim">
+              <form class="search-box-row" id="catalogSearchForm" role="search">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <circle cx="11" cy="11" r="8" />
+                  <line x1="21" y1="21" x2="16.65" y2="16.65" />
+                </svg>
+                <input id="catalogSearchInput" class="search-input" type="search"
+                  placeholder="Search movies, series, 4K, HEVC..." aria-label="Search movies or series" autocomplete="off">
+                <button type="button" id="searchClearBtn" class="search-clear hidden" aria-label="Clear search">&times;</button>
+                <kbd class="search-kbd" aria-hidden="true">/</kbd>
+                <button type="submit" class="search-go-btn">Search</button>
+              </form>
+            </div>
 
             <div class="cta-group hero-cta-anim">
               __HERO_DL_BTN__
@@ -2008,10 +2396,11 @@
       <section id="updates" class="updates-sec reveal-sec">
         <div class="sec-bar">
           <div class="sec-title-wrap">
-            <h2>Latest Indexed Updates</h2>
+            <h2 id="updatesHeading">Latest Indexed Updates</h2>
             <div class="sec-sub">
               <span class="pulse-dot"></span>
               <span id="feedSyncLabel">Synced live from archive channels</span>
+              <button type="button" id="searchResetBtn" class="search-reset-btn hidden">Reset to Latest</button>
               <span class="swipe-hint">&bull; Swipe &rarr;</span>
             </div>
           </div>
@@ -2115,8 +2504,9 @@
         <h3 id="modalTitle">AuroraPlay</h3>
         <button type="button" class="modal-close" id="modalCloseBtn" aria-label="Close">✕</button>
       </div>
-      <div class="modal-meta" id="modalMeta">Stream in the AuroraPlay Android app, or type this title in our Telegram
-        Bot for direct Download &amp; Watch links.</div>
+      <div class="modal-meta" id="modalMeta">Stream online in /watch, launch VLC on Android or Desktop, or install AuroraPlay APK.</div>
+      <div class="modal-quick-grid" id="modalQuickGrid"></div>
+      <div class="modal-editions hidden" id="modalEditions"></div>
       <div class="modal-actions" id="modalActions">__MODAL_CTAS_HTML__</div>
     </div>
   </div>
@@ -2192,36 +2582,189 @@
         requestAnimationFrame(step);
       });
 
-      // Live updates feed & filter
+      // Live updates feed, instant search, and title detail modal
       let currentFilter = 'all';
       let cachedUpdates = __JS_INITIAL_UPDATES__;
+      let activeSearchQuery = '';
+      let searchItems = null;
+      let searchSeq = 0;
+      let searchDebounceTimer = null;
 
       const modal = document.getElementById('titleModal');
       const modalTitle = document.getElementById('modalTitle');
       const modalMeta = document.getElementById('modalMeta');
+      const modalQuickGrid = document.getElementById('modalQuickGrid');
+      const modalEditions = document.getElementById('modalEditions');
       document.getElementById('modalCloseBtn').addEventListener('click', () => modal.classList.remove('open'));
       modal.addEventListener('click', (e) => { if (e.target === modal) modal.classList.remove('open'); });
 
-      function openTitleModal(item) {
+      function launchSmartVLC(streamUrl, m3uUrl, watchUrl, fileName) {
+        if (!streamUrl && !m3uUrl) return;
+        const ua = navigator.userAgent || '';
+        const isAndroid = /Android/i.test(ua);
+        const isIOS = /iPhone|iPad|iPod/i.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+        const encTitle = encodeURIComponent(fileName || 'AuroraPlay');
+        if (isAndroid && streamUrl) {
+          const hostPath = streamUrl.replace(/^https?:\/\//, '');
+          const scheme = streamUrl.startsWith('https://') ? 'https' : 'http';
+          const fb = watchUrl ? encodeURIComponent(window.location.origin + watchUrl) : '';
+          let uri = `intent://${hostPath}#Intent;action=android.intent.action.VIEW;package=org.videolan.vlc;type=video/*;scheme=${scheme};S.title=${encTitle}`;
+          if (fb) uri += `;S.browser_fallback_url=${fb}`;
+          uri += ';end';
+          window.location.href = uri;
+          showToast('Opening in VLC for Android...');
+          return;
+        }
+        if (isIOS && streamUrl) {
+          window.location.href = `vlc-x-callback://x-callback-url/stream?url=${encodeURIComponent(streamUrl)}`;
+          showToast('Opening in VLC for iOS...');
+          return;
+        }
+        if (m3uUrl) {
+          window.location.href = m3uUrl;
+          showToast('Downloading 1-click VLC (.m3u) playlist...');
+          return;
+        }
+        window.location.href = `vlc://${streamUrl}`;
+      }
+
+      function renderModalQuickButtons(item) {
+        if (!modalQuickGrid) return;
+        modalQuickGrid.innerHTML = '';
+        if (item.best_watch_url) {
+          const a = document.createElement('a');
+          a.className = 'btn-dl-hero';
+          a.style.cssText = 'justify-content:center;min-height:44px;padding:10px 14px;font-size:.86rem;grid-column:1/-1;';
+          a.href = item.best_watch_url;
+          a.textContent = 'Watch & VLC Hub (/watch)';
+          modalQuickGrid.appendChild(a);
+        }
+        if (item.best_download_url) {
+          const dl = document.createElement('a');
+          dl.className = 'btn-glass';
+          dl.style.cssText = 'justify-content:center;min-height:42px;padding:8px 12px;font-size:.82rem;';
+          dl.href = item.best_download_url;
+          dl.textContent = item.best_size_text ? `Download (${item.best_size_text})` : 'Direct Download';
+          modalQuickGrid.appendChild(dl);
+        }
+        if (item.best_stream_url || item.best_m3u_url) {
+          const vlc = document.createElement('button');
+          vlc.type = 'button';
+          vlc.className = 'btn-glass';
+          vlc.style.cssText = 'justify-content:center;min-height:42px;padding:8px 12px;font-size:.82rem;';
+          vlc.textContent = 'Open in VLC';
+          vlc.addEventListener('click', () => launchSmartVLC(item.best_stream_url, item.best_m3u_url, item.best_watch_url, item.best_file_name || item.title));
+          modalQuickGrid.appendChild(vlc);
+        }
+        if (item.title_url) {
+          const pg = document.createElement('a');
+          pg.className = 'btn-glass';
+          pg.style.cssText = 'justify-content:center;min-height:42px;padding:8px 12px;font-size:.82rem;grid-column:1/-1;';
+          pg.href = item.title_url;
+          pg.textContent = item.media_type === 'series' ? 'All Seasons, Episodes & Qualities →' : 'View All Editions & Qualities →';
+          modalQuickGrid.appendChild(pg);
+        }
+      }
+
+      async function openTitleModal(item) {
         const yr = item.year ? ` (${item.year})` : '';
         const tp = item.media_type === 'series' ? 'TV Series' : 'Movie';
         const ql = item.quality_label ? ` • ${item.quality_label}` : '';
         modalTitle.textContent = (item.title || 'AuroraPlay') + yr;
-        modalMeta.textContent = `${tp}${ql} — Download AuroraPlay to stream this title directly from ${serverOrigin}.`;
+        modalMeta.textContent = `${tp}${ql} — Watch in browser, launch VLC, direct download, or stream in AuroraPlay.`;
+        renderModalQuickButtons(item);
+        if (modalEditions) {
+          modalEditions.innerHTML = '';
+          modalEditions.classList.add('hidden');
+        }
         modal.classList.add('open');
+
+        if (item.id && item.id > 0 && modalEditions) {
+          modalEditions.innerHTML = '<div class="modal-ed-row"><span class="modal-ed-name">Loading editions &amp; episodes...</span></div>';
+          modalEditions.classList.remove('hidden');
+          try {
+            const res = await fetch(`/api/public/title/${item.id}`);
+            if (!res.ok) {
+              modalEditions.classList.add('hidden');
+              return;
+            }
+            const data = await res.json();
+            const eds = Array.isArray(data.editions) ? data.editions : [];
+            if (!eds.length) {
+              modalEditions.classList.add('hidden');
+              return;
+            }
+            modalEditions.innerHTML = '';
+            eds.slice(0, 6).forEach((ed) => {
+              const row = document.createElement('div');
+              row.className = 'modal-ed-row';
+              const meta = document.createElement('div');
+              meta.className = 'modal-ed-meta';
+              const qEl = document.createElement('div');
+              qEl.className = 'modal-ed-q';
+              const epPrefix = (ed.season > 0 && ed.episode > 0) ? `S${String(ed.season).padStart(2, '0')}E${String(ed.episode).padStart(2, '0')} • ` : '';
+              qEl.textContent = `${epPrefix}${ed.quality_label || ed.file_ext || 'Stream'} • ${ed.formatted_size || ''}`;
+              const nmEl = document.createElement('div');
+              nmEl.className = 'modal-ed-name';
+              nmEl.textContent = ed.file_name || '';
+              meta.append(qEl, nmEl);
+
+              const links = document.createElement('div');
+              links.className = 'modal-ed-links';
+              const wBtn = document.createElement('a');
+              wBtn.className = 'modal-mini-link gold';
+              wBtn.href = ed.watch_url;
+              wBtn.textContent = 'Watch';
+              const dBtn = document.createElement('a');
+              dBtn.className = 'modal-mini-link';
+              dBtn.href = ed.download_url;
+              dBtn.textContent = 'DL';
+              const vBtn = document.createElement('button');
+              vBtn.type = 'button';
+              vBtn.className = 'modal-mini-link';
+              vBtn.textContent = 'VLC';
+              vBtn.addEventListener('click', () => launchSmartVLC(ed.stream_url, ed.m3u_url, ed.watch_url, ed.file_name));
+              links.append(wBtn, dBtn, vBtn);
+              row.append(meta, links);
+              modalEditions.appendChild(row);
+            });
+          } catch (_) {
+            modalEditions.classList.add('hidden');
+          }
+        }
       }
 
       function attachCardClicks() {
         document.querySelectorAll('#updatesGrid .poster-card').forEach((card, idx) => {
-          const item = filteredUpdates()[idx];
-          if (item) card.addEventListener('click', () => openTitleModal(item));
+          const item = activeDisplayList()[idx];
+          if (item) {
+            card.addEventListener('click', () => openTitleModal(item));
+          } else {
+            const ds = card.dataset;
+            if (ds && ds.title) {
+              card.addEventListener('click', () => openTitleModal({
+                id: Number(ds.id || 0),
+                title: ds.title,
+                best_watch_url: ds.watch || '',
+                best_download_url: ds.dl || '',
+                best_m3u_url: ds.m3u || '',
+                best_stream_url: ds.stream || '',
+                title_url: ds.page || '',
+              }));
+            }
+          }
         });
       }
 
+      function activeDisplayList() {
+        const src = Array.isArray(searchItems) ? searchItems : cachedUpdates;
+        if (!Array.isArray(src)) return [];
+        if (currentFilter === 'all' || Array.isArray(searchItems)) return src;
+        return src.filter((u) => (u.media_type || 'movie') === currentFilter);
+      }
+
       function filteredUpdates() {
-        if (!Array.isArray(cachedUpdates)) return [];
-        if (currentFilter === 'all') return cachedUpdates;
-        return cachedUpdates.filter((u) => (u.media_type || 'movie') === currentFilter);
+        return activeDisplayList();
       }
 
       function escText(s) {
@@ -2249,7 +2792,9 @@
           const empty = document.createElement('div');
           empty.className = 'glass-panel';
           empty.style.cssText = 'grid-column:1/-1;padding:24px;text-align:center;color:var(--muted);font-size:0.9rem;';
-          empty.textContent = 'No indexed items match this filter yet.';
+          empty.textContent = activeSearchQuery
+            ? `No indexed movies matched "${activeSearchQuery}". Forward any movie file to our Telegram Bot to auto-add it to the library.`
+            : 'No indexed items match this filter yet.';
           grid.appendChild(empty);
           return;
         }
@@ -2344,17 +2889,96 @@
         });
       }
 
+      const searchInput = document.getElementById('catalogSearchInput');
+      const searchForm = document.getElementById('catalogSearchForm');
+      const searchClearBtn = document.getElementById('searchClearBtn');
+      const searchResetBtn = document.getElementById('searchResetBtn');
+      const updatesHeading = document.getElementById('updatesHeading');
+      const refreshBtn = document.getElementById('refreshUpdatesBtn');
+      const syncLabel = document.getElementById('feedSyncLabel');
+
+      async function runCatalogSearch(rawQuery, scrollIntoResults) {
+        const q = String(rawQuery || '').trim();
+        activeSearchQuery = q;
+        if (searchClearBtn) searchClearBtn.classList.toggle('hidden', q === '');
+        if (searchResetBtn) searchResetBtn.classList.toggle('hidden', q === '');
+
+        const urlObj = new URL(window.location.href);
+        if (q) urlObj.searchParams.set('q', q);
+        else urlObj.searchParams.delete('q');
+        history.replaceState(null, '', urlObj.toString());
+
+        if (!q) {
+          searchItems = null;
+          if (updatesHeading) updatesHeading.textContent = 'Latest Indexed Updates';
+          if (syncLabel) syncLabel.textContent = 'Synced live from archive channels';
+          renderUpdatesDOM();
+          return;
+        }
+
+        const seq = ++searchSeq;
+        if (updatesHeading) updatesHeading.textContent = `Search Results: "${q}"`;
+        if (syncLabel) syncLabel.textContent = 'Searching indexed catalog...';
+        try {
+          const tParam = currentFilter === 'all' ? '' : `&type=${encodeURIComponent(currentFilter)}`;
+          const res = await fetch(`/api/public/search?q=${encodeURIComponent(q)}&limit=12${tParam}`);
+          if (!res.ok || seq !== searchSeq) return;
+          const d = await res.json();
+          searchItems = Array.isArray(d.items) ? d.items : [];
+          const total = typeof d.total === 'number' ? d.total : searchItems.length;
+          if (syncLabel) syncLabel.textContent = `${total} match(es) — tap any title for Watch, Download & VLC links`;
+          renderUpdatesDOM();
+          if (scrollIntoResults && updatesHeading) {
+            updatesHeading.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          }
+        } catch (_) {}
+      }
+
+      if (searchForm && searchInput) {
+        searchForm.addEventListener('submit', (e) => {
+          e.preventDefault();
+          clearTimeout(searchDebounceTimer);
+          runCatalogSearch(searchInput.value, true);
+        });
+        searchInput.addEventListener('input', () => {
+          const val = searchInput.value;
+          if (searchClearBtn) searchClearBtn.classList.toggle('hidden', val.trim() === '');
+          clearTimeout(searchDebounceTimer);
+          searchDebounceTimer = setTimeout(() => runCatalogSearch(val, false), 260);
+        });
+      }
+      if (searchClearBtn && searchInput) {
+        searchClearBtn.addEventListener('click', () => {
+          searchInput.value = '';
+          runCatalogSearch('', false);
+          searchInput.focus();
+        });
+      }
+      if (searchResetBtn && searchInput) {
+        searchResetBtn.addEventListener('click', () => {
+          searchInput.value = '';
+          runCatalogSearch('', false);
+        });
+      }
+      document.addEventListener('keydown', (e) => {
+        if (e.key === '/' && searchInput && document.activeElement !== searchInput && !/INPUT|TEXTAREA/.test(document.activeElement.tagName)) {
+          e.preventDefault();
+          searchInput.focus();
+        }
+      });
+
       document.querySelectorAll('.filter-pill[data-filter]').forEach((btn) => {
         btn.addEventListener('click', () => {
           document.querySelectorAll('.filter-pill[data-filter]').forEach((b) => b.classList.remove('active'));
           btn.classList.add('active');
           currentFilter = btn.getAttribute('data-filter') || 'all';
-          renderUpdatesDOM();
+          if (activeSearchQuery) {
+            runCatalogSearch(activeSearchQuery, false);
+          } else {
+            renderUpdatesDOM();
+          }
         });
       });
-
-      const refreshBtn = document.getElementById('refreshUpdatesBtn');
-      const syncLabel = document.getElementById('feedSyncLabel');
 
       async function fetchLiveUpdates(manual) {
         if (refreshBtn && manual) refreshBtn.classList.add('spinning');
@@ -2527,7 +3151,12 @@
       }
 
       attachCardClicks();
-      setInterval(() => fetchLiveUpdates(false), 30000);
+      const initQ = new URLSearchParams(window.location.search).get('q');
+      if (initQ && searchInput) {
+        searchInput.value = initQ;
+        runCatalogSearch(initQ, false);
+      }
+      setInterval(() => { if (!activeSearchQuery) fetchLiveUpdates(false); }, 30000);
     })();
   </script>
 </body>

@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en" data-theme="dark">
+<html lang="en" data-theme="light">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
@@ -45,35 +45,35 @@
       --plyr-range-fill-background: #d4af37;
     }
     [data-theme="light"] {
-      --bg: #f7f4ec;
-      --bg-accent: radial-gradient(960px 520px at 12% -12%, rgba(212, 175, 55, 0.16), transparent 60%),
-                   radial-gradient(760px 460px at 88% 0%, rgba(161, 120, 22, 0.12), transparent 60%);
-      --card: rgba(255, 253, 248, 0.88);
-      --deck: rgba(250, 246, 237, 0.86);
-      --surface: rgba(243, 237, 223, 0.9);
-      --surface-hover: rgba(235, 224, 198, 0.95);
-      --border: rgba(161, 120, 22, 0.24);
-      --border-soft: rgba(23, 20, 14, 0.08);
-      --border-strong: rgba(161, 120, 22, 0.55);
-      --specular: rgba(255, 255, 255, 0.75);
-      --text: #17140e;
-      --muted: #6b6252;
-      --gold: #9e7312;
-      --gold-bright: #c59624;
-      --gold-deep: #785408;
-      --gold-ink: #fffdf7;
-      --ok: #059669;
-      --ok-bg: rgba(5, 150, 105, 0.1);
-      --ok-border: rgba(5, 150, 105, 0.28);
+      --bg: #f4f1ea;
+      --bg-accent: radial-gradient(960px 520px at 12% -12%, rgba(212, 175, 55, 0.24), transparent 60%),
+                   radial-gradient(760px 460px at 88% 0%, rgba(250, 227, 156, 0.22), transparent 60%);
+      --card: rgba(255, 255, 255, 0.56);
+      --deck: rgba(255, 255, 255, 0.48);
+      --surface: rgba(255, 255, 255, 0.72);
+      --surface-hover: rgba(255, 255, 255, 0.90);
+      --border: rgba(255, 255, 255, 0.72);
+      --border-soft: rgba(15, 23, 42, 0.08);
+      --border-strong: rgba(180, 134, 24, 0.46);
+      --specular: rgba(255, 255, 255, 0.98);
+      --text: #111827;
+      --muted: #5b6779;
+      --gold: #c69622;
+      --gold-bright: #966a08;
+      --gold-deep: #7a5607;
+      --gold-ink: #141005;
+      --ok: #16a34a;
+      --ok-bg: rgba(22, 163, 74, 0.11);
+      --ok-border: rgba(22, 163, 74, 0.28);
       --warn-bg: rgba(180, 130, 24, 0.11);
       --warn-border: rgba(180, 130, 24, 0.36);
-      --warn-text: #85580a;
-      --shadow: 0 20px 52px rgba(34, 26, 10, 0.1);
-      --plyr-color-main: #b48418;
-      --plyr-audio-controls-background: rgba(243, 237, 223, 0.95);
-      --plyr-audio-control-color: #785408;
-      --plyr-range-thumb-background: #b48418;
-      --plyr-range-fill-background: #b48418;
+      --warn-text: #7a5607;
+      --shadow: 0 22px 54px rgba(17, 24, 39, 0.09);
+      --plyr-color-main: #c69622;
+      --plyr-audio-controls-background: rgba(255, 255, 255, 0.84);
+      --plyr-audio-control-color: #7a5607;
+      --plyr-range-thumb-background: #c69622;
+      --plyr-range-fill-background: #c69622;
     }
     * { box-sizing: border-box; }
     html { -webkit-text-size-adjust: 100%; }
@@ -637,6 +637,86 @@
       color: var(--muted);
       text-align: center;
     }
+    .meta-head-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-bottom: 14px;
+    }
+    .meta-head-row .meta-row {
+      margin-bottom: 0;
+    }
+    .mirror-picker {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      padding: 4px 10px;
+      border-radius: 10px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      font-size: 0.76rem;
+      color: var(--muted);
+    }
+    .mirror-picker.hidden { display: none; }
+    .mirror-select {
+      border: 0;
+      background: transparent;
+      color: var(--text);
+      font-weight: 700;
+      font-size: 0.78rem;
+      outline: none;
+      cursor: pointer;
+    }
+    .device-rec-bar {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 8px;
+      margin-bottom: 11px;
+    }
+    .device-rec-bar .rec-btn {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      min-height: 46px;
+      padding: 10px 12px;
+      border-radius: 12px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+      font-size: 0.84rem;
+      font-weight: 700;
+      cursor: pointer;
+      text-decoration: none;
+      transition: transform 0.14s ease, border-color 0.15s ease, background 0.15s ease;
+    }
+    .device-rec-bar .rec-btn:hover {
+      transform: translateY(-1px);
+      border-color: var(--border-strong);
+      background: var(--surface-hover);
+    }
+    .device-rec-bar .rec-btn.primary {
+      grid-column: 1 / -1;
+      background: linear-gradient(135deg, #fbe8a6 0%, #dfc053 52%, #b5891d 100%);
+      color: var(--gold-ink);
+      border-color: rgba(255, 246, 209, 0.72);
+      box-shadow: 0 10px 24px rgba(212, 175, 55, 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.65);
+    }
+    .ext-tools-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin: 2px 0 9px;
+      font-size: 0.74rem;
+      font-weight: 700;
+      color: var(--muted);
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+    }
+    .player-grid.collapsed { display: none; }
+
     .toast {
       position: fixed;
       bottom: max(22px, env(safe-area-inset-bottom));
@@ -674,7 +754,87 @@
       .shortcuts, .brand-tag, #theaterBtn, .deck-sub { display: none; }
       .player-bar { justify-content: center; padding: 9px 10px; }
       .btn { font-size: 0.81rem; padding: 10px 10px; }
-      .toast { left: 16px; right: 16px; bottom: max(18px, env(safe-area-inset-bottom)); text-align: center; }
+      .meta-head-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-bottom: 14px;
+    }
+    .meta-head-row .meta-row {
+      margin-bottom: 0;
+    }
+    .mirror-picker {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      padding: 4px 10px;
+      border-radius: 10px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      font-size: 0.76rem;
+      color: var(--muted);
+    }
+    .mirror-picker.hidden { display: none; }
+    .mirror-select {
+      border: 0;
+      background: transparent;
+      color: var(--text);
+      font-weight: 700;
+      font-size: 0.78rem;
+      outline: none;
+      cursor: pointer;
+    }
+    .device-rec-bar {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 8px;
+      margin-bottom: 11px;
+    }
+    .device-rec-bar .rec-btn {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      min-height: 46px;
+      padding: 10px 12px;
+      border-radius: 12px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+      font-size: 0.84rem;
+      font-weight: 700;
+      cursor: pointer;
+      text-decoration: none;
+      transition: transform 0.14s ease, border-color 0.15s ease, background 0.15s ease;
+    }
+    .device-rec-bar .rec-btn:hover {
+      transform: translateY(-1px);
+      border-color: var(--border-strong);
+      background: var(--surface-hover);
+    }
+    .device-rec-bar .rec-btn.primary {
+      grid-column: 1 / -1;
+      background: linear-gradient(135deg, #fbe8a6 0%, #dfc053 52%, #b5891d 100%);
+      color: var(--gold-ink);
+      border-color: rgba(255, 246, 209, 0.72);
+      box-shadow: 0 10px 24px rgba(212, 175, 55, 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.65);
+    }
+    .ext-tools-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin: 2px 0 9px;
+      font-size: 0.74rem;
+      font-weight: 700;
+      color: var(--muted);
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+    }
+    .player-grid.collapsed { display: none; }
+
+    .toast { left: 16px; right: 16px; bottom: max(18px, env(safe-area-inset-bottom)); text-align: center; }
     }
   </style>
 </head>
@@ -698,10 +858,14 @@
       <span class="brand-tag">Obsidian</span>
     </a>
     <div class="top-actions">
+      <a class="icon-btn" href="__BACK_SEARCH_URL__" title="Back to Search Library">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+        <span>Search</span>
+      </a>
       __THEATER_BTN__
       <button type="button" class="icon-btn" id="themeBtn" aria-label="Toggle color theme">
         <svg id="themeIcon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
-        <span id="themeText">Ivory</span>
+        <span id="themeText">Obsidian</span>
       </button>
     </div>
   </header>
@@ -714,12 +878,18 @@
       </div>
     </div>
 
-    <div class="meta-row">
-      <span class="pill pill-ext">__EXT__</span>
-      <span class="pill">__SIZE__</span>
-      <span class="pill">__MIME__</span>
-      <span class="pill">__ENGINE__</span>
-      <span class="pill pill-ok"><span class="live-dot"></span>Range Ready</span>
+    <div class="meta-head-row">
+      <div class="meta-row">
+        <span class="pill pill-ext">__EXT__</span>
+        <span class="pill">__SIZE__</span>
+        <span class="pill">__MIME__</span>
+        <span class="pill">__ENGINE__</span>
+        <span class="pill pill-ok"><span class="live-dot"></span>Range Ready</span>
+      </div>
+      <label class="mirror-picker hidden" id="mirrorPickerWrap">
+        <span>Node:</span>
+        <select id="mirrorNodeSelect" class="mirror-select" aria-label="Select streaming worker node"></select>
+      </label>
     </div>
 
     __MEDIA_BLOCK__
@@ -780,14 +950,14 @@
   <script>
     (function () {
       const root = document.documentElement;
-      const savedTheme = localStorage.getItem('tgdirl_theme') || 'dark';
+      const savedTheme = localStorage.getItem('auroraplay_home_theme_v1') || localStorage.getItem('tgdirl_theme') || 'light';
       root.setAttribute('data-theme', savedTheme);
       const themeBtn = document.getElementById('themeBtn');
       const themeText = document.getElementById('themeText');
       const themeIcon = document.getElementById('themeIcon');
       const syncLabel = () => {
         const isDark = root.getAttribute('data-theme') === 'dark';
-        if (themeText) themeText.textContent = isDark ? 'Light Gold' : 'Obsidian';
+        if (themeText) themeText.textContent = isDark ? 'Ivory' : 'Obsidian';
         if (themeIcon) {
           themeIcon.innerHTML = isDark
             ? '<circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/>'
@@ -799,6 +969,7 @@
         themeBtn.addEventListener('click', () => {
           const next = root.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
           root.setAttribute('data-theme', next);
+          localStorage.setItem('auroraplay_home_theme_v1', next);
           localStorage.setItem('tgdirl_theme', next);
           syncLabel();
         });
@@ -817,8 +988,11 @@
 
       const streamURL = __JS_STREAM_URL__;
       const streamMirrors = __JS_STREAM_MIRRORS__;
-      const primaryStreamURL = (Array.isArray(streamMirrors) && streamMirrors.length > 0) ? streamMirrors[0] : streamURL;
+      const mirrorsList = (Array.isArray(streamMirrors) && streamMirrors.length > 0) ? streamMirrors : [streamURL];
+      let activeStreamURL = mirrorsList[0] || streamURL;
       const downloadURL = __JS_DOWNLOAD_URL__;
+      const m3uEndpointURL = __JS_M3U_URL__;
+      const apkURL = __JS_APK_URL__;
       const fileName = __JS_FILENAME__;
       const isMKV = /\.(mkv|avi|ts|flv)$/i.test(fileName);
       const codecNote = document.getElementById('codecNote');
@@ -853,14 +1027,14 @@
       }
 
       const csBtn = document.getElementById('copyStreamBtn');
-      if (csBtn) csBtn.addEventListener('click', () => copyText(streamURL, 'Stream URL copied'));
+      if (csBtn) csBtn.addEventListener('click', () => copyText(activeStreamURL, 'Stream URL copied'));
       const cdBtn = document.getElementById('copyDlBtn');
       if (cdBtn) cdBtn.addEventListener('click', () => copyText(downloadURL, 'Download URL copied'));
 
       document.querySelectorAll('[data-copy]').forEach((el) => {
         el.addEventListener('click', () => {
           if (el.getAttribute('data-copy') === 'dl') copyText(downloadURL, 'Download URL copied');
-          else copyText(streamURL, 'Stream URL copied');
+          else copyText(activeStreamURL, 'Stream URL copied');
         });
       });
 
@@ -878,63 +1052,144 @@
       }
 
       const m3uBtn = document.getElementById('m3uBtn');
-      if (m3uBtn) {
-        m3uBtn.addEventListener('click', () => {
-          const mirrors = (Array.isArray(streamMirrors) && streamMirrors.length > 0) ? streamMirrors : [streamURL];
-          let content = '#EXTM3U\n';
-          mirrors.forEach((mUrl, idx) => {
-            const label = idx === 0 ? fileName : `${fileName} (Mirror ${idx + 1})`;
-            content += `#EXTINF:-1,${label}\n${mUrl}\n`;
-          });
-          const blob = new Blob([content], { type: 'audio/x-mpegurl' });
-          const a = document.createElement('a');
-          a.href = URL.createObjectURL(blob);
-          a.download = fileName.replace(/\.[^.]+$/, '') + '.m3u';
-          a.click();
-          URL.revokeObjectURL(a.href);
+      function downloadM3UPlaylist() {
+        if (m3uEndpointURL) {
+          window.location.href = m3uEndpointURL;
+          showToast('Downloading VLC (.m3u) multi-mirror playlist...');
+          return;
+        }
+        let content = '#EXTM3U\n';
+        mirrorsList.forEach((mUrl, idx) => {
+          const label = idx === 0 ? fileName : `${fileName} (Mirror ${idx + 1})`;
+          content += `#EXTINF:-1,${label}\n${mUrl}\n`;
         });
+        const blob = new Blob([content], { type: 'audio/x-mpegurl' });
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = fileName.replace(/\.[^.]+$/, '') + '.m3u';
+        a.click();
+        URL.revokeObjectURL(a.href);
+      }
+      if (m3uBtn && m3uBtn.tagName === 'BUTTON') {
+        m3uBtn.addEventListener('click', downloadM3UPlaylist);
+      }
+
+      function launchExternalPlayer(type) {
+        const launchURL = activeStreamURL || streamURL;
+        const encTitle = encodeURIComponent(fileName);
+        const encURL = encodeURIComponent(launchURL);
+        const cleanHostPath = launchURL.replace(/^https?:\/\//, '');
+        const scheme = launchURL.startsWith('https://') ? 'https' : 'http';
+        const watchFallback = encodeURIComponent(window.location.href);
+        let target = '';
+        switch (type) {
+          case 'vlc-android':
+            target = `intent://${cleanHostPath}#Intent;action=android.intent.action.VIEW;package=org.videolan.vlc;type=video/*;scheme=${scheme};S.title=${encTitle};S.browser_fallback_url=${watchFallback};end`;
+            break;
+          case 'android-chooser':
+            target = `intent://${cleanHostPath}#Intent;action=android.intent.action.VIEW;type=video/*;scheme=${scheme};S.title=${encTitle};end`;
+            break;
+          case 'vlc': {
+            const isIOS = /iPhone|iPad|iPod/i.test(navigator.userAgent || '') || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+            if (isIOS) {
+              target = `vlc-x-callback://x-callback-url/stream?url=${encURL}`;
+            } else if (!/Android/i.test(navigator.userAgent || '') && m3uEndpointURL) {
+              downloadM3UPlaylist();
+              return;
+            } else {
+              target = `vlc://${launchURL}`;
+            }
+            break;
+          }
+          case 'vlc-ios':
+            target = `vlc-x-callback://x-callback-url/stream?url=${encURL}`;
+            break;
+          case 'mx':
+            target = `intent://${cleanHostPath}#Intent;action=android.intent.action.VIEW;package=com.mxtech.videoplayer.ad;type=video/*;scheme=${scheme};S.title=${encTitle};end`;
+            break;
+          case 'mxpro':
+            target = `intent://${cleanHostPath}#Intent;action=android.intent.action.VIEW;package=com.mxtech.videoplayer.pro;type=video/*;scheme=${scheme};S.title=${encTitle};end`;
+            break;
+          case 'nplayer':
+            target = `nplayer-${launchURL}`;
+            break;
+          case 'infuse':
+            target = `infuse://x-callback-url/play?url=${encURL}`;
+            break;
+          case 'splayer':
+            target = `intent://${cleanHostPath}#Intent;action=com.young.simple.player.playback_online;package=com.young.simple.player;type=video/*;scheme=${scheme};S.title=${encTitle};end`;
+            break;
+          case 'km':
+            target = `intent://${cleanHostPath}#Intent;action=android.intent.action.VIEW;package=com.kmplayer;type=video/*;scheme=${scheme};S.title=${encTitle};end`;
+            break;
+          case 'potplayer':
+            target = `potplayer://${launchURL}`;
+            break;
+          case 'm3u':
+            downloadM3UPlaylist();
+            return;
+        }
+        if (target) {
+          window.location.href = target;
+          showToast('Launching external player...');
+        }
       }
 
       document.querySelectorAll('[data-player]').forEach((btn) => {
-        btn.addEventListener('click', () => {
-          const type = btn.getAttribute('data-player');
-          const launchURL = primaryStreamURL;
-          const encTitle = encodeURIComponent(fileName);
-          const cleanHostPath = launchURL.replace(/^https?:\/\//, '');
-          const scheme = launchURL.startsWith('https://') ? 'https' : 'http';
-          let target = '';
-          switch (type) {
-            case 'vlc-android':
-              target = `intent://${cleanHostPath}#Intent;package=org.videolan.vlc;type=video/*;scheme=${scheme};S.title=${encTitle};end`;
-              break;
-            case 'vlc':
-              target = `vlc://${launchURL}`;
-              break;
-            case 'mx':
-              target = `intent:${launchURL}#Intent;package=com.mxtech.videoplayer.ad;S.title=${encTitle};end`;
-              break;
-            case 'mxpro':
-              target = `intent:${launchURL}#Intent;package=com.mxtech.videoplayer.pro;S.title=${encTitle};end`;
-              break;
-            case 'nplayer':
-              target = `nplayer-${launchURL}`;
-              break;
-            case 'splayer':
-              target = `intent:${launchURL}#Intent;action=com.young.simple.player.playback_online;package=com.young.simple.player;end`;
-              break;
-            case 'km':
-              target = `intent:${launchURL}#Intent;package=com.kmplayer;S.title=${encTitle};end`;
-              break;
-            case 'potplayer':
-              target = `potplayer://${launchURL}`;
-              break;
-          }
-          if (target) {
-            window.location.href = target;
-            showToast('Launching external player...');
-          }
-        });
+        btn.addEventListener('click', () => launchExternalPlayer(btn.getAttribute('data-player')));
       });
+
+      const recDeck = document.getElementById('deviceRecDeck');
+      const extHint = document.getElementById('extDeviceHint');
+      const allGrid = document.getElementById('allPlayersGrid');
+      const togglePlayersBtn = document.getElementById('togglePlayersBtn');
+      if (recDeck) {
+        const ua = navigator.userAgent || '';
+        const isAndroid = /Android/i.test(ua);
+        const isIOS = /iPhone|iPad|iPod/i.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+        let recItems = [];
+        if (isAndroid) {
+          if (extHint) extHint.textContent = 'Android Phone / TV Intents Active';
+          recItems = [
+            { id: 'vlc-android', label: 'Open in VLC (Android)', primary: true },
+            { id: 'android-chooser', label: 'Any Android Player (MX / MPV / Nova)' },
+            { id: 'm3u', label: 'Save .m3u Playlist' }
+          ];
+        } else if (isIOS) {
+          if (extHint) extHint.textContent = 'iPhone / iPad Native Player Links';
+          recItems = [
+            { id: 'vlc-ios', label: 'Open in VLC for iOS', primary: true },
+            { id: 'infuse', label: 'Open in Infuse' },
+            { id: 'm3u', label: 'Download .m3u' }
+          ];
+        } else {
+          if (extHint) extHint.textContent = 'Desktop VLC (.m3u) & Multi-Thread Stream';
+          recItems = [
+            { id: 'm3u', label: 'Launch VLC Desktop (.m3u Playlist)', primary: true },
+            { id: 'potplayer', label: 'Open in PotPlayer' },
+            { id: 'copy-url', label: 'Copy Stream for VLC / IDM' }
+          ];
+        }
+        recDeck.innerHTML = '';
+        recItems.forEach((r) => {
+          const b = document.createElement('button');
+          b.type = 'button';
+          b.className = 'rec-btn' + (r.primary ? ' primary' : '');
+          b.textContent = r.label;
+          b.addEventListener('click', () => {
+            if (r.id === 'copy-url') copyText(activeStreamURL, 'Stream URL copied for VLC / IDM');
+            else launchExternalPlayer(r.id);
+          });
+          recDeck.appendChild(b);
+        });
+      }
+      if (togglePlayersBtn && allGrid) {
+        togglePlayersBtn.addEventListener('click', () => {
+          const collapsed = allGrid.classList.toggle('collapsed');
+          togglePlayersBtn.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+          togglePlayersBtn.textContent = collapsed ? 'Show All Apps' : 'Hide Apps';
+        });
+      }
 
       window.addEventListener('DOMContentLoaded', () => {
         const mediaEl = document.getElementById('player');
@@ -947,6 +1202,42 @@
         let lastProgressAt = Date.now();
         let waitingSince = 0;
 
+        const mirrorWrap = document.getElementById('mirrorPickerWrap');
+        const mirrorSelect = document.getElementById('mirrorNodeSelect');
+        if (mirrorWrap && mirrorSelect && mirrors.length > 1) {
+          mirrors.forEach((mUrl, idx) => {
+            const opt = document.createElement('option');
+            opt.value = String(idx);
+            let hostLabel = `Node ${idx + 1}`;
+            try { hostLabel = new URL(mUrl).hostname; } catch (_) {}
+            opt.textContent = idx === 0 ? `Auto • ${hostLabel}` : (mUrl.includes('?local=1') ? `Origin • ${hostLabel}` : `Mirror ${idx + 1} • ${hostLabel}`);
+            mirrorSelect.appendChild(opt);
+          });
+          mirrorWrap.classList.remove('hidden');
+          mirrorSelect.addEventListener('change', () => {
+            const nextIdx = Number(mirrorSelect.value);
+            if (isNaN(nextIdx) || nextIdx < 0 || nextIdx >= mirrors.length) return;
+            mirrorIdx = nextIdx;
+            activeStreamURL = mirrors[mirrorIdx];
+            const resumeAt = mediaEl.currentTime || lastTime || 0;
+            const shouldResume = !mediaEl.paused && !mediaEl.ended;
+            waitingSince = 0;
+            lastProgressAt = Date.now();
+            if (srcEl) srcEl.src = mirrors[mirrorIdx];
+            mediaEl.load();
+            mediaEl.addEventListener('loadedmetadata', () => {
+              if (resumeAt > 0.5 && isFinite(resumeAt)) {
+                try { mediaEl.currentTime = resumeAt; } catch (_) {}
+              }
+              if (shouldResume) {
+                const p = mediaEl.play();
+                if (p && p.catch) p.catch(() => {});
+              }
+            }, { once: true });
+            showToast(`Switched stream to ${mirrorSelect.options[mirrorSelect.selectedIndex].textContent}`);
+          });
+        }
+
         const markProgress = () => {
           lastProgressAt = Date.now();
           waitingSince = 0;
@@ -958,6 +1249,8 @@
             return false;
           }
           mirrorIdx += 1;
+          activeStreamURL = mirrors[mirrorIdx];
+          if (mirrorSelect) mirrorSelect.value = String(mirrorIdx);
           const resumeAt = mediaEl.currentTime || lastTime || 0;
           const shouldResume = !mediaEl.paused && !mediaEl.ended;
           waitingSince = 0;

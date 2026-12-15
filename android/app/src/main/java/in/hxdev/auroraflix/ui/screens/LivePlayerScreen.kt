@@ -291,25 +291,6 @@ fun LivePlayerScreen(
         }
         val safeIdx = streamIndex.coerceIn(0, streams.lastIndex)
         val st = streams[safeIdx]
-        if (LiveStreamHelper.isDisallowedCleartextUrl(st.url)) {
-            if (safeIdx !in failedStreamIndices) {
-                failedStreamIndices.add(safeIdx)
-            }
-            val nextIdx = LiveStreamHelper.pickNextFallbackStreamIndex(
-                streams = streams,
-                currentIndex = safeIdx,
-                attemptedIndices = failedStreamIndices.toSet(),
-            )
-            if (nextIdx >= 0 && !LiveStreamHelper.isDisallowedCleartextUrl(streams[nextIdx].url)) {
-                failoverBanner = "Skipping non-HTTPS source ${safeIdx + 1} — trying ${nextIdx + 1}/${streams.size}..."
-                streamIndex = nextIdx
-            } else {
-                buffering = false
-                exoPlayer.stop()
-                errorMsg = "Broadcaster uses unencrypted HTTP (disabled by HTTPS security policy). Tap VLC below to open externally."
-            }
-            return@LaunchedEffect
-        }
         errorMsg = null
         buffering = true
 
