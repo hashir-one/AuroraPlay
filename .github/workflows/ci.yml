@@ -25,6 +25,7 @@ jobs:
     outputs:
       go: ${{ steps.filter.outputs.go }}
       android: ${{ steps.filter.outputs.android }}
+      desktop: ${{ steps.filter.outputs.desktop }}
     steps:
       - name: Checkout repository history
         uses: actions/checkout@v4
@@ -38,6 +39,7 @@ jobs:
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             echo "go=true" >> "$GITHUB_OUTPUT"
             echo "android=true" >> "$GITHUB_OUTPUT"
+            echo "desktop=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
@@ -61,15 +63,20 @@ jobs:
 
           GO_MATCH="false"
           ANDROID_MATCH="false"
+          DESKTOP_MATCH="false"
           if echo "$CHANGED" | grep -qE '^(cmd/|internal/|go\.mod$|go\.sum$|Dockerfile$|\.github/workflows/(ci|release-worker)\.yml$)'; then
             GO_MATCH="true"
           fi
           if echo "$CHANGED" | grep -qE '^(android/|\.github/workflows/(ci|release-android)\.yml$)'; then
             ANDROID_MATCH="true"
           fi
+          if echo "$CHANGED" | grep -qE '^(desktop/|\.github/workflows/(ci|release-desktop)\.yml$)'; then
+            DESKTOP_MATCH="true"
+          fi
 
           echo "go=${GO_MATCH}" >> "$GITHUB_OUTPUT"
           echo "android=${ANDROID_MATCH}" >> "$GITHUB_OUTPUT"
+          echo "desktop=${DESKTOP_MATCH}" >> "$GITHUB_OUTPUT"
 
   go-verify:
     name: Go Vet, Test (-race) & Linux Build
@@ -152,3 +159,32 @@ jobs:
           name: AuroraPlay-debug-${{ github.run_number }}
           path: android/app/build/outputs/apk/debug/*.apk
           retention-days: 7
+
+  desktop-verify:
+    name: Windows Desktop Qt 6 Build & QtTest
+    needs: changes
+    if: needs.changes.outputs.desktop == 'true'
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Qt 6.8 MSVC
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.8.3'
+          host: 'windows'
+          target: 'desktop'
+          arch: 'win64_msvc2022_64'
+          modules: 'qtshadertools qt5compat'
+
+      - name: Setup MSVC x64
+        uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Fetch libmpv-dev headers and DLL
+        shell: pwsh
+        run: ./desktop/packaging/fetch-libmpv.ps1
+
+      - name: Configure, Build & Test AuroraPlay Desktop
+        shell: pwsh
+        run: ./desktop/packaging/build-desktop.ps1 -Version "1.0.0-ci.${{ github.run_number }}" -SkipInstaller

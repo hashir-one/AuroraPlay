@@ -1,0 +1,342 @@
+#include "core/ThumbnailImageProvider.hpp"
+
+#include <QCryptographicHash>
+#include <QDir>
+#include <QFile>
+#include <QImageReader>
+#include <QMutex>
+#include <QMutexLocker>
+#include <QNetworkReply>
+#include <QNetworkRequest>
+#include <QQueue>
+#include <QRunnable>
+#include <QThreadPool>
+#include <QUrl>
+#include <QUuid>
+#include <memory>
+
+namespace {
+struct ThumbResponseBridge {
+    QMutex mu;
+    QObject* target = nullptr;
+    bool cancelled = false;
+    QImage image;
+    QString error;
+};
+
+struct WorkerRef {
+    QMutex mu;
+    class ThumbNetworkWorker* worker = nullptr;
+};
+
+void deliverThumbResult(const std::shared_ptr<ThumbResponseBridge>& bridge, const QImage& img, const QString& err) {
+    if (!bridge) return;
+    QMutexLocker lk(&bridge->mu);
+    if (bridge->cancelled || !bridge->target) return;
+    bridge->image = img;
+    bridge->error = img.isNull() && err.isEmpty() ? QStringLiteral("Image decode failed") : err;
+    QMetaObject::invokeMethod(bridge->target, "onWorkerDone", Qt::QueuedConnection);
+}
+
+QImage decodeAndScaleImage(const QByteArray& bytes, const QSize& requestedSize, QString* errOut) {
+    if (bytes.isEmpty()) {
+        if (errOut) *errOut = QStringLiteral("Empty image payload");
+        return {};
+    }
+    const QByteArray head = bytes.left(64).trimmed().toLower();
+    if (head.startsWith("<!doctype") || head.startsWith("<html")) {
+        if (errOut) *errOut = QStringLiteral("Non-image HTML payload");
+        return {};
+    }
+    QImage img;
+    if (!img.loadFromData(bytes)) {
+        if (errOut) *errOut = QStringLiteral("Unsupported or corrupt image data");
+        return {};
+    }
+    if (requestedSize.isValid() && (img.width() > requestedSize.width() * 2 || img.height() > requestedSize.height() * 2)) {
+        img = img.scaled(requestedSize, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+    }
+    return img;
+}
+
+void writeCacheAtomic(const QString& cacheDir, const QString& cachePath, const QByteArray& bytes) {
+    if (bytes.isEmpty() || QFile::exists(cachePath)) return;
+    QDir().mkpath(cacheDir);
+    const QString tmpPath = cachePath + QStringLiteral(".tmp.") + QUuid::createUuid().toString(QUuid::Id128);
+    QFile f(tmpPath);
+    if (f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        const qint64 written = f.write(bytes);
+        f.close();
+        if (written == bytes.size()) {
+            if (!QFile::rename(tmpPath, cachePath)) {
+                QFile::remove(tmpPath);
+            }
+            return;
+        }
+        QFile::remove(tmpPath);
+    }
+}
+} // namespace
+
+class ThumbNetworkWorker : public QObject {
+    Q_OBJECT
+public:
+    explicit ThumbNetworkWorker(const QString& cacheDir)
+        : m_cacheDir(cacheDir), m_selfRef(std::make_shared<WorkerRef>()) {
+        m_selfRef->worker = this;
+    }
+
+    ~ThumbNetworkWorker() override {
+        if (m_selfRef) {
+            QMutexLocker lk(&m_selfRef->mu);
+            m_selfRef->worker = nullptr;
+        }
+    }
+
+    void enqueueFetch(const QString& url, const QString& cachePath, const QSize& requestedSize,
+                      const QString& authHost, const QString& authToken,
+                      const std::shared_ptr<ThumbResponseBridge>& bridge) {
+        PendingReq item{url, cachePath, requestedSize, authHost, authToken, bridge};
+        auto selfRef = m_selfRef;
+        QMetaObject::invokeMethod(this, [this, selfRef, item]() {
+            if (!item.bridge) return;
+            {
+                QMutexLocker lk(&item.bridge->mu);
+                if (item.bridge->cancelled) return;
+            }
+            // Check disk cache on worker/pool first
+            if (QFile::exists(item.cachePath)) {
+                QThreadPool::globalInstance()->start([selfRef, item]() {
+                    {
+                        QMutexLocker lk(&item.bridge->mu);
+                        if (item.bridge->cancelled) return;
+                    }
+                    QImageReader reader(item.cachePath);
+                    reader.setAutoTransform(true);
+                    if (item.requestedSize.isValid()) {
+                        reader.setScaledSize(item.requestedSize);
+                    }
+                    const QImage cached = reader.read();
+                    if (!cached.isNull()) {
+                        deliverThumbResult(item.bridge, cached, QString());
+                        return;
+                    }
+                    QFile::remove(item.cachePath);
+                    if (selfRef) {
+                        QMutexLocker lk(&selfRef->mu);
+                        if (selfRef->worker) {
+                            QMetaObject::invokeMethod(selfRef->worker, [w = selfRef->worker, item]() {
+                                w->m_queue.enqueue(item);
+                                w->drainQueue();
+                            }, Qt::QueuedConnection);
+                        }
+                    }
+                });
+                return;
+            }
+            m_queue.enqueue(item);
+            drainQueue();
+        }, Qt::QueuedConnection);
+    }
+
+private:
+    struct PendingReq {
+        QString url;
+        QString cachePath;
+        QSize requestedSize;
+        QString authHost;
+        QString authToken;
+        std::shared_ptr<ThumbResponseBridge> bridge;
+    };
+
+    static constexpr int kMaxConcurrent = 6;
+
+    void drainQueue() {
+        if (!m_nam) {
+            m_nam = new QNetworkAccessManager(this);
+            m_nam->setTransferTimeout(8000);
+        }
+        while (m_inFlight < kMaxConcurrent && !m_queue.isEmpty()) {
+            PendingReq item = m_queue.dequeue();
+            if (!item.bridge) continue;
+            {
+                QMutexLocker lk(&item.bridge->mu);
+                if (item.bridge->cancelled) continue;
+            }
+            startNetworkFetch(item);
+        }
+    }
+
+    void startNetworkFetch(const PendingReq& item) {
+        ++m_inFlight;
+        const QUrl targetUrl(item.url);
+        QNetworkRequest req{targetUrl};
+        req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
+        req.setMaximumRedirectsAllowed(4);
+        req.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("AuroraPlayDesktop/%1").arg(QStringLiteral(AURORAPLAY_DESKTOP_VERSION)));
+        if (!item.authHost.isEmpty() && !item.authToken.isEmpty() &&
+            targetUrl.host().compare(item.authHost, Qt::CaseInsensitive) == 0) {
+            req.setRawHeader("Authorization", "Bearer " + item.authToken.toUtf8());
+        }
+
+        QNetworkReply* reply = m_nam->get(req);
+        connect(reply, &QNetworkReply::finished, this, [this, reply, item]() {
+            --m_inFlight;
+            QByteArray data;
+            QString err;
+            if (reply->error() == QNetworkReply::NoError) {
+                data = reply->readAll();
+                if (data.isEmpty()) {
+                    err = QStringLiteral("Empty response body");
+                }
+            } else {
+                err = reply->errorString();
+            }
+            reply->deleteLater();
+            drainQueue();
+
+            if (!item.bridge) return;
+            {
+                QMutexLocker lk(&item.bridge->mu);
+                if (item.bridge->cancelled) return;
+            }
+
+            if (!err.isEmpty()) {
+                deliverThumbResult(item.bridge, QImage(), err);
+                return;
+            }
+
+            const QString cacheDir = m_cacheDir;
+            QThreadPool::globalInstance()->start([cacheDir, item, data]() {
+                {
+                    QMutexLocker lk(&item.bridge->mu);
+                    if (item.bridge->cancelled) return;
+                }
+                QString decErr;
+                const QImage img = decodeAndScaleImage(data, item.requestedSize, &decErr);
+                if (!img.isNull()) {
+                    writeCacheAtomic(cacheDir, item.cachePath, data);
+                }
+                deliverThumbResult(item.bridge, img, decErr);
+            });
+        });
+    }
+
+    QString m_cacheDir;
+    std::shared_ptr<WorkerRef> m_selfRef;
+    QNetworkAccessManager* m_nam = nullptr;
+    QQueue<PendingReq> m_queue;
+    int m_inFlight = 0;
+};
+
+namespace {
+class CachedThumbResponse : public QQuickImageResponse {
+    Q_OBJECT
+public:
+    CachedThumbResponse(const QString& url, const QString& cacheDir, const QSize& requestedSize,
+                        const QString& authHost, const QString& authToken, ThumbNetworkWorker* worker)
+        : m_bridge(std::make_shared<ThumbResponseBridge>()) {
+        {
+            QMutexLocker lk(&m_bridge->mu);
+            m_bridge->target = this;
+        }
+        const QString decoded = QUrl::fromPercentEncoding(url.toUtf8()).trimmed();
+        if (decoded.isEmpty() || (!decoded.startsWith(QStringLiteral("http://"), Qt::CaseInsensitive) &&
+                                  !decoded.startsWith(QStringLiteral("https://"), Qt::CaseInsensitive))) {
+            m_err = QStringLiteral("Empty or non-HTTP thumbnail URL");
+            QMetaObject::invokeMethod(this, &QQuickImageResponse::finished, Qt::QueuedConnection);
+            return;
+        }
+        if (!worker) {
+            m_err = QStringLiteral("Thumbnail worker unavailable");
+            QMetaObject::invokeMethod(this, &QQuickImageResponse::finished, Qt::QueuedConnection);
+            return;
+        }
+
+        const QByteArray key = QCryptographicHash::hash(decoded.toUtf8(), QCryptographicHash::Sha256).toHex();
+        const QString cachePath = QDir(cacheDir).filePath(QString::fromLatin1(key) + QStringLiteral(".img"));
+        worker->enqueueFetch(decoded, cachePath, requestedSize, authHost, authToken, m_bridge);
+    }
+
+    ~CachedThumbResponse() override {
+        if (m_bridge) {
+            QMutexLocker lk(&m_bridge->mu);
+            m_bridge->cancelled = true;
+            m_bridge->target = nullptr;
+        }
+    }
+
+    Q_INVOKABLE void onWorkerDone() {
+        if (m_emitted) return;
+        m_emitted = true;
+        if (m_bridge) {
+            QMutexLocker lk(&m_bridge->mu);
+            if (!m_bridge->cancelled) {
+                m_image = m_bridge->image;
+                m_err = m_bridge->error;
+            } else {
+                m_image = QImage();
+                m_err = QStringLiteral("Cancelled");
+            }
+        }
+        emit finished();
+    }
+
+    QQuickTextureFactory* textureFactory() const override {
+        return QQuickTextureFactory::textureFactoryForImage(m_image);
+    }
+
+    QString errorString() const override { return m_err; }
+
+    void cancel() override {
+        if (m_bridge) {
+            QMutexLocker lk(&m_bridge->mu);
+            m_bridge->cancelled = true;
+            m_bridge->target = nullptr;
+        }
+        QMetaObject::invokeMethod(this, [this]() {
+            if (!m_emitted) {
+                m_emitted = true;
+                emit finished();
+            }
+        }, Qt::QueuedConnection);
+    }
+
+private:
+    std::shared_ptr<ThumbResponseBridge> m_bridge;
+    QImage m_image;
+    QString m_err;
+    bool m_emitted = false;
+};
+} // namespace
+
+ThumbnailImageProvider::ThumbnailImageProvider(const QString& cacheDir) : m_cacheDir(cacheDir) {
+    QDir().mkpath(m_cacheDir);
+    m_worker = new ThumbNetworkWorker(m_cacheDir);
+    m_worker->moveToThread(&m_workerThread);
+    connect(&m_workerThread, &QThread::finished, m_worker, &QObject::deleteLater);
+    m_workerThread.start();
+}
+
+ThumbnailImageProvider::~ThumbnailImageProvider() {
+    m_workerThread.quit();
+    m_workerThread.wait(3000);
+}
+
+void ThumbnailImageProvider::setAuthContext(const QString& serverUrl, const QString& bearerToken) {
+    QMutexLocker lk(&m_authMu);
+    m_authHost = QUrl(serverUrl.trimmed()).host();
+    m_authToken = bearerToken.trimmed();
+}
+
+QQuickImageResponse* ThumbnailImageProvider::requestImageResponse(const QString& id, const QSize& requestedSize) {
+    QString host, tok;
+    {
+        QMutexLocker lk(&m_authMu);
+        host = m_authHost;
+        tok = m_authToken;
+    }
+    return new CachedThumbResponse(id, m_cacheDir, requestedSize, host, tok, m_worker);
+}
+
+#include "ThumbnailImageProvider.moc"

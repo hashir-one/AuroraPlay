@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none">
+  <defs>
+    <linearGradient id="bg" x1="16" y1="12" x2="112" y2="116" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FBE8A6"/>
+      <stop offset="50%" stop-color="#DFC053"/>
+      <stop offset="100%" stop-color="#B5891D"/>
+    </linearGradient>
+    <linearGradient id="ribbonTop" x1="30" y1="30" x2="98" y2="56" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFF7D6"/>
+      <stop offset="100%" stop-color="#E2BC48"/>
+    </linearGradient>
+    <linearGradient id="ribbonLow" x1="30" y1="74" x2="98" y2="100" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1A1508"/>
+      <stop offset="100%" stop-color="#3E2D08"/>
+    </linearGradient>
+  </defs>
+  <rect x="8" y="8" width="112" height="112" rx="30" fill="url(#bg)"/>
+  <rect x="8.5" y="8.5" width="111" height="111" rx="29.5" stroke="#FFFFFF" stroke-opacity="0.72" stroke-width="1.5"/>
+  <path d="M32 34C54 20 80 30 100 56C82 47 58 42 40 49Z" fill="url(#ribbonTop)"/>
+  <path d="M40 36L98 64L40 92C46 75 46 53 40 36Z" fill="#141005"/>
+  <path d="M32 94C54 108 80 98 100 72C82 81 58 86 40 79Z" fill="url(#ribbonLow)" opacity="0.28"/>
+  <path d="M49 48L82 64L49 80Z" fill="#FBE8A6"/>
+</svg>

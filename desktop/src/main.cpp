@@ -1,0 +1,136 @@
+#include <QDateTime>
+#include <QDir>
+#include <QFile>
+#include <QGuiApplication>
+#include <QIcon>
+#include <QMutex>
+#include <QMutexLocker>
+#include <QQmlApplicationEngine>
+#include <QQmlContext>
+#include <QQuickStyle>
+#include <QQuickWindow>
+#include <QStandardPaths>
+#include <QSurfaceFormat>
+#include <QTextStream>
+
+#include "core/AppConfigStore.hpp"
+#include "core/AppController.hpp"
+#include "core/AuroraApiClient.hpp"
+#include "core/DesktopUpdater.hpp"
+#include "core/DownloadManager.hpp"
+#include "core/LocalFailoverProxy.hpp"
+#include "core/ThumbnailImageProvider.hpp"
+#include "core/VlcLauncher.hpp"
+#include "platform/FramelessWindowHelper.hpp"
+#include "player/MpvVideoItem.hpp"
+
+namespace {
+QMutex& logMutex() {
+    static QMutex mu;
+    return mu;
+}
+
+const char* msgLevelTag(QtMsgType type) {
+    switch (type) {
+    case QtInfoMsg: return "INFO";
+    case QtWarningMsg: return "WARN";
+    case QtCriticalMsg: return "ERR ";
+    case QtFatalMsg: return "FATL";
+    default: return "DBG ";
+    }
+}
+
+void desktopLogHandler(QtMsgType type, const QMessageLogContext&, const QString& msg) {
+    if (type == QtDebugMsg) return;
+    static const QString logDir = []() {
+        QString d = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
+        if (d.isEmpty()) d = QDir::tempPath();
+        QDir().mkpath(d);
+        return d;
+    }();
+    QMutexLocker lk(&logMutex());
+    QFile f(QDir(logDir).filePath(QStringLiteral("desktop.log")));
+    if (f.open(QIODevice::WriteOnly | QIODevice::Append | QIODevice::Text)) {
+        QTextStream ts(&f);
+        ts << '[' << QDateTime::currentDateTime().toString(QStringLiteral("yyyy-MM-dd HH:mm:ss"))
+           << "] [" << msgLevelTag(type) << "] " << msg << '\n';
+        if (type == QtCriticalMsg || type == QtFatalMsg) {
+            ts.flush();
+        }
+    }
+}
+} // namespace
+
+int main(int argc, char* argv[]) {
+    qInstallMessageHandler(desktopLogHandler);
+    QQuickStyle::setStyle(QStringLiteral("Basic"));
+    // Opaque double-buffered OpenGL RHI locked to VSync prevents DWM fullscreen compositing stalls
+    QSurfaceFormat glFmt;
+    glFmt.setRenderableType(QSurfaceFormat::OpenGL);
+    glFmt.setSwapBehavior(QSurfaceFormat::DoubleBuffer);
+    glFmt.setSwapInterval(1);
+    glFmt.setAlphaBufferSize(0);
+    QSurfaceFormat::setDefaultFormat(glFmt);
+    QQuickWindow::setGraphicsApi(QSGRendererInterface::OpenGL);
+
+    QGuiApplication app(argc, argv);
+    app.setApplicationName(QStringLiteral("AuroraPlay Desktop"));
+    app.setOrganizationName(QStringLiteral("AuroraPlay"));
+    app.setApplicationVersion(QStringLiteral(AURORAPLAY_DESKTOP_VERSION));
+    app.setWindowIcon(QIcon(QStringLiteral(":/qt/qml/AuroraPlayDesktop/resources/icons/auroraplay.svg")));
+
+    qmlRegisterType<MpvVideoItem>("AuroraPlayDesktop", 1, 0, "MpvVideoItem");
+
+    AppConfigStore config;
+    {
+        const QString logPath = QDir(config.configDir()).filePath(QStringLiteral("desktop.log"));
+        const QString prevPath = QDir(config.configDir()).filePath(QStringLiteral("desktop.prev.log"));
+        if (QFile::exists(logPath)) {
+            QFile::remove(prevPath);
+            QFile::rename(logPath, prevPath);
+        }
+        QFile f(logPath);
+        if (f.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text)) {
+            QTextStream ts(&f);
+            ts << '[' << QDateTime::currentDateTime().toString(QStringLiteral("yyyy-MM-dd HH:mm:ss"))
+               << "] [INFO] AuroraPlay Desktop startup v" << AURORAPLAY_DESKTOP_VERSION
+               << " (defaultServer=" << config.serverUrl() << ")\n";
+            ts.flush();
+        }
+    }
+    AuroraApiClient api(&config);
+    LocalFailoverProxy proxy;
+    proxy.start();
+    DownloadManager downloads(&config, &proxy);
+    VlcLauncher vlc;
+    DesktopUpdater updater(&config);
+    AppController controller(&config, &api, &proxy, &downloads, &vlc, &updater);
+    FramelessWindowHelper windowHelper;
+
+    QObject::connect(&updater, &DesktopUpdater::readyToRestartForUpdate, &app, &QGuiApplication::quit);
+
+    QQmlApplicationEngine engine;
+    auto* thumbProvider = new ThumbnailImageProvider(config.thumbCacheDir());
+    auto syncThumbAuth = [&config, thumbProvider]() {
+        thumbProvider->setAuthContext(config.serverUrl(), config.authToken());
+    };
+    syncThumbAuth();
+    QObject::connect(&controller, &AppController::sessionChanged, &app, syncThumbAuth);
+    QObject::connect(&controller, &AppController::settingsChanged, &app, syncThumbAuth);
+    engine.addImageProvider(QStringLiteral("thumb"), thumbProvider);
+    engine.rootContext()->setContextProperty(QStringLiteral("App"), &controller);
+    engine.rootContext()->setContextProperty(QStringLiteral("WindowHelper"), &windowHelper);
+    QObject::connect(&engine, &QQmlEngine::warnings, &app, [](const QList<QQmlError>& errs) {
+        for (const auto& e : errs) qWarning("%s", qPrintable(e.toString()));
+    });
+
+    const QUrl url(QStringLiteral("qrc:/qt/qml/AuroraPlayDesktop/qml/Main.qml"));
+    QObject::connect(&engine, &QQmlApplicationEngine::objectCreationFailed, &app, []() {
+        qCritical("QML objectCreationFailed!");
+        QCoreApplication::exit(-1);
+    }, Qt::QueuedConnection);
+    engine.load(url);
+
+    controller.bootstrap();
+    return app.exec();
+}

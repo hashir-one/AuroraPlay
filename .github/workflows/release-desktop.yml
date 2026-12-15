@@ -1,0 +1,86 @@
+name: Release Windows Desktop
+
+on:
+  push:
+    tags:
+      - 'desktop-v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Desktop release version (e.g. 1.0.0)'
+        required: false
+        default: '1.0.0'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-desktop-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-windows:
+    name: Build & Package AuroraPlay Windows Setup
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Qt 6.8 MSVC
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.8.3'
+          host: 'windows'
+          target: 'desktop'
+          arch: 'win64_msvc2022_64'
+          modules: 'qtshadertools qt5compat'
+
+      - name: Setup MSVC x64
+        uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Determine release version
+        id: meta
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $ver = "${{ inputs.version }}"
+          if (-not $ver) {
+            if ($tag -match '^desktop-v(.+)$') {
+              $ver = $Matches[1]
+            } else {
+              $ver = "1.0.0-ci.${{ github.run_number }}"
+            }
+          }
+          $outTag = if ($tag -like 'desktop-v*') { $tag } else { "desktop-v$ver" }
+          "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "tag=$outTag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: Build, test, and package Inno Setup installer
+        shell: pwsh
+        run: ./desktop/packaging/build-desktop.ps1 -Version "${{ steps.meta.outputs.version }}"
+
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: AuroraPlay-Windows-${{ steps.meta.outputs.tag }}
+          path: dist/AuroraPlay-*
+          retention-days: 14
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/desktop-v') || inputs.version != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          TAG="${{ steps.meta.outputs.tag }}"
+          VER="${{ steps.meta.outputs.version }}"
+          SHA_FILE="dist/AuroraPlay-Setup-v${VER}.exe.sha256.txt"
+          SHA_VAL="$(awk '{print $1}' "$SHA_FILE")"
+          printf -v NOTES 'AuroraPlay Windows Desktop `%s` (Qt 6 + libmpv).\nSHA-256: `%s`\nPublish onto main site via `/ops -> Releases` or `go run ./cmd/deploy -desktop`.' "$TAG" "$SHA_VAL"
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/AuroraPlay-* --clobber
+            gh release edit "$TAG" --title "AuroraPlay Desktop ${TAG}" --notes "$NOTES"
+          else
+            gh release create "$TAG" dist/AuroraPlay-* --target "${{ github.sha }}" --title "AuroraPlay Desktop ${TAG}" --notes "$NOTES"
+          fi

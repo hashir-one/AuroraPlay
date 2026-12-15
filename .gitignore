@@ -13,3 +13,6 @@ sessions/
 *.keystore
 keystore.properties
 tg-dirl
+desktop/build/
+desktop/third_party/
+desktop/build-dist/

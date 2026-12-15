@@ -1,0 +1,124 @@
+import QtQuick
+
+// Attaches vsync-locked FrameAnimation smooth wheel scrolling to any vertical Flickable.
+Item {
+    id: scroller
+    property Flickable target: null
+    property real wheelStepPx: 165
+    property real smoothingRate: 17.5
+    property bool enabled: true
+    property real _targetY: 0
+
+    function stopScrollAnim() {
+        if (scrollFrame.running) scrollFrame.stop();
+        if (scroller.target) scroller._targetY = scroller.target.contentY;
+    }
+
+    Connections {
+        target: scroller.target
+        function onDraggingVerticallyChanged() {
+            if (scroller.target && scroller.target.draggingVertically) {
+                scroller.stopScrollAnim();
+            }
+        }
+        function onContentHeightChanged() {
+            if (!scroller.target) return;
+            var minY = scroller.target.originY;
+            var maxY = Math.max(minY, minY + scroller.target.contentHeight - scroller.target.height);
+            if (scroller._targetY > maxY) {
+                scroller._targetY = maxY;
+            }
+            if (scroller.target.contentY > maxY && !scroller.target.draggingVertically) {
+                scroller.stopScrollAnim();
+                scroller.target.contentY = maxY;
+            }
+        }
+    }
+
+    onTargetChanged: {
+        if (target) {
+            target.boundsBehavior = Flickable.StopAtBounds;
+            target.flickDeceleration = 2400;
+            target.maximumFlickVelocity = 3600;
+            // Subpixel positioning eliminates 1px rounding judder during high-DPI smooth glides
+            target.pixelAligned = false;
+            scroller._targetY = target.contentY;
+        }
+    }
+
+    WheelHandler {
+        id: wheelHandler
+        enabled: scroller.enabled && scroller.target !== null
+        acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+        orientation: Qt.Vertical
+
+        onWheel: function(event) {
+            var flick = scroller.target;
+            if (!flick || flick.contentHeight <= flick.height + 1) {
+                event.accepted = false;
+                return;
+            }
+            if (Math.abs(event.angleDelta.x) > Math.abs(event.angleDelta.y)) {
+                event.accepted = false;
+                return;
+            }
+
+            var minY = flick.originY;
+            var maxY = Math.max(minY, minY + flick.contentHeight - flick.height);
+
+            // Precision touchpad sends per-pixel deltas: track 1:1 with zero artificial lag
+            if (event.pixelDelta && Math.abs(event.pixelDelta.y) > 0) {
+                if (scrollFrame.running) scrollFrame.stop();
+                var pxNext = Math.max(minY, Math.min(maxY, flick.contentY - event.pixelDelta.y));
+                flick.contentY = pxNext;
+                scroller._targetY = pxNext;
+                event.accepted = true;
+                return;
+            }
+
+            var dy = event.angleDelta.y;
+            if (dy === 0) {
+                event.accepted = false;
+                return;
+            }
+
+            var scaledStep = Math.max(scroller.wheelStepPx, Math.round(flick.height * 0.21));
+            var step = (-dy / 120.0) * scaledStep;
+            var baseY = scrollFrame.running ? scroller._targetY : flick.contentY;
+            var nextTarget = Math.max(minY, Math.min(maxY, baseY + step));
+
+            // Let outer handler take over only if already pinned at bound in that scroll direction
+            if (Math.abs(nextTarget - flick.contentY) < 0.5 && !scrollFrame.running) {
+                event.accepted = false;
+                return;
+            }
+
+            scroller._targetY = nextTarget;
+            if (!scrollFrame.running) {
+                scrollFrame.start();
+            }
+            event.accepted = true;
+        }
+    }
+
+    FrameAnimation {
+        id: scrollFrame
+        running: false
+        onTriggered: {
+            var flick = scroller.target;
+            if (!flick || flick.draggingVertically) {
+                stop();
+                return;
+            }
+            var diff = scroller._targetY - flick.contentY;
+            if (Math.abs(diff) < 0.35) {
+                flick.contentY = scroller._targetY;
+                stop();
+                return;
+            }
+            var dt = Math.min(0.05, Math.max(0.001, frameTime));
+            var factor = 1.0 - Math.exp(-scroller.smoothingRate * dt);
+            flick.contentY += diff * factor;
+        }
+    }
+}
