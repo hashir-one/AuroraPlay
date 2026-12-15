@@ -237,13 +237,21 @@ func TestAdminPathStealthAndAppReleaseConfig(t *testing.T) {
 	msgID := 777
 	sha := "abcdef123456"
 	size := int64(28_000_000)
+	dVer := "2.1.0"
+	dMsgID := 888
+	dSha := "deadbeef01020304"
+	dSize := int64(64_000_000)
 	if _, err := cfg.ApplyRuntimePatch(RuntimePatch{
-		AdminPath:    &newPath,
-		AdminStealth: &stealthOff,
-		AppVersion:   &ver,
-		AppAPKMsgID:  &msgID,
-		AppAPKSHA256: &sha,
-		AppAPKSize:   &size,
+		AdminPath:     &newPath,
+		AdminStealth:  &stealthOff,
+		AppVersion:    &ver,
+		AppAPKMsgID:   &msgID,
+		AppAPKSHA256:  &sha,
+		AppAPKSize:    &size,
+		DesktopVersion: &dVer,
+		DesktopMsgID:   &dMsgID,
+		DesktopSHA256:  &dSha,
+		DesktopSize:    &dSize,
 	}); err != nil {
 		t.Fatalf("ApplyRuntimePatch failed: %v", err)
 	}
@@ -258,6 +266,10 @@ func TestAdminPathStealthAndAppReleaseConfig(t *testing.T) {
 	app := reloaded.GetAppReleaseInfo()
 	if app.Version != "1.2.0" || app.MsgID != 777 || app.SHA256 != "abcdef123456" || app.Size != 28_000_000 {
 		t.Fatalf("persisted app release mismatch: %+v", app)
+	}
+	desk := reloaded.GetDesktopReleaseInfo()
+	if desk.Version != "2.1.0" || desk.MsgID != 888 || desk.SHA256 != "deadbeef01020304" || desk.Size != 64_000_000 {
+		t.Fatalf("persisted desktop release mismatch: %+v", desk)
 	}
 }
 

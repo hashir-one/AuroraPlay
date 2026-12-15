@@ -75,6 +75,15 @@ type Config struct {
 	AppAPKSHA256    string
 	AppReleaseNotes string
 
+	// AuroraPlay Windows Desktop app release & setup installer configuration
+	DesktopVersion      string
+	DesktopMsgID        int
+	DesktopURL          string
+	DesktopFileName     string
+	DesktopSize         int64
+	DesktopSHA256       string
+	DesktopReleaseNotes string
+
 	// Hot-editable runtime settings (persisted to <DataDir>/settings.json and/or PostgreSQL)
 	LogDropAuthor              bool
 	OwnerIDs                   map[int64]struct{}
@@ -195,6 +204,11 @@ func Load(envFile string) (*Config, error) {
 		AppAPKURL:                  strings.TrimSpace(os.Getenv("APP_APK_URL")),
 		AppAPKFileName:             getEnvDefault("APP_APK_FILENAME", "AuroraPlay.apk"),
 		AppReleaseNotes:            strings.TrimSpace(os.Getenv("APP_RELEASE_NOTES")),
+		DesktopVersion:             getEnvDefault("DESKTOP_VERSION", "1.0.0"),
+		DesktopMsgID:               getEnvInt("DESKTOP_MSG_ID", 0),
+		DesktopURL:                 strings.TrimSpace(os.Getenv("DESKTOP_URL")),
+		DesktopFileName:            getEnvDefault("DESKTOP_FILENAME", "AuroraPlay-Setup.exe"),
+		DesktopReleaseNotes:        strings.TrimSpace(os.Getenv("DESKTOP_RELEASE_NOTES")),
 		TGFilePoolSize:             getEnvInt("TG_FILE_POOL_SIZE", 4),
 		StreamPrefetchChunks:       getEnvInt("STREAM_PREFETCH_CHUNKS", 4),
 		StreamStripeBots:           clampStripeBotsEnv(getEnvInt("STREAM_STRIPE_BOTS", 0)),

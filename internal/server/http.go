@@ -175,6 +175,9 @@ func NewServerWithStreamer(
 	mux.HandleFunc("GET /download/app", s.handleAppAPKDownload)
 	mux.HandleFunc("GET /app/AuroraPlay.apk", s.handleAppAPKDownload)
 	mux.HandleFunc("GET /app/AuroraFlix.apk", s.handleAppAPKDownload)
+	mux.HandleFunc("GET /download/auroraplay-setup.exe", s.handleDesktopSetupDownload)
+	mux.HandleFunc("GET /download/desktop", s.handleDesktopSetupDownload)
+	mux.HandleFunc("GET /app/AuroraPlay-Setup.exe", s.handleDesktopSetupDownload)
 	mux.HandleFunc("GET /api/public/updates", s.handlePublicUpdates)
 	mux.HandleFunc("GET /api/public/search", s.handlePublicSearch)
 	mux.HandleFunc("GET /api/public/title/{id}", s.handlePublicTitleDetail)
@@ -201,6 +204,7 @@ func NewServerWithStreamer(
 	adminMux.HandleFunc("PUT /api/settings", s.requireAdmin(s.handleAdminUpdateSettings))
 	adminMux.HandleFunc("POST /api/settings/reset", s.requireAdmin(s.handleAdminResetSettings))
 	adminMux.HandleFunc("POST /api/app-release", s.requireAdmin(s.handleAdminUploadAppRelease))
+	adminMux.HandleFunc("POST /api/desktop-release", s.requireAdmin(s.handleAdminUploadDesktopRelease))
 	adminMux.HandleFunc("POST /api/workers/ping", s.requireAdmin(s.handleAdminPingWorkers))
 	adminMux.HandleFunc("POST /api/workers/{id}/clear-cooldown", s.requireAdmin(s.handleAdminClearCooldown))
 	adminMux.HandleFunc("POST /api/remote-workers/probe", s.requireAdmin(s.handleAdminProbeRemoteWorkers))
@@ -364,32 +368,45 @@ func (s *Server) handleRoot(w http.ResponseWriter, r *http.Request) {
 				apkSizeTxt = fmt.Sprintf("%.1f MB", float64(rel.Size)/(1024*1024))
 			}
 		}
+		dRel, hasDesktop, _ := s.inspectDesktopAvailability()
+		var desktopDLURL, desktopSizeTxt string
+		if hasDesktop {
+			desktopDLURL = "/download/auroraplay-setup.exe"
+			if dRel.Size > 0 {
+				desktopSizeTxt = fmt.Sprintf("%.1f MB", float64(dRel.Size)/(1024*1024))
+			}
+		}
 
 		stats, pubItems, healthyBots, clusterNodes := s.gatherPublicSnapshot(r.Context(), r)
 
 		pageHTML := web.RenderHomeHTML(web.HomeViewData{
-			BrandName:       s.cfg.GetBrandName(),
-			StatusText:      statusTxt,
-			IsOnline:        ready,
-			MaintenanceMode: s.cfg.IsMaintenanceMode(),
-			ServerOrigin:    origin,
-			BotUsername:     botUser,
-			TelegramBotURL:  tgURL,
-			AppVersion:      rel.Version,
-			APKDownloadURL:  apkDLURL,
-			APKSizeText:     apkSizeTxt,
-			APKSHA256:       rel.SHA256,
-			ReleaseNotes:    rel.ReleaseNotes,
-			MoviesCount:     formatIntWithCommas(stats.Movies),
-			SeriesCount:     formatIntWithCommas(stats.Series),
-			IndexedFiles:    formatIntWithCommas(stats.IndexedFiles),
-			RawMovies:       stats.Movies,
-			RawSeries:       stats.Series,
-			RawFiles:        stats.IndexedFiles,
-			HealthyBots:     healthyBots,
-			ClusterNodes:    clusterNodes,
-			Year:            time.Now().UTC().Format("2006"),
-			Updates:         pubItems,
+			BrandName:           s.cfg.GetBrandName(),
+			StatusText:          statusTxt,
+			IsOnline:            ready,
+			MaintenanceMode:     s.cfg.IsMaintenanceMode(),
+			ServerOrigin:        origin,
+			BotUsername:         botUser,
+			TelegramBotURL:      tgURL,
+			AppVersion:          rel.Version,
+			APKDownloadURL:      apkDLURL,
+			APKSizeText:         apkSizeTxt,
+			APKSHA256:           rel.SHA256,
+			ReleaseNotes:        rel.ReleaseNotes,
+			DesktopVersion:      dRel.Version,
+			DesktopDownloadURL:  desktopDLURL,
+			DesktopSizeText:     desktopSizeTxt,
+			DesktopSHA256:       dRel.SHA256,
+			DesktopReleaseNotes: dRel.ReleaseNotes,
+			MoviesCount:         formatIntWithCommas(stats.Movies),
+			SeriesCount:         formatIntWithCommas(stats.Series),
+			IndexedFiles:        formatIntWithCommas(stats.IndexedFiles),
+			RawMovies:           stats.Movies,
+			RawSeries:           stats.Series,
+			RawFiles:            stats.IndexedFiles,
+			HealthyBots:         healthyBots,
+			ClusterNodes:        clusterNodes,
+			Year:                time.Now().UTC().Format("2006"),
+			Updates:             pubItems,
 		})
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-cache")

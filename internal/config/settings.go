@@ -22,7 +22,7 @@ import (
 
 const (
 	settingsFileName       = "settings.json"
-	currentSettingsVersion = 5
+	currentSettingsVersion = 6
 	// DefaultAdminPath relocates the Admin Panel away from the legacy /admin endpoint.
 	DefaultAdminPath = "/ops"
 )
@@ -82,6 +82,13 @@ type RuntimeSettings struct {
 	AppAPKSize              int64    `json:"app_apk_size"`
 	AppAPKSHA256            string   `json:"app_apk_sha256"`
 	AppReleaseNotes         string   `json:"app_release_notes"`
+	DesktopVersion          string   `json:"desktop_version"`
+	DesktopMsgID            int      `json:"desktop_msg_id"`
+	DesktopURL              string   `json:"desktop_url"`
+	DesktopFileName         string   `json:"desktop_file_name"`
+	DesktopSize             int64    `json:"desktop_size"`
+	DesktopSHA256           string   `json:"desktop_sha256"`
+	DesktopReleaseNotes     string   `json:"desktop_release_notes"`
 	EnableLiveTV            bool     `json:"enable_live_tv"`
 	IPTVSourceMode          string   `json:"iptv_source_mode"`
 	IPTVCustomM3UURL        string   `json:"iptv_custom_m3u_url"`
@@ -138,6 +145,13 @@ type RuntimePatch struct {
 	AppAPKSize              *int64    `json:"app_apk_size,omitempty"`
 	AppAPKSHA256            *string   `json:"app_apk_sha256,omitempty"`
 	AppReleaseNotes         *string   `json:"app_release_notes,omitempty"`
+	DesktopVersion          *string   `json:"desktop_version,omitempty"`
+	DesktopMsgID            *int      `json:"desktop_msg_id,omitempty"`
+	DesktopURL              *string   `json:"desktop_url,omitempty"`
+	DesktopFileName         *string   `json:"desktop_file_name,omitempty"`
+	DesktopSize             *int64    `json:"desktop_size,omitempty"`
+	DesktopSHA256           *string   `json:"desktop_sha256,omitempty"`
+	DesktopReleaseNotes     *string   `json:"desktop_release_notes,omitempty"`
 	EnableLiveTV            *bool     `json:"enable_live_tv,omitempty"`
 	IPTVSourceMode          *string   `json:"iptv_source_mode,omitempty"`
 	IPTVCustomM3UURL        *string   `json:"iptv_custom_m3u_url,omitempty"`
@@ -466,6 +480,21 @@ func (c *Config) applyRuntimeWithVersionLocked(rt *RuntimeSettings, version int)
 		}
 		c.IPTVIncludeUnlisted = rt.IPTVIncludeUnlisted
 	}
+	if version >= 6 {
+		if v := strings.TrimSpace(rt.DesktopVersion); v != "" {
+			c.DesktopVersion = v
+		}
+		c.DesktopMsgID = rt.DesktopMsgID
+		c.DesktopURL = strings.TrimRight(strings.TrimSpace(rt.DesktopURL), "/")
+		if fn := strings.TrimSpace(rt.DesktopFileName); fn != "" {
+			c.DesktopFileName = fn
+		}
+		if rt.DesktopSize >= 0 {
+			c.DesktopSize = rt.DesktopSize
+		}
+		c.DesktopSHA256 = strings.TrimSpace(rt.DesktopSHA256)
+		c.DesktopReleaseNotes = strings.TrimSpace(rt.DesktopReleaseNotes)
+	}
 	return nil
 }
 
@@ -529,6 +558,13 @@ func (c *Config) snapshotRuntimeLocked() RuntimeSettings {
 		AppAPKSize:              c.AppAPKSize,
 		AppAPKSHA256:            c.AppAPKSHA256,
 		AppReleaseNotes:         c.AppReleaseNotes,
+		DesktopVersion:          c.effectiveDesktopVersionLocked(),
+		DesktopMsgID:            c.DesktopMsgID,
+		DesktopURL:              c.DesktopURL,
+		DesktopFileName:         c.effectiveDesktopFileNameLocked(),
+		DesktopSize:             c.DesktopSize,
+		DesktopSHA256:           c.DesktopSHA256,
+		DesktopReleaseNotes:     c.DesktopReleaseNotes,
 		EnableLiveTV:            c.EnableLiveTV,
 		IPTVSourceMode:          c.effectiveIPTVSourceModeLocked(),
 		IPTVCustomM3UURL:        c.IPTVCustomM3UURL,
@@ -575,6 +611,22 @@ func (c *Config) effectiveAppAPKFileNameLocked() string {
 	n := strings.TrimSpace(c.AppAPKFileName)
 	if n == "" {
 		return "AuroraPlay.apk"
+	}
+	return n
+}
+
+func (c *Config) effectiveDesktopVersionLocked() string {
+	v := strings.TrimSpace(c.DesktopVersion)
+	if v == "" {
+		return "1.0.0"
+	}
+	return v
+}
+
+func (c *Config) effectiveDesktopFileNameLocked() string {
+	n := strings.TrimSpace(c.DesktopFileName)
+	if n == "" {
+		return "AuroraPlay-Setup.exe"
 	}
 	return n
 }
@@ -860,54 +912,43 @@ func (c *Config) ApplyRuntimePatch(p RuntimePatch) (RuntimeSettings, error) {
 	if p.AdminStealth != nil {
 		next.AdminStealth = *p.AdminStealth
 	}
-	if p.AppVersion != nil {
-		v := strings.TrimSpace(*p.AppVersion)
-		if len(v) > 32 {
-			return next, errors.New("app_version must be at most 32 characters")
-		}
-		if v == "" {
-			v = "1.0.0"
-		}
-		next.AppVersion = v
+	if err := patchReleaseArtifact("app", "AuroraPlay.apk", releasePatchInputs{
+		version:  p.AppVersion,
+		msgID:    p.AppAPKMsgID,
+		rawURL:   p.AppAPKURL,
+		fileName: p.AppAPKFileName,
+		size:     p.AppAPKSize,
+		sha256:   p.AppAPKSHA256,
+		notes:    p.AppReleaseNotes,
+	}, releasePatchTargets{
+		version:  &next.AppVersion,
+		msgID:    &next.AppAPKMsgID,
+		rawURL:   &next.AppAPKURL,
+		fileName: &next.AppAPKFileName,
+		size:     &next.AppAPKSize,
+		sha256:   &next.AppAPKSHA256,
+		notes:    &next.AppReleaseNotes,
+	}); err != nil {
+		return next, err
 	}
-	if p.AppAPKMsgID != nil {
-		if *p.AppAPKMsgID < 0 {
-			return next, errors.New("app_apk_msg_id cannot be negative")
-		}
-		next.AppAPKMsgID = *p.AppAPKMsgID
-	}
-	if p.AppAPKURL != nil {
-		u := strings.TrimRight(strings.TrimSpace(*p.AppAPKURL), "/")
-		if u != "" && !strings.HasPrefix(u, "https://") && !strings.HasPrefix(u, "http://") {
-			return next, errors.New("app_apk_url must start with http:// or https://")
-		}
-		next.AppAPKURL = u
-	}
-	if p.AppAPKFileName != nil {
-		fn := strings.TrimSpace(*p.AppAPKFileName)
-		if fn == "" {
-			fn = "AuroraPlay.apk"
-		}
-		if len(fn) > 120 {
-			fn = fn[:120]
-		}
-		next.AppAPKFileName = fn
-	}
-	if p.AppAPKSize != nil {
-		if *p.AppAPKSize < 0 {
-			return next, errors.New("app_apk_size cannot be negative")
-		}
-		next.AppAPKSize = *p.AppAPKSize
-	}
-	if p.AppAPKSHA256 != nil {
-		next.AppAPKSHA256 = strings.ToLower(strings.TrimSpace(*p.AppAPKSHA256))
-	}
-	if p.AppReleaseNotes != nil {
-		notes := strings.TrimSpace(*p.AppReleaseNotes)
-		if len(notes) > 1000 {
-			notes = notes[:1000]
-		}
-		next.AppReleaseNotes = notes
+	if err := patchReleaseArtifact("desktop", "AuroraPlay-Setup.exe", releasePatchInputs{
+		version:  p.DesktopVersion,
+		msgID:    p.DesktopMsgID,
+		rawURL:   p.DesktopURL,
+		fileName: p.DesktopFileName,
+		size:     p.DesktopSize,
+		sha256:   p.DesktopSHA256,
+		notes:    p.DesktopReleaseNotes,
+	}, releasePatchTargets{
+		version:  &next.DesktopVersion,
+		msgID:    &next.DesktopMsgID,
+		rawURL:   &next.DesktopURL,
+		fileName: &next.DesktopFileName,
+		size:     &next.DesktopSize,
+		sha256:   &next.DesktopSHA256,
+		notes:    &next.DesktopReleaseNotes,
+	}); err != nil {
+		return next, err
 	}
 	if p.EnableLiveTV != nil {
 		next.EnableLiveTV = *p.EnableLiveTV
@@ -1367,6 +1408,94 @@ func (c *Config) GetAppReleaseInfo() AppReleaseInfo {
 	}
 }
 
+// GetDesktopReleaseInfo returns the currently published AuroraPlay Windows desktop installer metadata.
+func (c *Config) GetDesktopReleaseInfo() AppReleaseInfo {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return AppReleaseInfo{
+		Version:      c.effectiveDesktopVersionLocked(),
+		MsgID:        c.DesktopMsgID,
+		URL:          c.DesktopURL,
+		FileName:     c.effectiveDesktopFileNameLocked(),
+		Size:         c.DesktopSize,
+		SHA256:       c.DesktopSHA256,
+		ReleaseNotes: c.DesktopReleaseNotes,
+	}
+}
+
+type releasePatchInputs struct {
+	version  *string
+	msgID    *int
+	rawURL   *string
+	fileName *string
+	size     *int64
+	sha256   *string
+	notes    *string
+}
+
+type releasePatchTargets struct {
+	version  *string
+	msgID    *int
+	rawURL   *string
+	fileName *string
+	size     *int64
+	sha256   *string
+	notes    *string
+}
+
+func patchReleaseArtifact(kind, defaultFileName string, in releasePatchInputs, dst releasePatchTargets) error {
+	if in.version != nil {
+		v := strings.TrimSpace(*in.version)
+		if len(v) > 32 {
+			return fmt.Errorf("%s_version must be at most 32 characters", kind)
+		}
+		if v == "" {
+			v = "1.0.0"
+		}
+		*dst.version = v
+	}
+	if in.msgID != nil {
+		if *in.msgID < 0 {
+			return fmt.Errorf("%s_msg_id cannot be negative", kind)
+		}
+		*dst.msgID = *in.msgID
+	}
+	if in.rawURL != nil {
+		u := strings.TrimRight(strings.TrimSpace(*in.rawURL), "/")
+		if u != "" && !strings.HasPrefix(u, "https://") && !strings.HasPrefix(u, "http://") {
+			return fmt.Errorf("%s_url must start with http:// or https://", kind)
+		}
+		*dst.rawURL = u
+	}
+	if in.fileName != nil {
+		fn := strings.TrimSpace(*in.fileName)
+		if fn == "" {
+			fn = defaultFileName
+		}
+		if len(fn) > 120 {
+			fn = fn[:120]
+		}
+		*dst.fileName = fn
+	}
+	if in.size != nil {
+		if *in.size < 0 {
+			return fmt.Errorf("%s_size cannot be negative", kind)
+		}
+		*dst.size = *in.size
+	}
+	if in.sha256 != nil {
+		*dst.sha256 = strings.ToLower(strings.TrimSpace(*in.sha256))
+	}
+	if in.notes != nil {
+		notes := strings.TrimSpace(*in.notes)
+		if len(notes) > 1000 {
+			notes = notes[:1000]
+		}
+		*dst.notes = notes
+	}
+	return nil
+}
+
 func (c *Config) GetDataDir() string {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
@@ -1732,6 +1861,15 @@ func (c *Config) RenderEnvExport() string {
 	}
 	if rt.AppAPKURL != "" {
 		fmt.Fprintf(&sb, "APP_APK_URL=%s\n", rt.AppAPKURL)
+	}
+	if rt.DesktopVersion != "" {
+		fmt.Fprintf(&sb, "DESKTOP_VERSION=%s\n", rt.DesktopVersion)
+	}
+	if rt.DesktopMsgID > 0 {
+		fmt.Fprintf(&sb, "DESKTOP_MSG_ID=%d\n", rt.DesktopMsgID)
+	}
+	if rt.DesktopURL != "" {
+		fmt.Fprintf(&sb, "DESKTOP_URL=%s\n", rt.DesktopURL)
 	}
 	return sb.String()
 }

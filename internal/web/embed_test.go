@@ -57,11 +57,16 @@ func TestRenderHomeHTMLStatsEscapingAndNoAdminLeak(t *testing.T) {
 		ServerOrigin:   "https://oracle.hxdev.in",
 		BotUsername:    "AuroraPlayBot",
 		TelegramBotURL: "https://t.me/AuroraPlayBot?start=app",
-		AppVersion:     "1.0.0",
-		APKDownloadURL: "/download/auroraplay.apk",
-		APKSizeText:    "27.2 MB",
-		APKSHA256:      "abc123def4567890fedcba",
-		ReleaseNotes:   `Glossy Gold <img onerror=alert(1)> release`,
+		AppVersion:         "1.0.0",
+		APKDownloadURL:     "/download/auroraplay.apk",
+		APKSizeText:        "27.2 MB",
+		APKSHA256:          "abc123def4567890fedcba",
+		ReleaseNotes:       `Glossy Gold <img onerror=alert(1)> release`,
+		DesktopVersion:      "1.0.4",
+		DesktopDownloadURL:  "/download/auroraplay-setup.exe",
+		DesktopSizeText:     "54.0 MB",
+		DesktopSHA256:       "99887766554433221100fedcba",
+		DesktopReleaseNotes: "Qt6 Theater <script>alert(2)</script> ready",
 		MoviesCount:    "14,820",
 		SeriesCount:    "3,140",
 		IndexedFiles:   "550,258",
@@ -83,7 +88,7 @@ func TestRenderHomeHTMLStatsEscapingAndNoAdminLeak(t *testing.T) {
 		},
 	})
 
-	if strings.Contains(rendered, `<script>Flix`) || strings.Contains(rendered, `<img onerror`) {
+	if strings.Contains(rendered, `<script>Flix`) || strings.Contains(rendered, `<script>alert(2)`) || strings.Contains(rendered, `<img onerror`) {
 		t.Fatalf("unescaped user input rendered into home HTML")
 	}
 	if strings.Contains(rendered, "/admin") || strings.Contains(rendered, "/ops") || strings.Contains(rendered, "/sso/") {
@@ -108,6 +113,15 @@ func TestRenderHomeHTMLStatsEscapingAndNoAdminLeak(t *testing.T) {
 		"Type Any Movie Name",
 		"automatically added to the AuroraPlay App",
 		"Open @AuroraPlayBot",
+		"/download/auroraplay-setup.exe",
+		"Windows App",
+		"Windows x64: v1.0.4",
+		"Win SHA-256: 998877665544...",
+		"Android v1.0.0 Release:",
+		"Desktop v1.0.4 Release:",
+		"Get AuroraPlay for Desktop &amp; Mobile",
+		"AuroraPlay-Setup.exe",
+		"Hardware libmpv + FFmpeg",
 	} {
 		if !strings.Contains(rendered, want) && !strings.Contains(collapsed, want) {
 			t.Fatalf("expected %q in rendered home HTML", want)
@@ -130,7 +144,7 @@ func TestRenderHomeHTMLStatsEscapingAndNoAdminLeak(t *testing.T) {
 			t.Fatalf("unreplaced admin template placeholder remained: %s", placeholder)
 		}
 	}
-	for _, anchor := range []string{`id="mobileDock"`, `id="moreSheet"`, `id="remoteWorkersMobile"`, `id="vpsFleetMobile"`, `id="botPoolMobile"`, `data-page="settings"`, `id="obTestBtn"`, `id="obLiveLogWrap"`, `id="obLiveLogBox"`, `id="fleetJobLogBox"`, `id="vpsFleetFilterBar"`, `id="avSshKey"`, `id="removeNodeModal"`, `id="liveTvStatusBadge"`, `id="syncLiveTvBtn"`, `id="sLiveCustomM3U"`, `id="sAppNotifyUsers"`} {
+	for _, anchor := range []string{`id="mobileDock"`, `id="moreSheet"`, `id="remoteWorkersMobile"`, `id="vpsFleetMobile"`, `id="botPoolMobile"`, `data-page="settings"`, `id="obTestBtn"`, `id="obLiveLogWrap"`, `id="obLiveLogBox"`, `id="fleetJobLogBox"`, `id="vpsFleetFilterBar"`, `id="avSshKey"`, `id="removeNodeModal"`, `id="liveTvStatusBadge"`, `id="syncLiveTvBtn"`, `id="sLiveCustomM3U"`, `id="sAppNotifyUsers"`, `id="sDesktopVersion"`, `id="uploadDesktopBtn"`} {
 		if !strings.Contains(adminStr, anchor) {
 			t.Fatalf("expected responsive Studio anchor %q in admin HTML", anchor)
 		}

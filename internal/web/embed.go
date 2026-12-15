@@ -201,43 +201,51 @@ type PublicSeasonSection struct {
 
 // TitleViewData holds sanitized values rendered into GET /title/{id}.
 type TitleViewData struct {
-	BrandName      string
-	ServerOrigin   string
-	AppVersion     string
-	APKDownloadURL string
-	APKSizeText    string
-	TelegramBotURL string
-	BotUsername    string
-	Title          PublicIndexItem
-	Editions       []PublicEditionItem
-	Seasons        []PublicSeasonSection
-	Year           string
+	BrandName          string
+	ServerOrigin       string
+	AppVersion         string
+	APKDownloadURL     string
+	APKSizeText        string
+	DesktopVersion     string
+	DesktopDownloadURL string
+	DesktopSizeText    string
+	TelegramBotURL     string
+	BotUsername        string
+	Title              PublicIndexItem
+	Editions           []PublicEditionItem
+	Seasons            []PublicSeasonSection
+	Year               string
 }
 
 // HomeViewData holds sanitized values rendered into GET / on AuroraPlay.
 type HomeViewData struct {
-	BrandName       string
-	StatusText      string
-	IsOnline        bool
-	MaintenanceMode bool
-	ServerOrigin    string
-	BotUsername     string
-	TelegramBotURL  string
-	AppVersion      string
-	APKDownloadURL  string
-	APKSizeText     string
-	APKSHA256       string
-	ReleaseNotes    string
-	MoviesCount     string
-	SeriesCount     string
-	IndexedFiles    string
-	RawMovies       int64
-	RawSeries       int64
-	RawFiles        int64
-	HealthyBots     int
-	ClusterNodes    int
-	Year            string
-	Updates         []PublicIndexItem
+	BrandName           string
+	StatusText          string
+	IsOnline            bool
+	MaintenanceMode     bool
+	ServerOrigin        string
+	BotUsername         string
+	TelegramBotURL      string
+	AppVersion          string
+	APKDownloadURL      string
+	APKSizeText         string
+	APKSHA256           string
+	ReleaseNotes        string
+	DesktopVersion      string
+	DesktopDownloadURL  string
+	DesktopSizeText     string
+	DesktopSHA256       string
+	DesktopReleaseNotes string
+	MoviesCount         string
+	SeriesCount         string
+	IndexedFiles        string
+	RawMovies           int64
+	RawSeries           int64
+	RawFiles            int64
+	HealthyBots         int
+	ClusterNodes        int
+	Year                string
+	Updates             []PublicIndexItem
 }
 
 // FormatRelativeTime returns a compact human-readable relative age like "4m ago".
@@ -309,6 +317,7 @@ func RenderHomeHTML(d HomeViewData) string {
 
 	dlAnimIcon := `<span class="dl-arrow-anim" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><g class="arrow-head"><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></g></svg></span>`
 	dlSmallIcon := `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>`
+	winIcon := `<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M3 5.5L10.5 4.4V11.3H3V5.5ZM11.5 4.2L21 2.8V11.3H11.5V4.2ZM3 12.3H10.5V19.6L3 18.5V12.3ZM11.5 12.3H21V21.2L11.5 19.8V12.3Z"/></svg>`
 	tgIcon := `<svg viewBox="0 0 24 24" fill="currentColor"><path d="M21.94 3.46a1.1 1.1 0 0 0-1.15-.16L2.46 10.67a1.08 1.08 0 0 0 .06 2.02l4.7 1.56 1.8 5.75a1.05 1.05 0 0 0 1.76.43l2.63-2.6 4.74 3.5a1.1 1.1 0 0 0 1.73-.66l2.6-16.1a1.1 1.1 0 0 0-.54-1.11zM9.2 13.73l8.67-5.58-6.98 6.64-.31 3.1-1.38-4.16z"/></svg>`
 
 	headerDLBtn := `<a class="btn-dl-hero btn-dl-compact btn-disabled" href="#updates">Pending</a>`
@@ -323,6 +332,34 @@ func RenderHomeHTML(d HomeViewData) string {
 		}
 		heroDLBtn = `<a class="btn-dl-hero" href="` + safeDL + `">` + dlAnimIcon + `<span>Download AuroraPlay APK</span>` + metaSpan + `</a>`
 		modalDLBtn = `<a class="btn-dl-hero" style="justify-content:center;" href="` + safeDL + `">` + dlAnimIcon + `<span>Download AuroraPlay APK</span></a>`
+	}
+
+	heroDesktopBtn := ""
+	guideDesktopBtn := ""
+	modalDesktopBtn := ""
+	desktopMetaChip := ""
+	desktopSHAChip := ""
+	if strings.TrimSpace(d.DesktopDownloadURL) != "" {
+		safeWinDL := html.EscapeString(d.DesktopDownloadURL)
+		safeWinVer := html.EscapeString(strings.TrimSpace(d.DesktopVersion))
+		if safeWinVer == "" {
+			safeWinVer = "1.0.0"
+		}
+		winMeta := "v" + safeWinVer
+		if strings.TrimSpace(d.DesktopSizeText) != "" {
+			winMeta += " • " + html.EscapeString(d.DesktopSizeText)
+		}
+		heroDesktopBtn = `<a class="btn-glass" href="` + safeWinDL + `">` + winIcon + `<span>Windows App</span><span class="win-pill">` + winMeta + `</span></a>`
+		guideDesktopBtn = `<a class="btn-glass" style="height:44px;padding:0 16px;font-size:.86rem;" href="` + safeWinDL + `">` + winIcon + `<span>Windows Desktop (` + winMeta + `)</span></a>`
+		modalDesktopBtn = `<a class="btn-glass" href="` + safeWinDL + `">` + winIcon + `<span>Windows App (` + winMeta + `)</span></a>`
+		desktopMetaChip = `<span class="util-chip">Windows x64: ` + winMeta + `</span>`
+		if fullWinSHA := strings.TrimSpace(d.DesktopSHA256); fullWinSHA != "" {
+			shortWinSHA := fullWinSHA
+			if len(shortWinSHA) > 12 {
+				shortWinSHA = shortWinSHA[:12] + "..."
+			}
+			desktopSHAChip = `<button type="button" class="util-chip" id="copyWinShaBtn" title="Copy Windows Setup SHA-256 checksum"><span>Win SHA-256: ` + html.EscapeString(shortWinSHA) + `</span></button>`
+		}
 	}
 
 	guideDLBtn := `<a class="btn-glass" href="#updates">APK Pending</a>`
@@ -358,9 +395,22 @@ func RenderHomeHTML(d HomeViewData) string {
 		apkSHAChip = `<button type="button" class="util-chip" id="copyShaBtn" title="Copy full SHA-256 checksum">SHA-256: ` + html.EscapeString(shortSHA) + `</button>`
 	}
 
-	releaseNotesHTML := ""
+	var releaseBars []string
 	if notes := strings.TrimSpace(d.ReleaseNotes); notes != "" {
-		releaseNotesHTML = `<div class="release-bar"><strong>v` + safeVer + ` Release:</strong> ` + html.EscapeString(notes) + `</div>`
+		releaseBars = append(releaseBars, `<div class="release-bar"><strong>Android v`+safeVer+` Release:</strong> `+html.EscapeString(notes)+`</div>`)
+	}
+	if strings.TrimSpace(d.DesktopDownloadURL) != "" {
+		if winNotes := strings.TrimSpace(d.DesktopReleaseNotes); winNotes != "" {
+			safeWinVer := html.EscapeString(strings.TrimSpace(d.DesktopVersion))
+			if safeWinVer == "" {
+				safeWinVer = "1.0.0"
+			}
+			releaseBars = append(releaseBars, `<div class="release-bar"><strong>Desktop v`+safeWinVer+` Release:</strong> `+html.EscapeString(winNotes)+`</div>`)
+		}
+	}
+	releaseNotesHTML := ""
+	if len(releaseBars) > 0 {
+		releaseNotesHTML = `<div class="release-stack">` + strings.Join(releaseBars, "") + `</div>`
 	}
 
 	// Pick spotlight from the newest update with backdrop/poster artwork, or newest item overall.
@@ -464,6 +514,7 @@ func RenderHomeHTML(d HomeViewData) string {
 
 	jsOrigin, _ := json.Marshal(d.ServerOrigin)
 	jsSHA, _ := json.Marshal(strings.TrimSpace(d.APKSHA256))
+	jsWinSHA, _ := json.Marshal(strings.TrimSpace(d.DesktopSHA256))
 	updatesSlice := d.Updates
 	if updatesSlice == nil {
 		updatesSlice = []PublicIndexItem{}
@@ -477,13 +528,17 @@ func RenderHomeHTML(d HomeViewData) string {
 		"__STATUS_TEXT__", safeStatus,
 		"__HEADER_DL_BTN__", headerDLBtn,
 		"__HERO_DL_BTN__", heroDLBtn,
+		"__HERO_DESKTOP_BTN__", heroDesktopBtn,
 		"__HERO_TG_BTN__", heroTGBtn,
 		"__GUIDE_DL_BTN__", guideDLBtn,
+		"__GUIDE_DESKTOP_BTN__", guideDesktopBtn,
 		"__GUIDE_TG_BTN__", guideTGBtn,
-		"__MODAL_CTAS_HTML__", modalDLBtn+modalTGBtn,
+		"__MODAL_CTAS_HTML__", modalDLBtn+modalDesktopBtn+modalTGBtn,
 		"__APP_VERSION__", safeVer,
 		"__APK_SIZE_CHIP__", apkSizeChip,
 		"__APK_SHA_CHIP__", apkSHAChip,
+		"__DESKTOP_META_CHIP__", desktopMetaChip,
+		"__DESKTOP_SHA_CHIP__", desktopSHAChip,
 		"__SERVER_ORIGIN__", safeOrigin,
 		"__RELEASE_NOTES_HTML__", releaseNotesHTML,
 		"__SPOTLIGHT_ART_HTML__", spotArtHTML,
@@ -502,6 +557,7 @@ func RenderHomeHTML(d HomeViewData) string {
 		"__YEAR__", year,
 		"__JS_SERVER_ORIGIN__", string(jsOrigin),
 		"__JS_APK_SHA256__", string(jsSHA),
+		"__JS_DESKTOP_SHA256__", string(jsWinSHA),
 		"__JS_INITIAL_UPDATES__", string(jsUpdates),
 	)
 	return replacer.Replace(homeTemplateHTML)
@@ -565,27 +621,29 @@ func strconvItoa(v int) string {
 
 // WatchViewData holds sanitized values rendered into /watch/{token}.
 type WatchViewData struct {
-	BrandName        string
-	FileName         string
-	FileExt          string
-	FormattedSize    string
-	MimeType         string
-	EngineTier       string
-	StreamURL        string
-	PrimaryStreamURL string
-	PreconnectOrigin string
-	StreamMirrors    []string
-	DownloadURL      string
-	M3UURL           string
-	BackSearchURL    string
-	APKDownloadURL   string
-	AppVersion       string
-	TelegramBotURL   string
-	BotUsername      string
-	IsVideo          bool
-	IsAudio          bool
-	IsImage          bool
-	VideoSourceType  string
+	BrandName          string
+	FileName           string
+	FileExt            string
+	FormattedSize      string
+	MimeType           string
+	EngineTier         string
+	StreamURL          string
+	PrimaryStreamURL   string
+	PreconnectOrigin   string
+	StreamMirrors      []string
+	DownloadURL        string
+	M3UURL             string
+	BackSearchURL      string
+	APKDownloadURL     string
+	AppVersion         string
+	DesktopDownloadURL string
+	DesktopVersion     string
+	TelegramBotURL     string
+	BotUsername        string
+	IsVideo            bool
+	IsAudio            bool
+	IsImage            bool
+	VideoSourceType    string
 }
 
 // RenderWatchHTML renders watch.html cleanly without html/template reflection bloat.
@@ -691,6 +749,13 @@ func RenderWatchHTML(d WatchViewData) string {
 		}
 		appCTAs = append(appCTAs, `<a class="btn btn-gold" href="`+html.EscapeString(d.APKDownloadURL)+`">`+lbl+`</a>`)
 	}
+	if strings.TrimSpace(d.DesktopDownloadURL) != "" {
+		lbl := "Windows Desktop App"
+		if ver := strings.TrimSpace(d.DesktopVersion); ver != "" {
+			lbl += " (v" + html.EscapeString(ver) + ")"
+		}
+		appCTAs = append(appCTAs, `<a class="btn" href="`+html.EscapeString(d.DesktopDownloadURL)+`">`+lbl+`</a>`)
+	}
 	if strings.TrimSpace(d.TelegramBotURL) != "" {
 		botLbl := "Open Telegram Bot"
 		if strings.TrimSpace(d.BotUsername) != "" {
@@ -782,6 +847,18 @@ func RenderTitleHTML(d TitleViewData) string {
 		}
 		apkBtnHTML = `<a class="btn-gold-sm" href="` + html.EscapeString(d.APKDownloadURL) + `">` + lbl + `</a>`
 	}
+	desktopBtnHTML := ""
+	if strings.TrimSpace(d.DesktopDownloadURL) != "" {
+		dVer := html.EscapeString(strings.TrimSpace(d.DesktopVersion))
+		if dVer == "" {
+			dVer = "1.0.0"
+		}
+		dLbl := "Windows App v" + dVer
+		if strings.TrimSpace(d.DesktopSizeText) != "" {
+			dLbl += " • " + html.EscapeString(d.DesktopSizeText)
+		}
+		desktopBtnHTML = `<a class="btn-glass" href="` + html.EscapeString(d.DesktopDownloadURL) + `">` + dLbl + `</a>`
+	}
 	tgBtnHTML := ""
 	if strings.TrimSpace(d.TelegramBotURL) != "" {
 		lbl := "Open Telegram Bot"
@@ -871,6 +948,7 @@ func RenderTitleHTML(d TitleViewData) string {
 		"__BEST_DL_URL__", html.EscapeString(bestDL),
 		"__APP_VERSION__", safeVer,
 		"__APK_BTN_HTML__", apkBtnHTML,
+		"__DESKTOP_BTN_HTML__", desktopBtnHTML,
 		"__TG_BTN_HTML__", tgBtnHTML,
 		"__SEASONS_OR_EDITIONS_HTML__", rowsSB.String(),
 		"__YEAR__", year,

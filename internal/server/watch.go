@@ -63,29 +63,36 @@ func (s *Server) handleWatch(w http.ResponseWriter, r *http.Request) {
 	if hasAPK {
 		apkDLURL = "/download/auroraplay.apk"
 	}
+	dRel, hasDesktop, _ := s.inspectDesktopAvailability()
+	desktopDLURL := ""
+	if hasDesktop {
+		desktopDLURL = "/download/auroraplay-setup.exe"
+	}
 
 	rendered := web.RenderWatchHTML(web.WatchViewData{
-		BrandName:        s.cfg.GetBrandName(),
-		FileName:         meta.FileName,
-		FileExt:          ext,
-		FormattedSize:    formatHumanBytes(meta.Size),
-		MimeType:         meta.MimeType,
-		EngineTier:       tier,
-		StreamURL:        streamURL,
-		PrimaryStreamURL: primaryStreamURL,
-		PreconnectOrigin: preconnectOrigin,
-		StreamMirrors:    streamMirrors,
-		DownloadURL:      downloadURL,
-		M3UURL:           m3uURL,
-		BackSearchURL:    "/",
-		APKDownloadURL:   apkDLURL,
-		AppVersion:       rel.Version,
-		TelegramBotURL:   tgURL,
-		BotUsername:      botUser,
-		IsVideo:          isVideo,
-		IsAudio:          isAudio,
-		IsImage:          isImage,
-		VideoSourceType:  videoType,
+		BrandName:          s.cfg.GetBrandName(),
+		FileName:           meta.FileName,
+		FileExt:            ext,
+		FormattedSize:      formatHumanBytes(meta.Size),
+		MimeType:           meta.MimeType,
+		EngineTier:         tier,
+		StreamURL:          streamURL,
+		PrimaryStreamURL:   primaryStreamURL,
+		PreconnectOrigin:   preconnectOrigin,
+		StreamMirrors:      streamMirrors,
+		DownloadURL:        downloadURL,
+		M3UURL:             m3uURL,
+		BackSearchURL:      "/",
+		APKDownloadURL:     apkDLURL,
+		AppVersion:         rel.Version,
+		DesktopDownloadURL: desktopDLURL,
+		DesktopVersion:     dRel.Version,
+		TelegramBotURL:     tgURL,
+		BotUsername:        botUser,
+		IsVideo:            isVideo,
+		IsAudio:            isAudio,
+		IsImage:            isImage,
+		VideoSourceType:    videoType,
 	})
 
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")

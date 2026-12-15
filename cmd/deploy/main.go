@@ -40,6 +40,7 @@ type deployConfig struct {
 	adminUser    string
 	adminPass    string
 	apkPath      string
+	setupPath    string
 	version      string
 	releaseNotes string
 	notesFile    string
@@ -49,6 +50,7 @@ type deployConfig struct {
 	cfZoneID     string
 	cfAPIToken   string
 	buildAPK     bool
+	desktopMode  bool
 	notifyOwners bool
 	broadcast    bool
 	skipVerify   bool
@@ -80,6 +82,7 @@ var (
 	reGradleVersionName = regexp.MustCompile(`versionName\s*=\s*"([^"]+)"`)
 	reGradleVersionCode = regexp.MustCompile(`versionCode\s*=\s*(\d+)`)
 	reAPKFileVersion    = regexp.MustCompile(`(?i)auroraplay-v([0-9][0-9A-Za-z._-]*)\.apk$`)
+	reSetupFileVersion  = regexp.MustCompile(`(?i)auroraplay-setup-v([0-9][0-9A-Za-z._-]*)\.exe$`)
 )
 
 func main() {
@@ -92,15 +95,17 @@ func main() {
 	flag.StringVar(&cfg.adminUser, "user", "", "Admin username fallback (when ADMIN_STEALTH=false)")
 	flag.StringVar(&cfg.adminPass, "pass", "", "Admin password fallback (when ADMIN_STEALTH=false)")
 	flag.StringVar(&cfg.apkPath, "apk", "", "Path to signed .apk (auto-detects dist/AuroraPlay-v<version>.apk if omitted)")
+	flag.StringVar(&cfg.setupPath, "setup", "", "Path to Windows installer .exe (used with -desktop)")
 	flag.StringVar(&cfg.version, "version", "", "App version label (auto-detected from APK filename or build.gradle.kts)")
 	flag.StringVar(&cfg.releaseNotes, "notes", "", "Release notes shown on download page, Telegram /app, and in-app updater")
 	flag.StringVar(&cfg.notesFile, "notes-file", "", "Optional text file containing release notes")
 	flag.StringVar(&cfg.gradleFile, "gradle", filepath.Join("android", "app", "build.gradle.kts"), "Path to Android app build.gradle.kts")
-	flag.StringVar(&cfg.distDir, "dist", "dist", "Directory holding packaged APKs")
+	flag.StringVar(&cfg.distDir, "dist", "dist", "Directory holding packaged APKs / Desktop installers")
 	flag.StringVar(&cfg.envFiles, "env", ".deploy.env,.env.deploy,.env", "Comma-separated env files to check cleanly")
 	flag.StringVar(&cfg.cfZoneID, "cf-zone", "", "Optional Cloudflare Zone ID to purge cached APK & download page")
 	flag.StringVar(&cfg.cfAPIToken, "cf-token", "", "Optional Cloudflare API Token (Cache Purge permission)")
 	flag.BoolVar(&cfg.buildAPK, "build", false, "Run Android assembleRelease first and copy signed APK into dist/")
+	flag.BoolVar(&cfg.desktopMode, "desktop", false, "Publish Windows desktop installer (AuroraPlay-Setup-v<ver>.exe) instead of Android APK")
 	flag.BoolVar(&cfg.notifyOwners, "notify-owners", true, "Notify Telegram bot owners after publishing APK")
 	flag.BoolVar(&cfg.broadcast, "broadcast", false, "Broadcast new APK + card to all active Telegram bot users")
 	flag.BoolVar(&cfg.skipVerify, "skip-verify", false, "Skip live HTTP verification after upload")
@@ -117,33 +122,46 @@ func runDeploy(ctx context.Context, cfg deployConfig, out io.Writer) error {
 	envMap := loadEnvValues(splitList(cfg.envFiles))
 	resolveConfigDefaults(&cfg, envMap)
 
-	gradleVer, gradleCode, gradleErr := inspectGradleVersion(cfg.gradleFile)
-	if cfg.version == "" && gradleErr == nil {
-		cfg.version = gradleVer
-	}
+	var art apkArtifact
+	var err error
+	if cfg.desktopMode {
+		resolvedSetup, resolvedVer, rErr := resolveDesktopInput(cfg.setupPath, cfg.distDir, cfg.version)
+		if rErr != nil {
+			return rErr
+		}
+		art, err = inspectBinaryArtifact(resolvedSetup, resolvedVer, 'M', 'Z', "Windows PE setup executable")
+		if err != nil {
+			return err
+		}
+	} else {
+		gradleVer, gradleCode, gradleErr := inspectGradleVersion(cfg.gradleFile)
+		if cfg.version == "" && gradleErr == nil {
+			cfg.version = gradleVer
+		}
 
-	if cfg.buildAPK {
-		if cfg.dryRun {
-			fmt.Fprintf(out, "[dry-run] Would run Gradle assembleRelease for AuroraPlay v%s\n", cfg.version)
-		} else {
-			fmt.Fprintf(out, "[1/5] Building signed Android release APK (v%s, code %d)...\n", gradleVer, gradleCode)
-			builtPath, err := runGradleReleaseBuild(ctx, cfg.gradleFile, cfg.distDir, gradleVer, out)
-			if err != nil {
-				return err
-			}
-			if cfg.apkPath == "" {
-				cfg.apkPath = builtPath
+		if cfg.buildAPK {
+			if cfg.dryRun {
+				fmt.Fprintf(out, "[dry-run] Would run Gradle assembleRelease for AuroraPlay v%s\n", cfg.version)
+			} else {
+				fmt.Fprintf(out, "[1/5] Building signed Android release APK (v%s, code %d)...\n", gradleVer, gradleCode)
+				builtPath, bErr := runGradleReleaseBuild(ctx, cfg.gradleFile, cfg.distDir, gradleVer, out)
+				if bErr != nil {
+					return bErr
+				}
+				if cfg.apkPath == "" {
+					cfg.apkPath = builtPath
+				}
 			}
 		}
-	}
 
-	resolvedAPK, resolvedVer, err := resolveAPKInput(cfg.apkPath, cfg.distDir, cfg.version)
-	if err != nil {
-		return err
-	}
-	art, err := inspectAPKArtifact(resolvedAPK, resolvedVer)
-	if err != nil {
-		return err
+		resolvedAPK, resolvedVer, rErr := resolveAPKInput(cfg.apkPath, cfg.distDir, cfg.version)
+		if rErr != nil {
+			return rErr
+		}
+		art, err = inspectAPKArtifact(resolvedAPK, resolvedVer)
+		if err != nil {
+			return err
+		}
 	}
 	if cfg.releaseNotes == "" && cfg.notesFile != "" {
 		rawNotes, nErr := os.ReadFile(cfg.notesFile)
@@ -153,13 +171,21 @@ func runDeploy(ctx context.Context, cfg deployConfig, out io.Writer) error {
 		cfg.releaseNotes = strings.TrimSpace(string(rawNotes))
 	}
 	if cfg.releaseNotes == "" {
-		cfg.releaseNotes = fmt.Sprintf("AuroraPlay v%s release.", art.Version)
+		if cfg.desktopMode {
+			cfg.releaseNotes = fmt.Sprintf("AuroraPlay Desktop v%s Windows release.", art.Version)
+		} else {
+			cfg.releaseNotes = fmt.Sprintf("AuroraPlay v%s release.", art.Version)
+		}
 	}
 
-	fmt.Fprintf(out, "[APK] File:    %s\n", art.Path)
-	fmt.Fprintf(out, "[APK] Version: v%s\n", art.Version)
-	fmt.Fprintf(out, "[APK] Size:    %d bytes (%.2f MiB)\n", art.Size, float64(art.Size)/(1024*1024))
-	fmt.Fprintf(out, "[APK] SHA-256: %s\n", art.SHA256)
+	kindLabel := "APK"
+	if cfg.desktopMode {
+		kindLabel = "Desktop"
+	}
+	fmt.Fprintf(out, "[%s] File:    %s\n", kindLabel, art.Path)
+	fmt.Fprintf(out, "[%s] Version: v%s\n", kindLabel, art.Version)
+	fmt.Fprintf(out, "[%s] Size:    %d bytes (%.2f MiB)\n", kindLabel, art.Size, float64(art.Size)/(1024*1024))
+	fmt.Fprintf(out, "[%s] SHA-256: %s\n", kindLabel, art.SHA256)
 	fmt.Fprintf(out, "[Target] Server: %s | Site: %s\n", cfg.serverURL, cfg.publicURL)
 
 	if cfg.dryRun {
@@ -181,8 +207,14 @@ func runDeploy(ctx context.Context, cfg deployConfig, out io.Writer) error {
 	}
 	fmt.Fprintf(out, "[2/5] Authenticated cleanly (admin base: %s)\n", adminPath)
 
-	fmt.Fprintf(out, "[3/5] Uploading APK to %s%s/api/app-release (updates website, OTA & Telegram /app)...\n", cfg.serverURL, adminPath)
-	upResp, err := uploadAPKRelease(ctx, client, cfg, adminPath, art)
+	apiRoute := "/api/app-release"
+	formField := "apk"
+	if cfg.desktopMode {
+		apiRoute = "/api/desktop-release"
+		formField = "setup"
+	}
+	fmt.Fprintf(out, "[3/5] Uploading %s to %s%s%s...\n", kindLabel, cfg.serverURL, adminPath, apiRoute)
+	upResp, err := uploadReleaseArtifact(ctx, client, cfg, adminPath, apiRoute, formField, art)
 	if err != nil {
 		return err
 	}
@@ -207,8 +239,8 @@ func runDeploy(ctx context.Context, cfg deployConfig, out io.Writer) error {
 		return nil
 	}
 
-	fmt.Fprintf(out, "[5/5] Verifying live OTA API, direct APK download, and public download page...\n")
-	if err := verifyLiveDeploy(ctx, &http.Client{Timeout: 30 * time.Second}, cfg.serverURL, cfg.publicURL, art); err != nil {
+	fmt.Fprintf(out, "[5/5] Verifying live OTA API, direct package download, and public download page...\n")
+	if err := verifyLiveDeploy(ctx, &http.Client{Timeout: 30 * time.Second}, cfg.serverURL, cfg.publicURL, art, cfg.desktopMode); err != nil {
 		return err
 	}
 	fmt.Fprintf(out, "[done] AuroraPlay v%s is live across %s, %s, and Telegram!\n", art.Version, cfg.serverURL, cfg.publicURL)
@@ -319,21 +351,62 @@ func resolveAPKInput(explicitAPK, distDir, preferredVersion string) (string, str
 	return chosen, ver, nil
 }
 
+func resolveDesktopInput(explicitSetup, distDir, preferredVersion string) (string, string, error) {
+	chosen := strings.TrimSpace(explicitSetup)
+	if chosen == "" {
+		if preferredVersion != "" {
+			candidate := filepath.Join(distDir, fmt.Sprintf("AuroraPlay-Setup-v%s.exe", preferredVersion))
+			if fi, err := os.Stat(candidate); err == nil && !fi.IsDir() {
+				chosen = candidate
+			}
+		}
+		if chosen == "" {
+			matches, _ := filepath.Glob(filepath.Join(distDir, "AuroraPlay-Setup*.exe"))
+			if len(matches) == 0 {
+				return "", "", fmt.Errorf("no Windows installer provided and none found in %s", distDir)
+			}
+			sort.Slice(matches, func(i, j int) bool {
+				fi, _ := os.Stat(matches[i])
+				fj, _ := os.Stat(matches[j])
+				if fi != nil && fj != nil && !fi.ModTime().Equal(fj.ModTime()) {
+					return fi.ModTime().After(fj.ModTime())
+				}
+				return matches[i] > matches[j]
+			})
+			chosen = matches[0]
+		}
+	}
+	ver := strings.TrimSpace(preferredVersion)
+	if ver == "" {
+		if m := reSetupFileVersion.FindStringSubmatch(filepath.Base(chosen)); len(m) >= 2 {
+			ver = strings.TrimSpace(m[1])
+		}
+	}
+	if ver == "" {
+		ver = "1.0.0"
+	}
+	return chosen, ver, nil
+}
+
 func inspectAPKArtifact(path, version string) (apkArtifact, error) {
+	return inspectBinaryArtifact(path, version, 'P', 'K', "APK/ZIP archive")
+}
+
+func inspectBinaryArtifact(path, version string, magicA, magicB byte, label string) (apkArtifact, error) {
 	f, err := os.Open(path)
 	if err != nil {
-		return apkArtifact{}, fmt.Errorf("open apk %s: %w", path, err)
+		return apkArtifact{}, fmt.Errorf("open %s %s: %w", label, path, err)
 	}
 	defer f.Close()
 
 	fi, err := f.Stat()
 	if err != nil || fi.IsDir() || fi.Size() < 4 {
-		return apkArtifact{}, fmt.Errorf("invalid apk file: %s", path)
+		return apkArtifact{}, fmt.Errorf("invalid %s file: %s", label, path)
 	}
 
 	var magic [2]byte
-	if _, err := io.ReadFull(f, magic[:]); err != nil || magic[0] != 'P' || magic[1] != 'K' {
-		return apkArtifact{}, fmt.Errorf("%s is not a valid APK/ZIP archive", path)
+	if _, err := io.ReadFull(f, magic[:]); err != nil || magic[0] != magicA || magic[1] != magicB {
+		return apkArtifact{}, fmt.Errorf("%s is not a valid %s", path, label)
 	}
 	if _, err := f.Seek(0, io.SeekStart); err != nil {
 		return apkArtifact{}, err
@@ -341,7 +414,7 @@ func inspectAPKArtifact(path, version string) (apkArtifact, error) {
 	h := sha256.New()
 	n, err := io.Copy(h, f)
 	if err != nil {
-		return apkArtifact{}, fmt.Errorf("hash apk: %w", err)
+		return apkArtifact{}, fmt.Errorf("hash %s: %w", label, err)
 	}
 	return apkArtifact{
 		Path:    path,
@@ -475,7 +548,7 @@ func authenticateAdmin(ctx context.Context, client *http.Client, cfg deployConfi
 	return cfg.adminPath, nil
 }
 
-func uploadAPKRelease(ctx context.Context, client *http.Client, cfg deployConfig, adminPath string, art apkArtifact) (uploadReleaseResponse, error) {
+func uploadReleaseArtifact(ctx context.Context, client *http.Client, cfg deployConfig, adminPath, apiRoute, formField string, art apkArtifact) (uploadReleaseResponse, error) {
 	pr, pw := io.Pipe()
 	mw := multipart.NewWriter(pw)
 	errCh := make(chan error, 1)
@@ -490,7 +563,7 @@ func uploadAPKRelease(ctx context.Context, client *http.Client, cfg deployConfig
 		if cfg.broadcast {
 			_ = mw.WriteField("notify_users", "true")
 		}
-		fw, fErr := mw.CreateFormFile("apk", filepath.Base(art.Path))
+		fw, fErr := mw.CreateFormFile(formField, filepath.Base(art.Path))
 		if fErr != nil {
 			_ = pw.CloseWithError(fErr)
 			errCh <- fErr
@@ -517,7 +590,7 @@ func uploadAPKRelease(ctx context.Context, client *http.Client, cfg deployConfig
 		errCh <- nil
 	}()
 
-	endpoint := cfg.serverURL + adminPath + "/api/app-release"
+	endpoint := cfg.serverURL + adminPath + apiRoute
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, pr)
 	if err != nil {
 		return uploadReleaseResponse{}, err
@@ -527,7 +600,7 @@ func uploadAPKRelease(ctx context.Context, client *http.Client, cfg deployConfig
 	resp, err := client.Do(req)
 	pipeErr := <-errCh
 	if err != nil {
-		return uploadReleaseResponse{}, fmt.Errorf("upload APK to %s: %w", endpoint, err)
+		return uploadReleaseResponse{}, fmt.Errorf("upload release to %s: %w", endpoint, err)
 	}
 	defer resp.Body.Close()
 	if pipeErr != nil {
@@ -559,6 +632,9 @@ func purgeCloudflareCache(ctx context.Context, client *http.Client, apiBase, zon
 			base + "/download/auroraflix.apk",
 			base + "/download/app",
 			base + "/app/AuroraPlay.apk",
+			base + "/download/auroraplay-setup.exe",
+			base + "/download/desktop",
+			base + "/app/AuroraPlay-Setup.exe",
 		},
 	})
 	endpoint := strings.TrimRight(apiBase, "/") + "/client/v4/zones/" + url.PathEscape(zoneID) + "/purge_cache"
@@ -584,7 +660,7 @@ func purgeCloudflareCache(ctx context.Context, client *http.Client, apiBase, zon
 	return nil
 }
 
-func verifyLiveDeploy(ctx context.Context, client *http.Client, serverURL, publicURL string, art apkArtifact) error {
+func verifyLiveDeploy(ctx context.Context, client *http.Client, serverURL, publicURL string, art apkArtifact, desktop bool) error {
 	// 1. Check /api/app/info on main coordinator
 	infoReq, _ := http.NewRequestWithContext(ctx, http.MethodGet, serverURL+"/api/app/info", nil)
 	infoRes, err := client.Do(infoReq)
@@ -597,31 +673,45 @@ func verifyLiveDeploy(ctx context.Context, client *http.Client, serverURL, publi
 		return fmt.Errorf("/api/app/info returned HTTP %d", infoRes.StatusCode)
 	}
 	var info struct {
-		OK         bool   `json:"ok"`
-		AppVersion string `json:"app_version"`
-		APKSize    int64  `json:"apk_size"`
-		APKSHA256  string `json:"apk_sha256"`
+		OK             bool   `json:"ok"`
+		AppVersion     string `json:"app_version"`
+		APKSize        int64  `json:"apk_size"`
+		APKSHA256      string `json:"apk_sha256"`
+		DesktopVersion string `json:"desktop_version"`
+		DesktopSize    int64  `json:"desktop_size"`
+		DesktopSHA256  string `json:"desktop_sha256"`
 	}
 	if err := json.Unmarshal(infoRaw, &info); err != nil {
 		return fmt.Errorf("decode /api/app/info: %w", err)
 	}
-	if !info.OK || info.AppVersion != art.Version || !strings.EqualFold(info.APKSHA256, art.SHA256) || info.APKSize != art.Size {
-		return fmt.Errorf("/api/app/info mismatch: got ver=%q size=%d sha=%q, want ver=%q size=%d sha=%q",
-			info.AppVersion, info.APKSize, info.APKSHA256, art.Version, art.Size, art.SHA256)
+	if desktop {
+		if !info.OK || info.DesktopVersion != art.Version || !strings.EqualFold(info.DesktopSHA256, art.SHA256) || info.DesktopSize != art.Size {
+			return fmt.Errorf("/api/app/info desktop mismatch: got ver=%q size=%d sha=%q, want ver=%q size=%d sha=%q",
+				info.DesktopVersion, info.DesktopSize, info.DesktopSHA256, art.Version, art.Size, art.SHA256)
+		}
+	} else {
+		if !info.OK || info.AppVersion != art.Version || !strings.EqualFold(info.APKSHA256, art.SHA256) || info.APKSize != art.Size {
+			return fmt.Errorf("/api/app/info mismatch: got ver=%q size=%d sha=%q, want ver=%q size=%d sha=%q",
+				info.AppVersion, info.APKSize, info.APKSHA256, art.Version, art.Size, art.SHA256)
+		}
 	}
 
-	// 2. Check HEAD /download/auroraplay.apk
-	dlReq, _ := http.NewRequestWithContext(ctx, http.MethodHead, serverURL+"/download/auroraplay.apk", nil)
+	// 2. Check HEAD download route
+	dlPath := "/download/auroraplay.apk"
+	if desktop {
+		dlPath = "/download/auroraplay-setup.exe"
+	}
+	dlReq, _ := http.NewRequestWithContext(ctx, http.MethodHead, serverURL+dlPath, nil)
 	dlRes, err := client.Do(dlReq)
 	if err != nil {
-		return fmt.Errorf("verify HEAD /download/auroraplay.apk: %w", err)
+		return fmt.Errorf("verify HEAD %s: %w", dlPath, err)
 	}
 	_ = dlRes.Body.Close()
 	if dlRes.StatusCode != http.StatusOK || dlRes.ContentLength != art.Size {
-		return fmt.Errorf("HEAD /download/auroraplay.apk mismatch: status=%d length=%d want=%d", dlRes.StatusCode, dlRes.ContentLength, art.Size)
+		return fmt.Errorf("HEAD %s mismatch: status=%d length=%d want=%d", dlPath, dlRes.StatusCode, dlRes.ContentLength, art.Size)
 	}
 
-	// 3. Check public download page HTML renders new version & short SHA-256
+	// 3. Check public download page HTML renders new version (or short SHA-256 for APK)
 	htmlReq, _ := http.NewRequestWithContext(ctx, http.MethodGet, publicURL+"/", nil)
 	htmlReq.Header.Set("Accept", "text/html,application/xhtml+xml")
 	htmlRes, err := client.Do(htmlReq)
@@ -634,6 +724,12 @@ func verifyLiveDeploy(ctx context.Context, client *http.Client, serverURL, publi
 		return fmt.Errorf("public site %s/ returned HTTP %d", publicURL, htmlRes.StatusCode)
 	}
 	htmlStr := string(htmlRaw)
+	if desktop {
+		if !strings.Contains(htmlStr, dlPath) || !strings.Contains(htmlStr, "v"+art.Version) {
+			return fmt.Errorf("public site %s/ missing desktop CTA %q or %q", publicURL, dlPath, "v"+art.Version)
+		}
+		return nil
+	}
 	wantVer := "v" + art.Version
 	wantShortSHA := art.SHA256[:12]
 	if !strings.Contains(htmlStr, wantVer) || !strings.Contains(htmlStr, wantShortSHA) {

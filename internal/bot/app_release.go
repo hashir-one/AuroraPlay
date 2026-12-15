@@ -347,6 +347,33 @@ func (h *Handler) sendAppAPK(ctx context.Context, senderID int64, targetPeer tg.
 
 // PublishAPKFromDisk uploads a local .apk file into LOG_CHANNEL once under singleflight and returns its message ID.
 func (h *Handler) PublishAPKFromDisk(ctx context.Context, localPath, fileName, version string, size int64) (int, error) {
+	return h.publishReleaseFileFromDisk(
+		ctx,
+		localPath,
+		fileName,
+		"AuroraPlay.apk",
+		"application/vnd.android.package-archive",
+		"AuroraPlay Android App",
+		version,
+		size,
+	)
+}
+
+// PublishDesktopFromDisk uploads a local Windows desktop setup .exe into LOG_CHANNEL once under singleflight and returns its message ID.
+func (h *Handler) PublishDesktopFromDisk(ctx context.Context, localPath, fileName, version string, size int64) (int, error) {
+	return h.publishReleaseFileFromDisk(
+		ctx,
+		localPath,
+		fileName,
+		"AuroraPlay-Setup.exe",
+		"application/vnd.microsoft.portable-executable",
+		"AuroraPlay Windows Desktop",
+		version,
+		size,
+	)
+}
+
+func (h *Handler) publishReleaseFileFromDisk(ctx context.Context, localPath, fileName, defaultName, mimeType, captionLabel, version string, size int64) (int, error) {
 	if h == nil || h.pool == nil {
 		return 0, errors.New("bot handler unavailable")
 	}
@@ -360,35 +387,35 @@ func (h *Handler) PublishAPKFromDisk(ctx context.Context, localPath, fileName, v
 			return 0, err
 		}
 		if strings.TrimSpace(fileName) == "" {
-			fileName = "AuroraPlay.apk"
+			fileName = defaultName
 		}
-		upCtx, cancel := context.WithTimeout(ctx, 3*time.Minute)
+		upCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 		defer cancel()
 
 		up := uploader.NewUploader(primary.API).WithThreads(4)
 		inFile, err := up.FromPath(upCtx, localPath)
 		if err != nil {
-			return 0, fmt.Errorf("upload apk to telegram: %w", err)
+			return 0, fmt.Errorf("upload release file to telegram: %w", err)
 		}
 
-		caption := fmt.Sprintf("AuroraPlay Android App v%s (%s)", version, formatBytes(size))
+		caption := fmt.Sprintf("%s v%s (%s)", captionLabel, version, formatBytes(size))
 		if strings.TrimSpace(version) == "" {
-			caption = fmt.Sprintf("AuroraPlay Android App (%s)", formatBytes(size))
+			caption = fmt.Sprintf("%s (%s)", captionLabel, formatBytes(size))
 		}
 		logPeer := &tg.InputPeerChannel{ChannelID: logCh.ChannelID, AccessHash: logCh.AccessHash}
 		upd, err := message.NewSender(primary.API).To(logPeer).Media(
 			upCtx,
 			message.UploadedDocument(inFile, styling.Plain(caption)).
 				Filename(tgcrypto.SanitizeFilename(fileName)).
-				MIME("application/vnd.android.package-archive").
+				MIME(mimeType).
 				ForceFile(true),
 		)
 		if err != nil {
-			return 0, fmt.Errorf("send apk into LOG_CHANNEL: %w", err)
+			return 0, fmt.Errorf("send release file into LOG_CHANNEL: %w", err)
 		}
 		msgID, _, err := tginternal.ExtractForwardedMessage(upd, logCh.ChannelID)
 		if err != nil || msgID <= 0 {
-			return 0, fmt.Errorf("extract uploaded apk msg_id: %w", err)
+			return 0, fmt.Errorf("extract uploaded release msg_id: %w", err)
 		}
 		return msgID, nil
 	})

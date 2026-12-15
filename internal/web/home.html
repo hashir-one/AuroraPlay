@@ -421,6 +421,17 @@
       font-variant-numeric: tabular-nums;
     }
 
+    .win-pill {
+      padding: 2px 8px;
+      border-radius: 8px;
+      font-size: 0.72rem;
+      font-weight: 700;
+      color: var(--gold-bright);
+      background: rgba(212, 175, 55, 0.12);
+      border: 1px solid var(--border-gold);
+      font-variant-numeric: tabular-nums;
+    }
+
     .btn-dl-compact {
       padding: 0 14px;
       height: 36px;
@@ -930,6 +941,13 @@
     button.util-chip:hover {
       border-color: var(--border-gold);
       color: var(--gold-bright);
+    }
+
+    .release-stack {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      max-width: 540px;
     }
 
     .release-bar {
@@ -2101,7 +2119,14 @@
         padding: 6px 9px;
       }
 
-      .release-bar {
+      .release-stack {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      max-width: 540px;
+    }
+
+    .release-bar {
         font-size: 0.79rem;
         padding: 9px 12px;
       }
@@ -2319,7 +2344,8 @@
             <h1 class="hero-title">Private Streaming, <span class="hero-accent">Zero Compromise.</span></h1>
             <p class="hero-desc hero-copy">
               Search indexed movies &amp; TV series directly below to open Browser Watch, IDM/FDM Download, or VLC — or
-              use our Telegram Bot to search and auto-add your own files into the AuroraPlay Android App.
+              stream natively in our <strong>Windows Desktop Theater</strong> &amp; <strong>Android App</strong> synced
+              with Telegram Bot search &amp; auto-add.
             </p>
 
             <div id="search-box" class="search-deck hero-cta-anim">
@@ -2338,15 +2364,18 @@
 
             <div class="cta-group hero-cta-anim">
               __HERO_DL_BTN__
+              __HERO_DESKTOP_BTN__
               __HERO_TG_BTN__
             </div>
 
             <div class="utility-strip hero-util-anim">
-              <button type="button" class="util-chip" id="copyServerBtn" title="Copy server URL for Android app setup">
+              <button type="button" class="util-chip" id="copyServerBtn" title="Copy server URL for Android or Desktop app setup">
                 <span>Server: __SERVER_ORIGIN__</span>
               </button>
               __APK_SIZE_CHIP__
               __APK_SHA_CHIP__
+              __DESKTOP_META_CHIP__
+              __DESKTOP_SHA_CHIP__
             </div>
 
             <div class="hero-rel-anim">__RELEASE_NOTES_HTML__</div>
@@ -2434,6 +2463,7 @@
             </div>
             <div class="bot-guide-actions">
               __GUIDE_DL_BTN__
+              __GUIDE_DESKTOP_BTN__
               __GUIDE_TG_BTN__
             </div>
           </div>
@@ -2453,11 +2483,12 @@
                   App</strong>.</p>
             </div>
             <div class="guide-step">
-              <div class="spec-kicker">Step 03 // Android App &amp; Live TV</div>
-              <h3>Download AuroraPlay APK</h3>
-              <p>Install the signed Android <span class="code-inline">.apk</span> above or send <span
-                  class="code-inline">/app</span> in Telegram to stream VOD with subtitles, categorized Live TV channels,
-                Continue Watching, and automatic online updates.</p>
+              <div class="spec-kicker">Step 03 // Android &amp; Windows Desktop Apps</div>
+              <h3>Get AuroraPlay for Desktop &amp; Mobile</h3>
+              <p>Install the native Windows <span class="code-inline">AuroraPlay-Setup.exe</span> (Qt 6 + libmpv Liquid
+                Glass theater with 60fps UI, Skip Intro <span class="code-inline">+85s</span>, offline queue &amp; Live
+                TV) or the signed Android <span class="code-inline">.apk</span> via <span class="code-inline">/app</span>
+                in Telegram.</p>
             </div>
           </div>
         </div>
@@ -2467,9 +2498,10 @@
         <div class="glass-panel spec-rail">
           <div class="spec-col">
             <div class="spec-kicker">01 // Playback Engine</div>
-            <h3>Hardware + Jellyfin FFmpeg</h3>
-            <p>Direct MKV, HEVC, DDP 5.1, TrueHD, DTS, HLS/DASH Live TV, and ASS/SRT subtitle tracks with multi-edition
-              resolution switching and Continue Watching resume.</p>
+            <h3>Hardware libmpv + FFmpeg</h3>
+            <p>Native Windows x64 <span class="code-inline">libmpv</span> (<span class="code-inline">d3d11va</span>) and
+              Android Media3/Jellyfin FFmpeg for MKV, HEVC 10-bit, DDP 5.1, TrueHD, DTS, ASS/SRT subtitles, HLS/DASH
+              Live TV, Skip Intro, and Continue Watching sync.</p>
           </div>
           <div class="spec-col">
             <div class="spec-kicker">02 // Delivery Cluster</div>
@@ -2480,10 +2512,10 @@
           <div class="spec-col">
             <div class="spec-kicker">03 // Quick Connect</div>
             <h3>Install, Search &amp; Auto-Add</h3>
-            <p>Download the signed <span class="code-inline">.apk</span> or run <span class="code-inline">/app</span> in
-              Telegram. Connect to <span class="code-inline">__SERVER_ORIGIN__</span> — type movie names to search or
-              send files to auto-add to
-              the app.</p>
+            <p>Download the Windows Desktop <span class="code-inline">.exe</span> installer, the signed Android <span
+                class="code-inline">.apk</span>, or run <span class="code-inline">/app</span> in Telegram. Connect to
+              <span class="code-inline">__SERVER_ORIGIN__</span> — type movie names to search or send files to auto-add
+              to your library.</p>
           </div>
         </div>
       </section>
@@ -2542,6 +2574,7 @@
 
       const serverOrigin = __JS_SERVER_ORIGIN__;
       const apkSha = __JS_APK_SHA256__;
+      const winSha = __JS_DESKTOP_SHA256__;
       const toastEl = document.getElementById('toast');
       let toastTimer = null;
 
@@ -2552,18 +2585,17 @@
         toastTimer = setTimeout(() => toastEl.classList.remove('show'), 2200);
       }
 
-      const srvBtn = document.getElementById('copyServerBtn');
-      if (srvBtn) {
-        srvBtn.addEventListener('click', () => {
-          if (navigator.clipboard) navigator.clipboard.writeText(serverOrigin).then(() => showToast('Copied: ' + serverOrigin));
-        });
+      function bindCopy(id, value, msg) {
+        const el = document.getElementById(id);
+        if (el && value) {
+          el.addEventListener('click', () => {
+            if (navigator.clipboard) navigator.clipboard.writeText(value).then(() => showToast(msg));
+          });
+        }
       }
-      const shaBtn = document.getElementById('copyShaBtn');
-      if (shaBtn && apkSha) {
-        shaBtn.addEventListener('click', () => {
-          if (navigator.clipboard) navigator.clipboard.writeText(apkSha).then(() => showToast('Copied full SHA-256 checksum'));
-        });
-      }
+      bindCopy('copyServerBtn', serverOrigin, 'Copied: ' + serverOrigin);
+      bindCopy('copyShaBtn', apkSha, 'Copied Android APK SHA-256 checksum');
+      bindCopy('copyWinShaBtn', winSha, 'Copied Windows Desktop SHA-256 checksum');
 
       // Smooth count-up animation for telemetry tiles
       document.querySelectorAll('.tele-val[data-count]').forEach((el) => {

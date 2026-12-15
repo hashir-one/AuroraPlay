@@ -628,6 +628,10 @@ func (f *fakeAPKPub) PublishAPKFromDisk(_ context.Context, _, _, _ string, _ int
 	return f.msgID, nil
 }
 
+func (f *fakeAPKPub) PublishDesktopFromDisk(_ context.Context, _, _, _ string, _ int64) (int, error) {
+	return f.msgID + 1, nil
+}
+
 func (f *fakeAPKPub) AnnounceAPKRelease(_ context.Context, rel config.AppReleaseInfo, notifyOwners, broadcastUsers bool) {
 	f.announcedVer = rel.Version
 	f.ownersNotif = notifyOwners
@@ -889,5 +893,62 @@ func TestAuroraPlayPublicHomeAndAPKDelivery(t *testing.T) {
 	_ = legacyRes.Body.Close()
 	if legacyRes.StatusCode != http.StatusOK || !bytes.Equal(legacyBody, apkPayload) {
 		t.Fatalf("expected legacy /download/auroraflix.apk alias 200 OK full payload, got status=%d len=%d", legacyRes.StatusCode, len(legacyBody))
+	}
+
+	// Admin upload Windows Desktop installer via POST /ops/api/desktop-release.
+	setupPayload := append([]byte{'M', 'Z', 0x90, 0x00}, bytes.Repeat([]byte("W"), 2048)...)
+	var deskForm bytes.Buffer
+	dmw := multipart.NewWriter(&deskForm)
+	_ = dmw.WriteField("version", "1.0.2")
+	_ = dmw.WriteField("release_notes", "Qt 6 + libmpv desktop build")
+	dfw, _ := dmw.CreateFormFile("setup", "AuroraPlay-Setup-v1.0.2.exe")
+	_, _ = dfw.Write(setupPayload)
+	_ = dmw.Close()
+
+	deskReq, _ := http.NewRequest(http.MethodPost, ts.URL+"/ops/api/desktop-release", &deskForm)
+	deskReq.Header.Set("Content-Type", dmw.FormDataContentType())
+	deskReq.AddCookie(&http.Cookie{Name: adminCookieName, Value: adminTok})
+	deskRes, err := ts.Client().Do(deskReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deskBody, _ := io.ReadAll(deskRes.Body)
+	_ = deskRes.Body.Close()
+	if deskRes.StatusCode != http.StatusOK || !strings.Contains(string(deskBody), `"msg_id":9013`) {
+		t.Fatalf("Desktop setup upload failed: status=%d body=%s", deskRes.StatusCode, string(deskBody))
+	}
+	if _, statErr := os.Stat(filepath.Join(tmpDir, "auroraplay-setup.exe")); statErr != nil {
+		t.Fatalf("expected saved auroraplay-setup.exe in DataDir: %v", statErr)
+	}
+
+	// Verify homepage + /api/app/info + Range download expose desktop installer.
+	homeReq2, _ := http.NewRequest(http.MethodGet, ts.URL+"/", nil)
+	homeReq2.Header.Set("Accept", "text/html,application/xhtml+xml")
+	homeRes2, _ := ts.Client().Do(homeReq2)
+	homeRaw2, _ := io.ReadAll(homeRes2.Body)
+	_ = homeRes2.Body.Close()
+	if !strings.Contains(string(homeRaw2), "/download/auroraplay-setup.exe") || !strings.Contains(string(homeRaw2), "Windows App") {
+		t.Fatalf("expected Windows desktop download CTA in homepage HTML")
+	}
+
+	infoRes2, _ := ts.Client().Get(ts.URL + "/api/app/info")
+	infoRaw2, _ := io.ReadAll(infoRes2.Body)
+	_ = infoRes2.Body.Close()
+	for _, want := range []string{`"desktop_version":"1.0.2"`, `/download/auroraplay-setup.exe`, `"desktop_release_notes":"Qt 6 + libmpv desktop build"`} {
+		if !strings.Contains(string(infoRaw2), want) {
+			t.Fatalf("expected %q in desktop /api/app/info response: %s", want, string(infoRaw2))
+		}
+	}
+
+	dlDeskReq, _ := http.NewRequest(http.MethodGet, ts.URL+"/download/auroraplay-setup.exe", nil)
+	dlDeskReq.Header.Set("Range", "bytes=0-15")
+	dlDeskRes, err := ts.Client().Do(dlDeskReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dlDeskChunk, _ := io.ReadAll(dlDeskRes.Body)
+	_ = dlDeskRes.Body.Close()
+	if dlDeskRes.StatusCode != http.StatusPartialContent || !bytes.Equal(dlDeskChunk, setupPayload[:16]) {
+		t.Fatalf("unexpected Range desktop installer download: status=%d len=%d", dlDeskRes.StatusCode, len(dlDeskChunk))
 	}
 }

@@ -374,19 +374,30 @@ func (s *Server) handleTitlePage(w http.ResponseWriter, r *http.Request) {
 			apkSizeTxt = fmt.Sprintf("%.1f MB", float64(rel.Size)/(1024*1024))
 		}
 	}
+	dRel, hasDesktop, _ := s.inspectDesktopAvailability()
+	var desktopDLURL, desktopSizeTxt string
+	if hasDesktop {
+		desktopDLURL = "/download/auroraplay-setup.exe"
+		if dRel.Size > 0 {
+			desktopSizeTxt = fmt.Sprintf("%.1f MB", float64(dRel.Size)/(1024*1024))
+		}
+	}
 
 	rendered := web.RenderTitleHTML(web.TitleViewData{
-		BrandName:      s.cfg.GetBrandName(),
-		ServerOrigin:   s.requestBaseURL(r),
-		AppVersion:     rel.Version,
-		APKDownloadURL: apkDLURL,
-		APKSizeText:    apkSizeTxt,
-		TelegramBotURL: tgURL,
-		BotUsername:    botUser,
-		Title:          summary,
-		Editions:       editions,
-		Seasons:        seasons,
-		Year:           time.Now().UTC().Format("2006"),
+		BrandName:          s.cfg.GetBrandName(),
+		ServerOrigin:       s.requestBaseURL(r),
+		AppVersion:         rel.Version,
+		APKDownloadURL:     apkDLURL,
+		APKSizeText:        apkSizeTxt,
+		DesktopVersion:     dRel.Version,
+		DesktopDownloadURL: desktopDLURL,
+		DesktopSizeText:    desktopSizeTxt,
+		TelegramBotURL:     tgURL,
+		BotUsername:        botUser,
+		Title:              summary,
+		Editions:           editions,
+		Seasons:            seasons,
+		Year:               time.Now().UTC().Format("2006"),
 	})
 
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")

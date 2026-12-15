@@ -18,11 +18,16 @@ import (
 	tgcrypto "tg-dirl/internal/crypto"
 )
 
-const maxAPKUploadBytes int64 = 256 << 20 // 256 MiB ceiling for streaming APK upload
+const maxAPKUploadBytes int64 = 512 << 20 // 512 MiB ceiling for streaming APK / desktop installer uploads
 
 // AppAPKPublisher optionally mirrors an uploaded local APK into LOG_CHANNEL so Telegram /app sends instantaneously.
 type AppAPKPublisher interface {
 	PublishAPKFromDisk(ctx context.Context, localPath, fileName, version string, size int64) (int, error)
+}
+
+// AppDesktopPublisher optionally mirrors an uploaded Windows desktop installer into LOG_CHANNEL.
+type AppDesktopPublisher interface {
+	PublishDesktopFromDisk(ctx context.Context, localPath, fileName, version string, size int64) (int, error)
 }
 
 // AppReleaseAnnouncer optionally pushes newly published APK releases to Telegram owners or bot users.
@@ -102,27 +107,100 @@ func (s *Server) effectiveAPKFileName(rel config.AppReleaseInfo) string {
 	return tgcrypto.SanitizeFilename(name)
 }
 
+func (s *Server) localDesktopPath() string {
+	dir := strings.TrimSpace(s.cfg.GetDataDir())
+	if dir == "" {
+		return ""
+	}
+	return filepath.Join(dir, "auroraplay-setup.exe")
+}
+
+func (s *Server) inspectDesktopAvailability() (config.AppReleaseInfo, bool, os.FileInfo) {
+	rel := s.cfg.GetDesktopReleaseInfo()
+	p := s.localDesktopPath()
+	if p != "" {
+		if fi, err := os.Stat(p); err == nil && !fi.IsDir() && fi.Size() > 0 {
+			if rel.Size == 0 {
+				rel.Size = fi.Size()
+			}
+			return rel, true, fi
+		}
+	}
+	if rel.MsgID > 0 || rel.URL != "" {
+		return rel, true, nil
+	}
+	return rel, false, nil
+}
+
+func (s *Server) effectiveDesktopFileName(rel config.AppReleaseInfo) string {
+	v := strings.TrimSpace(rel.Version)
+	if v != "" && !strings.EqualFold(v, "1.0.0") {
+		return tgcrypto.SanitizeFilename(fmt.Sprintf("AuroraPlay-Setup-v%s.exe", v))
+	}
+	name := strings.TrimSpace(rel.FileName)
+	if name == "" {
+		return "AuroraPlay-Setup.exe"
+	}
+	return tgcrypto.SanitizeFilename(name)
+}
+
+type releaseBinaryDownloadSpec struct {
+	localPath       string
+	dlName          string
+	mimeType        string
+	rel             config.AppReleaseInfo
+	available       bool
+	notPublishedMsg string
+	unavailableMsg  string
+}
+
 func (s *Server) handleAppAPKDownload(w http.ResponseWriter, r *http.Request) {
+	rel, available, _ := s.inspectAPKAvailability()
+	s.serveReleaseBinaryDownload(w, r, releaseBinaryDownloadSpec{
+		localPath:       s.localAPKPath(),
+		dlName:          s.effectiveAPKFileName(rel),
+		mimeType:        "application/vnd.android.package-archive",
+		rel:             rel,
+		available:       available,
+		notPublishedMsg: "AuroraPlay APK has not been published yet.",
+		unavailableMsg:  "AuroraPlay APK unavailable.",
+	})
+}
+
+func (s *Server) handleDesktopSetupDownload(w http.ResponseWriter, r *http.Request) {
+	rel, available, _ := s.inspectDesktopAvailability()
+	s.serveReleaseBinaryDownload(w, r, releaseBinaryDownloadSpec{
+		localPath:       s.localDesktopPath(),
+		dlName:          s.effectiveDesktopFileName(rel),
+		mimeType:        "application/vnd.microsoft.portable-executable",
+		rel:             rel,
+		available:       available,
+		notPublishedMsg: "AuroraPlay Windows Desktop installer has not been published yet.",
+		unavailableMsg:  "AuroraPlay Windows Desktop installer unavailable.",
+	})
+}
+
+func (s *Server) serveReleaseBinaryDownload(w http.ResponseWriter, r *http.Request, spec releaseBinaryDownloadSpec) {
 	if isPreviewCrawler(r.UserAgent()) {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
 	s.totalRequests.Add(1)
 
-	rel, available, _ := s.inspectAPKAvailability()
-	if !available {
-		writeNoStoreError(w, "AuroraPlay APK has not been published yet.", http.StatusNotFound)
+	if !spec.available {
+		writeNoStoreError(w, spec.notPublishedMsg, http.StatusNotFound)
 		return
 	}
-	dlName := s.effectiveAPKFileName(rel)
+	rel := spec.rel
+	dlName := spec.dlName
 
 	// Tier 1: Serve directly from persistent DATA_DIR disk using Range-capable ServeContent.
-	if localPath := s.localAPKPath(); localPath != "" {
-		if f, err := os.Open(localPath); err == nil {
+	if spec.localPath != "" {
+		if f, err := os.Open(spec.localPath); err == nil {
 			defer f.Close()
 			if fi, stErr := f.Stat(); stErr == nil && !fi.IsDir() && fi.Size() > 0 {
 				h := w.Header()
-				h.Set("Content-Type", "application/vnd.android.package-archive")
+				h.Set("Content-Type", spec.mimeType)
 				h.Set("Content-Disposition", tgcrypto.ContentDisposition("attachment", dlName))
 				h.Set("X-Content-Type-Options", "nosniff")
 				h.Set("Cache-Control", "public, max-age=60, must-revalidate")
@@ -139,8 +217,8 @@ func (s *Server) handleAppAPKDownload(w http.ResponseWriter, r *http.Request) {
 			if errors.Is(err, context.Canceled) {
 				return
 			}
-			s.log.Warn("Failed resolving APK message in LOG_CHANNEL", zap.Int("msg_id", rel.MsgID), zap.Error(err))
-			writeNoStoreError(w, "Failed resolving APK package from storage.", http.StatusBadGateway)
+			s.log.Warn("Failed resolving release artifact in LOG_CHANNEL", zap.Int("msg_id", rel.MsgID), zap.Error(err))
+			writeNoStoreError(w, "Failed resolving package from storage.", http.StatusBadGateway)
 			return
 		}
 		if s.maybeRedirectWorker(w, r, meta, false, false) {
@@ -149,11 +227,11 @@ func (s *Server) handleAppAPKDownload(w http.ResponseWriter, r *http.Request) {
 
 		etag := meta.ETag
 		if etag == "" {
-			etag = fmt.Sprintf(`"tg-apk-%d-%d"`, meta.MsgID, meta.Size)
+			etag = fmt.Sprintf(`"tg-rel-%d-%d"`, meta.MsgID, meta.Size)
 		}
 		h := w.Header()
 		h.Set("Accept-Ranges", "bytes")
-		h.Set("Content-Type", "application/vnd.android.package-archive")
+		h.Set("Content-Type", spec.mimeType)
 		h.Set("Content-Disposition", tgcrypto.ContentDisposition("attachment", dlName))
 		h.Set("ETag", etag)
 		h.Set("Last-Modified", meta.ModTime.UTC().Format(http.TimeFormat))
@@ -204,21 +282,45 @@ func (s *Server) handleAppAPKDownload(w http.ResponseWriter, r *http.Request) {
 		written, sErr := s.streamer.StreamRange(r.Context(), w, meta, br.Start, br.End)
 		s.bytesServed.Add(written)
 		if sErr != nil && !errors.Is(sErr, context.Canceled) {
-			s.log.Warn("APK stream ended with error", zap.Int("msg_id", meta.MsgID), zap.Error(sErr))
+			s.log.Warn("Release package stream ended with error", zap.Int("msg_id", meta.MsgID), zap.Error(sErr))
 		}
 		return
 	}
 
-	// Tier 3: Redirect to external APK URL (GitHub Releases / CDN).
+	// Tier 3: Redirect to external release URL (GitHub Releases / CDN).
 	if rel.URL != "" {
 		http.Redirect(w, r, rel.URL, http.StatusFound)
 		return
 	}
-	writeNoStoreError(w, "AuroraPlay APK unavailable.", http.StatusNotFound)
+	writeNoStoreError(w, spec.unavailableMsg, http.StatusNotFound)
 }
 
 func (s *Server) handleAdminUploadAppRelease(w http.ResponseWriter, r *http.Request) {
+	s.handleAdminUploadReleaseArtifact(w, r, false)
+}
+
+func (s *Server) handleAdminUploadDesktopRelease(w http.ResponseWriter, r *http.Request) {
+	s.handleAdminUploadReleaseArtifact(w, r, true)
+}
+
+func (s *Server) handleAdminUploadReleaseArtifact(w http.ResponseWriter, r *http.Request, isDesktop bool) {
 	finalPath := s.localAPKWritePath()
+	expectedExt := ".apk"
+	magicA, magicB := byte('P'), byte('K')
+	defaultName := "AuroraPlay.apk"
+	formField := "apk"
+	formatNamePrefix := "AuroraPlay-v%s.apk"
+	logLabel := "AuroraPlay APK published via Admin UI"
+	if isDesktop {
+		finalPath = s.localDesktopPath()
+		expectedExt = ".exe"
+		magicA, magicB = byte('M'), byte('Z')
+		defaultName = "AuroraPlay-Setup.exe"
+		formField = "setup"
+		formatNamePrefix = "AuroraPlay-Setup-v%s.exe"
+		logLabel = "AuroraPlay Windows Desktop installer published via Admin UI"
+	}
+
 	if finalPath == "" {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "DATA_DIR is not configured"})
 		return
@@ -231,14 +333,14 @@ func (s *Server) handleAdminUploadAppRelease(w http.ResponseWriter, r *http.Requ
 	r.Body = http.MaxBytesReader(w, r.Body, maxAPKUploadBytes)
 	mr, err := r.MultipartReader()
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Expected multipart/form-data APK upload"})
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Expected multipart/form-data upload"})
 		return
 	}
 
 	var version, releaseNotes, origName, shaHex string
 	var notifyOwners, notifyUsers bool
 	var written int64
-	var apkUploaded bool
+	var fileUploaded bool
 	tmpPath := finalPath + ".tmp"
 	defer func() {
 		if tmpPath != "" {
@@ -268,24 +370,29 @@ func (s *Server) handleAdminUploadAppRelease(w http.ResponseWriter, r *http.Requ
 		case "notify_users":
 			raw, _ := io.ReadAll(io.LimitReader(part, 16))
 			notifyUsers = parseTruthyFormFlag(string(raw))
-		case "apk":
+		case "apk", "setup", "file":
+			if isDesktop && part.FormName() == "apk" {
+				break
+			}
+			if !isDesktop && part.FormName() == "setup" {
+				break
+			}
 			origName = tgcrypto.SanitizeFilename(part.FileName())
-			if !strings.HasSuffix(strings.ToLower(origName), ".apk") {
+			if !strings.HasSuffix(strings.ToLower(origName), expectedExt) {
 				_ = part.Close()
-				writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Uploaded file must have .apk extension"})
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": fmt.Sprintf("Uploaded file must have %s extension", expectedExt)})
 				return
 			}
-			// Read header bytes to confirm ZIP/APK PK magic before writing gigabytes/MB.
 			var hdr [4]byte
 			nHdr, hdrErr := io.ReadFull(part, hdr[:])
 			if hdrErr != nil && !errors.Is(hdrErr, io.ErrUnexpectedEOF) {
 				_ = part.Close()
-				writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Uploaded APK file is empty or unreadable"})
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Uploaded release file is empty or unreadable"})
 				return
 			}
-			if nHdr < 2 || hdr[0] != 'P' || hdr[1] != 'K' {
+			if nHdr < 2 || hdr[0] != magicA || hdr[1] != magicB {
 				_ = part.Close()
-				writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Invalid APK archive header"})
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": fmt.Sprintf("Invalid %s binary signature", expectedExt)})
 				return
 			}
 			out, oErr := os.OpenFile(tmpPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
@@ -316,63 +423,99 @@ func (s *Server) handleAdminUploadAppRelease(w http.ResponseWriter, r *http.Requ
 			}
 			written = int64(nHdr) + nBody
 			shaHex = hex.EncodeToString(hasher.Sum(nil))
-			apkUploaded = true
+			fileUploaded = true
 		}
 		_ = part.Close()
 	}
 
-	if !apkUploaded || written <= 0 {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Missing 'apk' file in multipart upload"})
+	if !fileUploaded || written <= 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": fmt.Sprintf("Missing '%s' file in multipart upload", formField)})
 		return
 	}
 	if err := os.Rename(tmpPath, finalPath); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
-	tmpPath = "" // moved cleanly
+	tmpPath = ""
 
 	if version == "" {
-		version = s.cfg.GetAppReleaseInfo().Version
+		if isDesktop {
+			version = s.cfg.GetDesktopReleaseInfo().Version
+		} else {
+			version = s.cfg.GetAppReleaseInfo().Version
+		}
 	}
 	if origName == "" || origName == "file.bin" {
-		origName = "AuroraPlay.apk"
+		origName = defaultName
 	}
 
-	msgID := s.cfg.GetAppReleaseInfo().MsgID
+	var msgID int
+	if isDesktop {
+		msgID = s.cfg.GetDesktopReleaseInfo().MsgID
+	} else {
+		msgID = s.cfg.GetAppReleaseInfo().MsgID
+	}
 	if s.apkPubFn != nil {
 		dlName := origName
 		if version != "" {
-			dlName = tgcrypto.SanitizeFilename(fmt.Sprintf("AuroraPlay-v%s.apk", version))
+			dlName = tgcrypto.SanitizeFilename(fmt.Sprintf(formatNamePrefix, version))
 		}
-		if syncedID, pubErr := s.apkPubFn.PublishAPKFromDisk(r.Context(), finalPath, dlName, version, written); pubErr != nil {
-			s.log.Warn("Uploaded APK to disk but failed LOG_CHANNEL sync", zap.Error(pubErr))
-		} else if syncedID > 0 {
-			msgID = syncedID
+		if isDesktop {
+			if desktopPub, ok := s.apkPubFn.(AppDesktopPublisher); ok {
+				if syncedID, pubErr := desktopPub.PublishDesktopFromDisk(r.Context(), finalPath, dlName, version, written); pubErr != nil {
+					s.log.Warn("Uploaded desktop setup to disk but failed LOG_CHANNEL sync", zap.Error(pubErr))
+				} else if syncedID > 0 {
+					msgID = syncedID
+				}
+			}
+		} else {
+			if syncedID, pubErr := s.apkPubFn.PublishAPKFromDisk(r.Context(), finalPath, dlName, version, written); pubErr != nil {
+				s.log.Warn("Uploaded APK to disk but failed LOG_CHANNEL sync", zap.Error(pubErr))
+			} else if syncedID > 0 {
+				msgID = syncedID
+			}
 		}
 	}
 
-	patch := config.RuntimePatch{
-		AppVersion:      &version,
-		AppAPKMsgID:     &msgID,
-		AppAPKFileName:  &origName,
-		AppAPKSize:      &written,
-		AppAPKSHA256:    &shaHex,
-		AppReleaseNotes: &releaseNotes,
+	var patch config.RuntimePatch
+	if isDesktop {
+		patch = config.RuntimePatch{
+			DesktopVersion:      &version,
+			DesktopMsgID:        &msgID,
+			DesktopFileName:     &origName,
+			DesktopSize:         &written,
+			DesktopSHA256:       &shaHex,
+			DesktopReleaseNotes: &releaseNotes,
+		}
+	} else {
+		patch = config.RuntimePatch{
+			AppVersion:      &version,
+			AppAPKMsgID:     &msgID,
+			AppAPKFileName:  &origName,
+			AppAPKSize:      &written,
+			AppAPKSHA256:    &shaHex,
+			AppReleaseNotes: &releaseNotes,
+		}
 	}
 	if _, pErr := s.cfg.ApplyRuntimePatch(patch); pErr != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": pErr.Error()})
 		return
 	}
 
-	rel := s.cfg.GetAppReleaseInfo()
+	var rel config.AppReleaseInfo
+	if isDesktop {
+		rel = s.cfg.GetDesktopReleaseInfo()
+	} else {
+		rel = s.cfg.GetAppReleaseInfo()
+	}
 	var telegramAnnounced bool
-	if (notifyOwners || notifyUsers) && s.apkPubFn != nil {
+	if !isDesktop && (notifyOwners || notifyUsers) && s.apkPubFn != nil {
 		if announcer, ok := s.apkPubFn.(AppReleaseAnnouncer); ok {
 			telegramAnnounced = true
 			go announcer.AnnounceAPKRelease(context.Background(), rel, notifyOwners, notifyUsers)
 		}
 	}
-	s.log.Info("AuroraPlay APK published via Admin UI",
+	s.log.Info(logLabel,
 		zap.String("version", rel.Version),
 		zap.Int64("size", rel.Size),
 		zap.Int("log_msg_id", rel.MsgID),

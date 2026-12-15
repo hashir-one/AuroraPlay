@@ -34,4 +34,36 @@
     </div>
     <div id="appApkMetaHint" class="hint" style="margin-top:8px;">Users download via /download/auroraplay.apk, /api/app/info OTA, or /app inside Telegram.</div>
   </div>
+
+  <div class="card" style="margin-top:16px;">
+    <div class="card-title">
+      <span>AuroraPlay Windows Desktop Installer (Website + Desktop OTA Updates)</span>
+      <span id="desktopSetupStatusBadge" class="badge">Not Uploaded</span>
+    </div>
+    <div class="form-grid" style="margin-bottom:12px;">
+      <div class="field">
+        <label for="sDesktopVersion">Desktop Version Label</label>
+        <input id="sDesktopVersion" class="input mono" type="text" maxlength="32" placeholder="1.0.0">
+      </div>
+      <div class="field">
+        <label for="sDesktopMsgId">Telegram LOG_CHANNEL Setup Msg ID</label>
+        <input id="sDesktopMsgId" class="input mono" type="number" min="0" placeholder="0 (auto-filled on Upload)">
+      </div>
+      <div class="field">
+        <label for="sDesktopUrl">External Fallback Setup URL (optional GitHub Release / CDN)</label>
+        <input id="sDesktopUrl" class="input mono" type="url" placeholder="https://...">
+      </div>
+      <div class="field">
+        <label for="sDesktopReleaseNotes">Desktop Release Notes</label>
+        <input id="sDesktopReleaseNotes" class="input" type="text" maxlength="1000" placeholder="e.g. Qt 6 Frosted Pearl Desktop + embedded libmpv">
+      </div>
+    </div>
+
+    <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;padding:14px;border:1px dashed var(--border);border-radius:12px;background:var(--surface-2);">
+      <input id="sDesktopSetupFile" class="input" type="file" accept=".exe,application/vnd.microsoft.portable-executable" style="flex:1;min-width:220px;">
+      <button type="button" class="btn btn-sm" id="saveDesktopMetaBtn">Save Desktop Metadata</button>
+      <button type="button" class="btn btn-primary" id="uploadDesktopBtn">Upload Setup .exe &amp; Telegram</button>
+    </div>
+    <div id="desktopSetupMetaHint" class="hint" style="margin-top:8px;">Users download via /download/auroraplay-setup.exe and update inside AuroraPlay Desktop via /api/app/info.</div>
+  </div>
 </section>

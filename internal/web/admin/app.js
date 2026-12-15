@@ -2129,7 +2129,7 @@
     if ($('sLiveSyncHours')) $('sLiveSyncHours').value = rt.iptv_sync_interval_hours ?? 12;
     if ($('sLiveIncludeUnlisted')) $('sLiveIncludeUnlisted').checked = !!rt.iptv_include_unlisted;
 
-    // Android Release Fields
+    // Android & Desktop Release Fields
     updateReleaseUI({
       version: rt.app_version || '',
       msg_id: rt.app_apk_msg_id || 0,
@@ -2138,6 +2138,15 @@
       size: rt.app_apk_size || 0,
       sha256: rt.app_apk_sha256 || '',
       release_notes: rt.app_release_notes || '',
+    });
+    updateDesktopReleaseUI({
+      version: rt.desktop_version || '',
+      msg_id: rt.desktop_msg_id || 0,
+      url: rt.desktop_url || '',
+      file_name: rt.desktop_file_name || '',
+      size: rt.desktop_size || 0,
+      sha256: rt.desktop_sha256 || '',
+      release_notes: rt.desktop_release_notes || '',
     });
 
     // Boot Summary
@@ -2167,18 +2176,18 @@
     }
   }
 
-  function updateReleaseUI(rel) {
-    if ($('sAppVersion')) $('sAppVersion').value = rel.version || '';
-    if ($('sAppApkMsgId')) $('sAppApkMsgId').value = rel.msg_id ?? 0;
-    if ($('sAppApkUrl')) $('sAppApkUrl').value = rel.url || '';
-    if ($('sAppReleaseNotes')) $('sAppReleaseNotes').value = rel.release_notes || '';
+  function applyArtifactReleaseUI(rel, cfg) {
+    if ($(cfg.verId)) $(cfg.verId).value = rel.version || '';
+    if ($(cfg.msgId)) $(cfg.msgId).value = rel.msg_id ?? 0;
+    if ($(cfg.urlId)) $(cfg.urlId).value = rel.url || '';
+    if ($(cfg.notesId)) $(cfg.notesId).value = rel.release_notes || '';
 
     const ver = rel.version || '';
-    const hasApk = Number(rel.size || 0) > 0 || Number(rel.msg_id || 0) > 0 || !!(rel.url || '').trim();
-    if ($('navBadgeApk')) $('navBadgeApk').textContent = ver ? `v${ver}` : 'APK';
-    const badge = $('appApkStatusBadge');
+    const hasFile = Number(rel.size || 0) > 0 || Number(rel.msg_id || 0) > 0 || !!(rel.url || '').trim();
+    if (cfg.navId && $(cfg.navId)) $(cfg.navId).textContent = ver ? `v${ver}` : cfg.navFallback;
+    const badge = $(cfg.badgeId);
     if (badge) {
-      if (hasApk) {
+      if (hasFile) {
         const parts = [ver ? `v${ver}` : 'Uploaded'];
         if (rel.size) parts.push(fmtBytes(rel.size));
         badge.textContent = parts.join(' • ');
@@ -2188,16 +2197,40 @@
         badge.className = 'badge';
       }
     }
-    if ($('appApkMetaHint')) {
+    if ($(cfg.hintId)) {
       const info = [];
       if (rel.file_name) info.push(`File: ${rel.file_name}`);
       if (rel.size) info.push(`Size: ${fmtBytes(rel.size)}`);
       if (rel.msg_id) info.push(`Msg ID: ${rel.msg_id}`);
       if (rel.sha256) info.push(`SHA256: ${String(rel.sha256).slice(0, 12)}...`);
-      $('appApkMetaHint').textContent = info.length
-        ? info.join(' • ')
-        : 'Users download via /download/auroraplay.apk, /api/app/info OTA, or /app inside Telegram.';
+      $(cfg.hintId).textContent = info.length ? info.join(' • ') : cfg.emptyHint;
     }
+  }
+
+  function updateReleaseUI(rel) {
+    applyArtifactReleaseUI(rel, {
+      verId: 'sAppVersion',
+      msgId: 'sAppApkMsgId',
+      urlId: 'sAppApkUrl',
+      notesId: 'sAppReleaseNotes',
+      navId: 'navBadgeApk',
+      navFallback: 'APK',
+      badgeId: 'appApkStatusBadge',
+      hintId: 'appApkMetaHint',
+      emptyHint: 'Users download via /download/auroraplay.apk, /api/app/info OTA, or /app inside Telegram.',
+    });
+  }
+
+  function updateDesktopReleaseUI(rel) {
+    applyArtifactReleaseUI(rel, {
+      verId: 'sDesktopVersion',
+      msgId: 'sDesktopMsgId',
+      urlId: 'sDesktopUrl',
+      notesId: 'sDesktopReleaseNotes',
+      badgeId: 'desktopSetupStatusBadge',
+      hintId: 'desktopSetupMetaHint',
+      emptyHint: 'Users download via /download/auroraplay-setup.exe and update inside AuroraPlay Desktop via /api/app/info.',
+    });
   }
 
   async function loadSettings() {
@@ -2996,6 +3029,55 @@
         showToast(`APK published (v${res.release?.version || 'latest'})!`);
       } catch (err) {
         showToast(`APK upload: ${err.message}`);
+      }
+    });
+
+    // Windows Desktop Releases
+    $('saveDesktopMetaBtn')?.addEventListener('click', async () => {
+      try {
+        const res = await api(`${ADMIN_BASE}/api/settings`, {
+          method: 'PUT',
+          body: JSON.stringify({
+            desktop_version: ($('sDesktopVersion')?.value || '').trim(),
+            desktop_msg_id: parseInt($('sDesktopMsgId')?.value || '0', 10) || 0,
+            desktop_url: ($('sDesktopUrl')?.value || '').trim(),
+            desktop_release_notes: ($('sDesktopReleaseNotes')?.value || '').trim(),
+          }),
+        });
+        const rt = res.runtime || {};
+        updateDesktopReleaseUI({
+          version: rt.desktop_version || '',
+          msg_id: rt.desktop_msg_id || 0,
+          url: rt.desktop_url || '',
+          file_name: rt.desktop_file_name || '',
+          size: rt.desktop_size || 0,
+          sha256: rt.desktop_sha256 || '',
+          release_notes: rt.desktop_release_notes || '',
+        });
+        showToast('Desktop release metadata saved!');
+      } catch (err) {
+        showToast(err.message);
+      }
+    });
+
+    $('uploadDesktopBtn')?.addEventListener('click', async () => {
+      const inp = $('sDesktopSetupFile');
+      if (!inp || !inp.files || !inp.files.length) {
+        showToast('Choose an .exe installer first');
+        return;
+      }
+      const fd = new FormData();
+      fd.append('version', ($('sDesktopVersion')?.value || '').trim());
+      fd.append('release_notes', ($('sDesktopReleaseNotes')?.value || '').trim());
+      fd.append('setup', inp.files[0]);
+      try {
+        showToast('Uploading Windows installer to server & Telegram...');
+        const res = await api(`${ADMIN_BASE}/api/desktop-release`, { method: 'POST', body: fd });
+        inp.value = '';
+        if (res.release) updateDesktopReleaseUI(res.release);
+        showToast(`Desktop setup published (v${res.release?.version || 'latest'})!`);
+      } catch (err) {
+        showToast(`Desktop upload: ${err.message}`);
       }
     });
 

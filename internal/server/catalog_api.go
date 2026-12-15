@@ -183,17 +183,27 @@ func (s *Server) handleAppInfo(w http.ResponseWriter, r *http.Request) {
 	if available {
 		apkDownloadURL = s.requestBaseURL(r) + "/download/auroraplay.apk"
 	}
+	dRel, dAvailable, _ := s.inspectDesktopAvailability()
+	var desktopDownloadURL string
+	if dAvailable {
+		desktopDownloadURL = s.requestBaseURL(r) + "/download/auroraplay-setup.exe"
+	}
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":               true,
-		"brand_name":       s.cfg.GetBrandName(),
-		"live_tv_enabled":  s.cfg.IsLiveTVEnabled() && s.iptv != nil,
-		"signup_enabled":   s.cfg.IsAppSignupEnabled() && s.appDB != nil,
-		"app_version":      rel.Version,
-		"apk_download_url": apkDownloadURL,
-		"apk_size":         rel.Size,
-		"apk_sha256":       rel.SHA256,
-		"release_notes":    rel.ReleaseNotes,
+		"ok":                    true,
+		"brand_name":            s.cfg.GetBrandName(),
+		"live_tv_enabled":       s.cfg.IsLiveTVEnabled() && s.iptv != nil,
+		"signup_enabled":        s.cfg.IsAppSignupEnabled() && s.appDB != nil,
+		"app_version":           rel.Version,
+		"apk_download_url":      apkDownloadURL,
+		"apk_size":              rel.Size,
+		"apk_sha256":            rel.SHA256,
+		"release_notes":         rel.ReleaseNotes,
+		"desktop_version":       dRel.Version,
+		"desktop_download_url":  desktopDownloadURL,
+		"desktop_size":          dRel.Size,
+		"desktop_sha256":        dRel.SHA256,
+		"desktop_release_notes": dRel.ReleaseNotes,
 	})
 }
 
