@@ -18,10 +18,12 @@ import (
 	"github.com/gotd/td/telegram/message/styling"
 	"github.com/gotd/td/telegram/uploader"
 	"github.com/gotd/td/tg"
+	"github.com/gotd/td/tgerr"
 	"go.uber.org/zap"
 
 	"tg-dirl/internal/config"
 	tgcrypto "tg-dirl/internal/crypto"
+	"tg-dirl/internal/db"
 	tginternal "tg-dirl/internal/tg"
 )
 
@@ -564,4 +566,114 @@ func fileSHA256Hex(path string) (string, error) {
 		return "", err
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+func selectReleaseAnnounceTargets(cfg *config.Config, targets []db.UserTarget, notifyOwners, broadcastUsers bool) []db.UserTarget {
+	if len(targets) == 0 || (!notifyOwners && !broadcastUsers) {
+		return nil
+	}
+	seen := make(map[int64]struct{}, len(targets))
+	out := make([]db.UserTarget, 0, len(targets))
+	for _, target := range targets {
+		if target.UserID <= 0 || target.AccessHash == 0 {
+			continue
+		}
+		if !broadcastUsers && !(notifyOwners && cfg != nil && cfg.IsOwner(target.UserID)) {
+			continue
+		}
+		if _, dup := seen[target.UserID]; dup {
+			continue
+		}
+		seen[target.UserID] = struct{}{}
+		out = append(out, target)
+	}
+	return out
+}
+
+// AnnounceAPKRelease pushes the newly published APK release card and document via MTProto
+// to bot owners and/or all active Telegram bot users recorded in PostgreSQL.
+func (h *Handler) AnnounceAPKRelease(_ context.Context, rel config.AppReleaseInfo, notifyOwners, broadcastUsers bool) {
+	if h == nil || h.pool == nil || h.db == nil || (!notifyOwners && !broadcastUsers) {
+		return
+	}
+	if !h.broadcasting.CompareAndSwap(false, true) {
+		h.log.Warn("Skipping APK release announcement; a Telegram broadcast is already in progress")
+		return
+	}
+	defer h.broadcasting.Store(false)
+
+	primary := h.pool.Primary()
+	if primary == nil || primary.API == nil {
+		return
+	}
+
+	listCtx, cancelList := context.WithTimeout(context.Background(), 15*time.Second)
+	rawTargets, err := h.db.ListBroadcastTargets(listCtx)
+	cancelList()
+	if err != nil {
+		h.log.Warn("Failed loading Telegram targets for APK announcement", zap.Error(err))
+		return
+	}
+	targets := selectReleaseAnnounceTargets(h.cfg, rawTargets, notifyOwners, broadcastUsers)
+	if len(targets) == 0 {
+		return
+	}
+
+	var doc *tg.Document
+	if rel.MsgID > 0 {
+		docCtx, docCancel := context.WithTimeout(context.Background(), 12*time.Second)
+		doc, _ = h.lookupLogChannelDocument(docCtx, rel.MsgID)
+		docCancel()
+		if doc != nil && rel.Size == 0 {
+			rel.Size = doc.Size
+		}
+	}
+
+	opts, kb := h.buildAppDownloadReply(rel)
+	var sent, failed int
+	for _, target := range targets {
+		peer := &tg.InputPeerUser{UserID: target.UserID, AccessHash: target.AccessHash}
+		for {
+			sCtx, sCancel := context.WithTimeout(context.Background(), 20*time.Second)
+			b := message.NewSender(primary.API).To(peer).NoWebpage()
+			if kb != nil {
+				b = b.Markup(kb)
+			}
+			var sErr error
+			if doc != nil {
+				loc := &tg.InputDocument{
+					ID:            doc.ID,
+					AccessHash:    doc.AccessHash,
+					FileReference: doc.FileReference,
+				}
+				_, sErr = b.Document(sCtx, loc, opts...)
+			} else {
+				_, sErr = b.StyledText(sCtx, opts...)
+			}
+			sCancel()
+
+			if sErr == nil {
+				sent++
+				break
+			}
+			if d, isWait := tgerr.AsFloodWait(sErr); isWait {
+				time.Sleep(d + time.Second)
+				continue
+			}
+			if tgerr.Is(sErr, "USER_IS_BLOCKED", "INPUT_USER_DEACTIVATED", "PEER_ID_INVALID") {
+				mCtx, mCancel := context.WithTimeout(context.Background(), 3*time.Second)
+				_ = h.db.MarkUserBlocked(mCtx, target.UserID, true)
+				mCancel()
+			}
+			failed++
+			break
+		}
+		time.Sleep(80 * time.Millisecond)
+	}
+	h.log.Info("Telegram APK release announcement finished",
+		zap.String("version", rel.Version),
+		zap.Int("sent", sent),
+		zap.Int("failed", failed),
+		zap.Bool("broadcast_users", broadcastUsers),
+	)
 }

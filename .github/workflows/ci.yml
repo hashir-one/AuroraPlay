@@ -115,6 +115,7 @@ jobs:
 
           go build -trimpath -ldflags="${LDFLAGS}" -o bin/tg-dirl ./cmd/bot
           go build -trimpath -ldflags="-s -w" -o bin/addbots ./cmd/addbots
+          go build -trimpath -ldflags="-s -w" -o bin/deploy ./cmd/deploy
 
           ls -lh bin/
           file bin/*

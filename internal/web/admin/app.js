@@ -2984,6 +2984,9 @@
       const fd = new FormData();
       fd.append('version', ($('sAppVersion')?.value || '').trim());
       fd.append('release_notes', ($('sAppReleaseNotes')?.value || '').trim());
+      if ($('sAppNotifyUsers')?.checked) {
+        fd.append('notify_users', 'true');
+      }
       fd.append('apk', inp.files[0]);
       try {
         showToast('Uploading APK to server & Telegram...');

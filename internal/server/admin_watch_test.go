@@ -617,11 +617,24 @@ func (f fakePublicCatalogProvider) PublicUpdates(context.Context, int) ([]db.Cat
 }
 
 type fakeAPKPub struct {
-	msgID int
+	msgID        int
+	announceDone chan struct{}
+	announcedVer string
+	ownersNotif  bool
+	usersNotif   bool
 }
 
 func (f *fakeAPKPub) PublishAPKFromDisk(_ context.Context, _, _, _ string, _ int64) (int, error) {
 	return f.msgID, nil
+}
+
+func (f *fakeAPKPub) AnnounceAPKRelease(_ context.Context, rel config.AppReleaseInfo, notifyOwners, broadcastUsers bool) {
+	f.announcedVer = rel.Version
+	f.ownersNotif = notifyOwners
+	f.usersNotif = broadcastUsers
+	if f.announceDone != nil {
+		close(f.announceDone)
+	}
 }
 
 func TestDynamicSSOAndStealthAdminPanel(t *testing.T) {
@@ -751,7 +764,8 @@ func TestAuroraPlayPublicHomeAndAPKDelivery(t *testing.T) {
 		},
 	})
 	srv.AttachBotUsernameFn(func() string { return "AuroraPlayTestBot" })
-	srv.AttachAPKPublisher(&fakeAPKPub{msgID: 9012})
+	apkPub := &fakeAPKPub{msgID: 9012, announceDone: make(chan struct{})}
+	srv.AttachAPKPublisher(apkPub)
 
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
@@ -773,6 +787,8 @@ func TestAuroraPlayPublicHomeAndAPKDelivery(t *testing.T) {
 	mw := multipart.NewWriter(&formBuf)
 	_ = mw.WriteField("version", "1.0.5")
 	_ = mw.WriteField("release_notes", "Obsidian Gold release build")
+	_ = mw.WriteField("notify_owners", "true")
+	_ = mw.WriteField("notify_users", "true")
 	fw, _ := mw.CreateFormFile("apk", "AuroraPlay-release.apk")
 	_, _ = fw.Write(apkPayload)
 	_ = mw.Close()
@@ -787,8 +803,16 @@ func TestAuroraPlayPublicHomeAndAPKDelivery(t *testing.T) {
 	}
 	upBody, _ := io.ReadAll(upRes.Body)
 	_ = upRes.Body.Close()
-	if upRes.StatusCode != http.StatusOK || !strings.Contains(string(upBody), `"msg_id":9012`) {
+	if upRes.StatusCode != http.StatusOK || !strings.Contains(string(upBody), `"msg_id":9012`) || !strings.Contains(string(upBody), `"telegram_announced":true`) {
 		t.Fatalf("APK upload failed: status=%d body=%s", upRes.StatusCode, string(upBody))
+	}
+	select {
+	case <-apkPub.announceDone:
+		if apkPub.announcedVer != "1.0.5" || !apkPub.ownersNotif || !apkPub.usersNotif {
+			t.Fatalf("unexpected AnnounceAPKRelease payload: ver=%q owners=%v users=%v", apkPub.announcedVer, apkPub.ownersNotif, apkPub.usersNotif)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatalf("timed out waiting for async Telegram release announcement")
 	}
 	if _, statErr := os.Stat(filepath.Join(tmpDir, "auroraplay.apk")); statErr != nil {
 		t.Fatalf("expected saved auroraplay.apk in DataDir: %v", statErr)

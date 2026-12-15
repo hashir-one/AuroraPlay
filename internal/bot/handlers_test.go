@@ -379,3 +379,25 @@ func TestCatalogSearchReplyLinksSwitcherAndDownloadAppButton(t *testing.T) {
 		t.Fatalf("expected Download App callback on miss reply, got %q", string(appCB.Data))
 	}
 }
+
+func TestSelectReleaseAnnounceTargetsFiltersOwnersAndDedupes(t *testing.T) {
+	cfg := &config.Config{OwnerIDs: map[int64]struct{}{100: {}}}
+	targets := []db.UserTarget{
+		{UserID: 100, AccessHash: 111},
+		{UserID: 100, AccessHash: 111},
+		{UserID: 200, AccessHash: 222},
+		{UserID: 300, AccessHash: 0},
+	}
+
+	if got := selectReleaseAnnounceTargets(cfg, targets, false, false); len(got) != 0 {
+		t.Fatalf("expected 0 targets when flags are false, got %+v", got)
+	}
+	ownersOnly := selectReleaseAnnounceTargets(cfg, targets, true, false)
+	if len(ownersOnly) != 1 || ownersOnly[0].UserID != 100 {
+		t.Fatalf("expected only owner target 100, got %+v", ownersOnly)
+	}
+	allUsers := selectReleaseAnnounceTargets(cfg, targets, false, true)
+	if len(allUsers) != 2 || allUsers[0].UserID != 100 || allUsers[1].UserID != 200 {
+		t.Fatalf("expected deduplicated valid-hash users [100, 200], got %+v", allUsers)
+	}
+}

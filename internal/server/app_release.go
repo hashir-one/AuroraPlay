@@ -25,6 +25,20 @@ type AppAPKPublisher interface {
 	PublishAPKFromDisk(ctx context.Context, localPath, fileName, version string, size int64) (int, error)
 }
 
+// AppReleaseAnnouncer optionally pushes newly published APK releases to Telegram owners or bot users.
+type AppReleaseAnnouncer interface {
+	AnnounceAPKRelease(ctx context.Context, rel config.AppReleaseInfo, notifyOwners, broadcastUsers bool)
+}
+
+func parseTruthyFormFlag(raw string) bool {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "1", "true", "yes", "on":
+		return true
+	default:
+		return false
+	}
+}
+
 // AttachBotUsernameFn supplies the primary Telegram bot @username for website deep-links.
 func (s *Server) AttachBotUsernameFn(fn func() string) {
 	s.botUserFn = fn
@@ -222,6 +236,7 @@ func (s *Server) handleAdminUploadAppRelease(w http.ResponseWriter, r *http.Requ
 	}
 
 	var version, releaseNotes, origName, shaHex string
+	var notifyOwners, notifyUsers bool
 	var written int64
 	var apkUploaded bool
 	tmpPath := finalPath + ".tmp"
@@ -247,6 +262,12 @@ func (s *Server) handleAdminUploadAppRelease(w http.ResponseWriter, r *http.Requ
 		case "release_notes":
 			raw, _ := io.ReadAll(io.LimitReader(part, 2048))
 			releaseNotes = strings.TrimSpace(string(raw))
+		case "notify_owners":
+			raw, _ := io.ReadAll(io.LimitReader(part, 16))
+			notifyOwners = parseTruthyFormFlag(string(raw))
+		case "notify_users":
+			raw, _ := io.ReadAll(io.LimitReader(part, 16))
+			notifyUsers = parseTruthyFormFlag(string(raw))
 		case "apk":
 			origName = tgcrypto.SanitizeFilename(part.FileName())
 			if !strings.HasSuffix(strings.ToLower(origName), ".apk") {
@@ -344,13 +365,23 @@ func (s *Server) handleAdminUploadAppRelease(w http.ResponseWriter, r *http.Requ
 	}
 
 	rel := s.cfg.GetAppReleaseInfo()
+	var telegramAnnounced bool
+	if (notifyOwners || notifyUsers) && s.apkPubFn != nil {
+		if announcer, ok := s.apkPubFn.(AppReleaseAnnouncer); ok {
+			telegramAnnounced = true
+			go announcer.AnnounceAPKRelease(context.Background(), rel, notifyOwners, notifyUsers)
+		}
+	}
 	s.log.Info("AuroraPlay APK published via Admin UI",
 		zap.String("version", rel.Version),
 		zap.Int64("size", rel.Size),
 		zap.Int("log_msg_id", rel.MsgID),
+		zap.Bool("notify_owners", notifyOwners),
+		zap.Bool("notify_users", notifyUsers),
 	)
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":      true,
-		"release": rel,
+		"ok":                 true,
+		"release":            rel,
+		"telegram_announced": telegramAnnounced,
 	})
 }

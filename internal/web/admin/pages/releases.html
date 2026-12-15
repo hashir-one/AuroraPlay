@@ -25,6 +25,10 @@
 
     <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;padding:14px;border:1px dashed var(--border);border-radius:12px;background:var(--surface-2);">
       <input id="sAppApkFile" class="input" type="file" accept=".apk,application/vnd.android.package-archive" style="flex:1;min-width:220px;">
+      <label style="display:inline-flex;align-items:center;gap:6px;font-size:.82rem;color:var(--text-2);cursor:pointer;">
+        <input id="sAppNotifyUsers" type="checkbox">
+        <span>Broadcast APK to Telegram users</span>
+      </label>
       <button type="button" class="btn btn-sm" id="saveReleaseMetaBtn">Save Metadata Only</button>
       <button type="button" class="btn btn-primary" id="uploadApkBtn">Upload APK to Server &amp; Telegram</button>
     </div>
