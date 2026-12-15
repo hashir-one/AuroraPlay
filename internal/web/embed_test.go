@@ -278,6 +278,7 @@ func TestRenderTitleAndUpgradedHomeWatchTemplates(t *testing.T) {
 		`android-chooser`,
 		`.plyr--fullscreen-active video`,
 		`max-height: 100dvh !important`,
+		`.app-promo-actions .btn`,
 	} {
 		if !strings.Contains(watchHTML, want) {
 			t.Fatalf("expected %q in upgraded watch.html", want)
