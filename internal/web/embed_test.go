@@ -276,6 +276,8 @@ func TestRenderTitleAndUpgradedHomeWatchTemplates(t *testing.T) {
 		`href="/m3u/tok/Movie.2024.1080p.m3u"`,
 		`vlc-x-callback://`,
 		`android-chooser`,
+		`.plyr--fullscreen-active video`,
+		`max-height: 100dvh !important`,
 	} {
 		if !strings.Contains(watchHTML, want) {
 			t.Fatalf("expected %q in upgraded watch.html", want)

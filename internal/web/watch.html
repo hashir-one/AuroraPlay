@@ -264,6 +264,28 @@
       background: #000;
     }
     body.theater .player-wrap video { max-height: min(82dvh, 880px); }
+    .player-wrap .plyr--fullscreen-active,
+    .player-wrap .plyr--fullscreen,
+    .player-wrap :fullscreen,
+    .player-wrap :-webkit-full-screen {
+      width: 100% !important;
+      height: 100% !important;
+      max-height: none !important;
+      border-radius: 0 !important;
+    }
+    .player-wrap .plyr--fullscreen-active video,
+    .player-wrap .plyr--fullscreen-active .plyr__video-wrapper,
+    .player-wrap .plyr--fullscreen video,
+    .player-wrap .plyr--fullscreen .plyr__video-wrapper,
+    .player-wrap :fullscreen video,
+    .player-wrap :fullscreen .plyr__video-wrapper,
+    .player-wrap :-webkit-full-screen video,
+    .player-wrap video:fullscreen {
+      width: 100% !important;
+      height: 100% !important;
+      max-height: 100dvh !important;
+      object-fit: contain;
+    }
     .plyr--video { border-radius: 0; }
     .plyr--video .plyr__control--overlaid {
       background: rgba(12, 10, 6, 0.78);
