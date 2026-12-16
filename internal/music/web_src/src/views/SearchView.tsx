@@ -1,11 +1,22 @@
 import { useEffect, useState } from 'react'
-import { Search, Trash2, X } from 'lucide-react'
+import { Compass, Disc3, Flame, Headphones, Music2, Radio, Search, Sparkles, Trash2, X } from 'lucide-react'
 import { SongRow } from '../components/SongRow'
 import { useAuth } from '../context/AuthContext'
 import type { Album, ArtistRef, CatalogPlaylist, Song } from '../types'
 import { getBestImage, musicApi } from '../utils/api'
 
 type SearchFilter = 'all' | 'songs' | 'albums' | 'artists' | 'playlists'
+
+const DISCOVERY_MOODS = [
+  { label: 'Bollywood Hits', query: 'Arijit Singh', grad: 'linear-gradient(135deg, rgba(212,175,55,0.28), rgba(244,63,94,0.18))', icon: Flame },
+  { label: 'Malayalam Melodies', query: 'Malayalam Hits', grad: 'linear-gradient(135deg, rgba(52,211,153,0.25), rgba(56,189,248,0.18))', icon: Music2 },
+  { label: 'Tamil Chartbusters', query: 'Anirudh Ravichander', grad: 'linear-gradient(135deg, rgba(168,85,247,0.26), rgba(236,72,153,0.18))', icon: Sparkles },
+  { label: 'Hindi 90s Gold', query: '90s Hindi Romantic', grad: 'linear-gradient(135deg, rgba(245,158,11,0.26), rgba(212,175,55,0.18))', icon: Disc3 },
+  { label: 'Punjabi Anthems', query: 'Diljit Dosanjh', grad: 'linear-gradient(135deg, rgba(239,68,68,0.24), rgba(245,158,11,0.18))', icon: Radio },
+  { label: 'Lo-Fi & Chill', query: 'Lofi Hindi', grad: 'linear-gradient(135deg, rgba(56,189,248,0.25), rgba(99,102,241,0.18))', icon: Headphones },
+  { label: 'Workout & Bass', query: 'Bollywood Party', grad: 'linear-gradient(135deg, rgba(16,185,129,0.24), rgba(212,175,55,0.18))', icon: Compass },
+  { label: 'Late Night Drive', query: 'Midnight Sufi', grad: 'linear-gradient(135deg, rgba(59,130,246,0.24), rgba(147,51,234,0.18))', icon: Sparkles },
+]
 
 export function SearchView({
   initialQuery,
@@ -61,9 +72,9 @@ export function SearchView({
   }, [query, filter, isAuthenticated])
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 18, minWidth: 0 }}>
       {/* Search Bar */}
-      <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap', minWidth: 0 }}>
+      <div style={{ display: 'flex', gap: 10, alignItems: 'center', minWidth: 0 }}>
         <div
           className="glass-panel"
           style={{
@@ -78,7 +89,7 @@ export function SearchView({
             borderColor: 'var(--border-gold)',
           }}
         >
-          <Search size={17} color="var(--gold)" />
+          <Search size={17} color="var(--gold)" style={{ flexShrink: 0 }} />
           <input
             autoFocus
             type="text"
@@ -97,8 +108,8 @@ export function SearchView({
           />
           {query && (
             <button
-              className="btn-glass"
-              style={{ padding: 4, border: 'none', background: 'transparent' }}
+              className="btn-icon-plain"
+              style={{ padding: 4 }}
               onClick={() => setQuery('')}
               aria-label="Clear search"
             >
@@ -122,14 +133,14 @@ export function SearchView({
         ))}
       </div>
 
-      {/* Recent Search History Chips */}
+      {/* Recent Search History Chips (non-clipping wrap on 390px) */}
       {!query.trim() && recent.length > 0 && (
-        <section>
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 10 }}>
+        <section style={{ minWidth: 0 }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, marginBottom: 10 }}>
             <h3 style={{ margin: 0, fontSize: 15, fontWeight: 700 }}>Recent Searches</h3>
             <button
               className="btn-glass"
-              style={{ padding: '5px 10px', fontSize: 11 }}
+              style={{ padding: '5px 11px', fontSize: 11.5, flexShrink: 0 }}
               onClick={async () => {
                 await musicApi.clearSearchHistory()
                 setRecent([])
@@ -157,6 +168,31 @@ export function SearchView({
                 />
               </div>
             ))}
+          </div>
+        </section>
+      )}
+
+      {/* Spotify-style Browse Moods & Languages Discovery Grid when search query is empty */}
+      {!query.trim() && (
+        <section style={{ minWidth: 0 }}>
+          <h2 style={{ margin: '4px 0 12px 0', fontSize: 18, fontWeight: 700 }}>Browse All</h2>
+          <div className="browse-grid">
+            {DISCOVERY_MOODS.map((m) => {
+              const Icon = m.icon
+              return (
+                <button
+                  key={m.label}
+                  className="browse-tile"
+                  style={{ background: m.grad }}
+                  onClick={() => setQuery(m.query)}
+                >
+                  <span style={{ fontWeight: 800, fontSize: 14.5, textAlign: 'left', zIndex: 1 }}>{m.label}</span>
+                  <span className="browse-tile-icon" aria-hidden="true">
+                    <Icon size={24} />
+                  </span>
+                </button>
+              )
+            })}
           </div>
         </section>
       )}

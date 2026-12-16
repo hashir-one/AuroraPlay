@@ -1,11 +1,20 @@
 import { useEffect, useState } from 'react'
-import { ArrowDown, ArrowUp, Ban, Check, Download, Edit3, Play, Shuffle, Trash2, UserPlus } from 'lucide-react'
+import { ArrowDown, ArrowUp, Ban, Check, Download, Edit3, ListEnd, Play, Shuffle, Trash2, UserPlus } from 'lucide-react'
 import { PlaylistCoverCollage } from '../components/PlaylistCoverCollage'
 import { SongRow } from '../components/SongRow'
 import { usePlayer } from '../context/PlayerContext'
 import type { Album, Artist, CatalogPlaylist, Song, UserPlaylist } from '../types'
 import { getBestImage, musicApi } from '../utils/api'
 import { saveSongOffline } from '../utils/offlineDb'
+
+function formatTotalRuntime(songs: Song[]): string {
+  const sec = songs.reduce((sum, s) => sum + (s.duration || 0), 0)
+  const mins = Math.floor(sec / 60)
+  if (mins >= 60) {
+    return `${Math.floor(mins / 60)} hr ${mins % 60} min`
+  }
+  return `${Math.max(1, mins)} min`
+}
 
 interface DetailViewProps {
   kind: 'album' | 'artist' | 'catalog-playlist' | 'my-playlist'
@@ -14,7 +23,7 @@ interface DetailViewProps {
 }
 
 export function DetailView({ kind, id, onNavigate }: DetailViewProps) {
-  const { playSong, refreshPlaylists, refreshOfflineIds, showToast } = usePlayer()
+  const { playSong, addToQueue, refreshPlaylists, refreshOfflineIds, showToast } = usePlayer()
   const [album, setAlbum] = useState<Album | null>(null)
   const [artist, setArtist] = useState<Artist | null>(null)
   const [catPl, setCatPl] = useState<CatalogPlaylist | null>(null)
@@ -227,21 +236,38 @@ export function DetailView({ kind, id, onNavigate }: DetailViewProps) {
           )}
           <div style={{ fontSize: 13, color: 'var(--muted)' }}>
             {desc ? `${desc} · ` : ''}
-            {songs.length} tracks
+            {songs.length} tracks{songs.length > 0 ? ` · ${formatTotalRuntime(songs)}` : ''}
           </div>
 
           <div style={{ display: 'flex', gap: 8, marginTop: 14, flexWrap: 'wrap' }}>
             {songs.length > 0 && (
               <>
-                <button className="btn-gold" style={{ padding: '9px 18px', fontSize: 13 }} onClick={() => playSong(songs[0], { queue: songs })}>
+                <button
+                  className="btn-gold"
+                  style={{ padding: '9px 18px', fontSize: 13 }}
+                  onClick={() => playSong(songs[0], { queue: songs, contextLabel: title })}
+                >
                   <Play size={15} fill="currentColor" /> Play All
                 </button>
                 <button
                   className="btn-glass"
                   style={{ padding: '9px 14px', fontSize: 13 }}
-                  onClick={() => playSong(songs[Math.floor(Math.random() * songs.length)], { queue: [...songs].sort(() => Math.random() - 0.5) })}
+                  onClick={() => {
+                    const shuffled = [...songs].sort(() => Math.random() - 0.5)
+                    playSong(shuffled[0], { queue: shuffled, contextLabel: `${title} · Shuffled` })
+                  }}
                 >
                   <Shuffle size={15} /> Shuffle
+                </button>
+                <button
+                  className="btn-glass"
+                  style={{ padding: '9px 14px', fontSize: 13 }}
+                  onClick={() => {
+                    songs.forEach((s) => addToQueue(s))
+                    showToast(`Queued ${songs.length} tracks`)
+                  }}
+                >
+                  <ListEnd size={15} /> Queue All
                 </button>
                 <button
                   className="btn-glass"

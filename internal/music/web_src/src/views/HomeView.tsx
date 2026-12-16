@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
-import { BarChart3, Clock, Play, RefreshCw, Sparkles } from 'lucide-react'
+import { BarChart3, Clock, Flame, Heart, Play, RefreshCw, Sparkles, TrendingUp } from 'lucide-react'
+import { MediaShelf } from '../components/MediaShelf'
 import { PlaylistCoverCollage } from '../components/PlaylistCoverCollage'
 import { SongRow } from '../components/SongRow'
 import { useAuth } from '../context/AuthContext'
@@ -7,10 +8,13 @@ import { usePlayer } from '../context/PlayerContext'
 import type { HomeFeed } from '../types'
 import { formatDuration, getBestImage, getPrimaryArtistLine, musicApi } from '../utils/api'
 
+type HomeTab = 'all' | 'mixes' | 'charts' | 'trending'
+
 export function HomeView({ onNavigate }: { onNavigate: (hash: string) => void }) {
   const { isAuthenticated, activeProfile, setAuthModalOpen } = useAuth()
-  const { playSong } = usePlayer()
+  const { playSong, userPlaylists } = usePlayer()
   const [feed, setFeed] = useState<HomeFeed | null>(null)
+  const [tab, setTab] = useState<HomeTab>('all')
   const [loading, setLoading] = useState(false)
   const [err, setErr] = useState('')
 
@@ -46,26 +50,53 @@ export function HomeView({ onNavigate }: { onNavigate: (hash: string) => void })
     )
   }
 
+  const resumeSong = feed?.continue_listening?.song
+  const resumePos = feed?.continue_listening?.position_sec || 0
+  const resumePct = resumeSong?.duration ? Math.min(100, Math.round((resumePos / Math.max(1, resumeSong.duration)) * 100)) : 0
+
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 26 }}>
-      {/* Hero Greeting + Actions */}
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 12 }}>
-        <div>
-          <h1 style={{ margin: 0, fontSize: 26, fontWeight: 800, letterSpacing: '-0.02em' }}>
-            {feed?.greeting || `Welcome, ${activeProfile?.name || 'Listener'}`}
-          </h1>
-          <div style={{ fontSize: 13, color: 'var(--muted)', marginTop: 2 }}>
-            {activeProfile ? `Profile: ${activeProfile.name} · ` : ''}Personalized mixes, charts &amp; endless Radio
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 22 }}>
+      {/* Hero Greeting + Filter Chips */}
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
+          <div>
+            <h1 style={{ margin: 0, fontSize: 25, fontWeight: 800, letterSpacing: '-0.02em' }}>
+              {feed?.greeting || `Welcome, ${activeProfile?.name || 'Listener'}`}
+            </h1>
+            <div style={{ fontSize: 13, color: 'var(--muted)', marginTop: 2 }}>
+              {activeProfile ? `Profile: ${activeProfile.name} · ` : ''}Personalized mixes, charts &amp; endless Radio
+            </div>
+          </div>
+
+          <div style={{ display: 'flex', gap: 8 }}>
+            <button className="btn-glass" style={{ padding: '7px 12px', fontSize: 12 }} onClick={() => onNavigate('#/analytics')}>
+              <BarChart3 size={14} color="var(--cyan)" /> {feed?.stats?.listening_minutes || 0} min listened
+            </button>
+            <button className="btn-glass" style={{ padding: '7px 11px', fontSize: 12 }} onClick={() => void load()}>
+              <RefreshCw size={14} className={loading ? 'spin' : ''} /> Refresh
+            </button>
           </div>
         </div>
 
-        <div style={{ display: 'flex', gap: 8 }}>
-          <button className="btn-glass" style={{ padding: '8px 13px', fontSize: 12 }} onClick={() => onNavigate('#/analytics')}>
-            <BarChart3 size={14} color="var(--cyan)" /> {feed?.stats?.listening_minutes || 0} min listened
-          </button>
-          <button className="btn-glass" style={{ padding: '8px 12px', fontSize: 12 }} onClick={() => void load()}>
-            <RefreshCw size={14} className={loading ? 'spin' : ''} /> Refresh
-          </button>
+        {/* Spotify-style Focus Chips */}
+        <div style={{ display: 'flex', gap: 7, flexWrap: 'wrap' }}>
+          {(
+            [
+              ['all', 'All'],
+              ['mixes', 'Made For You'],
+              ['charts', 'Charts & Playlists'],
+              ['trending', 'Trending'],
+            ] as [HomeTab, string][]
+          ).map(([id, label]) => (
+            <button
+              key={id}
+              className={tab === id ? 'btn-gold' : 'btn-glass'}
+              style={{ padding: '6px 14px', fontSize: 12.5 }}
+              onClick={() => setTab(id)}
+            >
+              {label}
+            </button>
+          ))}
         </div>
       </div>
 
@@ -75,90 +106,162 @@ export function HomeView({ onNavigate }: { onNavigate: (hash: string) => void })
         </div>
       )}
 
-      {/* Continue Listening Resume Card */}
-      {feed?.continue_listening?.song && (
-        <div
-          className="glass-panel"
-          style={{
-            padding: 16,
-            borderColor: 'var(--border-gold)',
-            background: 'linear-gradient(125deg, rgba(212,175,55,0.13), rgba(56,189,248,0.06))',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            flexWrap: 'wrap',
-            gap: 14,
-          }}
-        >
-          <div style={{ display: 'flex', alignItems: 'center', gap: 14, minWidth: 0 }}>
-            <img
-              src={getBestImage(feed.continue_listening.song.image, '150x150')}
-              alt=""
-              style={{ width: 64, height: 64, borderRadius: 12, objectFit: 'cover' }}
-            />
-            <div style={{ minWidth: 0 }}>
-              <div style={{ fontSize: 11, fontWeight: 700, color: 'var(--gold-bright)', display: 'flex', alignItems: 'center', gap: 5 }}>
-                <Clock size={12} /> CONTINUE LISTENING
-              </div>
-              <div className="clamp-1" style={{ fontSize: 17, fontWeight: 700, marginTop: 2 }}>
-                {feed.continue_listening.song.name}
-              </div>
-              <div className="clamp-1" style={{ fontSize: 12, color: 'var(--muted)' }}>
-                {getPrimaryArtistLine(feed.continue_listening.song)} · Resume at {formatDuration(feed.continue_listening.position_sec)}
-              </div>
+      {/* Spotify Quick-Picks 2-Column Tiles (Liked + Top Playlists + Mixes) */}
+      {(tab === 'all' || tab === 'mixes') && (
+        <section className="quick-picks-grid" aria-label="Quick Picks">
+          <div className="quick-pick-tile" onClick={() => onNavigate('#/library/likes')} role="button" tabIndex={0}>
+            <div
+              style={{
+                width: 54,
+                height: 54,
+                borderRadius: 10,
+                background: 'var(--gold-grad)',
+                color: 'var(--gold-text)',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                flexShrink: 0,
+              }}
+            >
+              <Heart size={22} fill="currentColor" />
+            </div>
+            <div className="clamp-1" style={{ fontWeight: 700, fontSize: 13.5, flex: 1 }}>
+              Liked Songs
             </div>
           </div>
 
-          <button
-            className="btn-gold"
-            style={{ padding: '10px 18px', fontSize: 13 }}
-            onClick={() =>
-              playSong(feed.continue_listening!.song!, {
-                queue: feed.continue_listening!.queue,
-                startSec: feed.continue_listening!.position_sec,
-              })
-            }
-          >
-            <Play size={15} fill="currentColor" /> Resume Track
-          </button>
-        </div>
-      )}
-
-      {/* Personalized Daily Mixes */}
-      {feed?.daily_mixes && feed.daily_mixes.length > 0 && (
-        <section>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 12 }}>
-            <Sparkles size={17} color="var(--gold-bright)" />
-            <h2 style={{ margin: 0, fontSize: 18, fontWeight: 700 }}>Made For You</h2>
-          </div>
-          <div className="media-grid">
-            {feed.daily_mixes.map((mix) => (
-              <div
-                key={mix.id}
-                className="media-card"
-                onClick={() => mix.songs.length > 0 && playSong(mix.songs[0], { queue: mix.songs })}
-              >
-                <PlaylistCoverCollage images={mix.cover_images} size="100%" radius={10} />
-                <button className="play-fab" aria-label={`Play ${mix.title}`}>
-                  <Play size={18} fill="currentColor" />
-                </button>
-                <div className="clamp-1" style={{ fontWeight: 700, fontSize: 14, marginTop: 10 }}>
-                  {mix.title}
-                </div>
-                <div className="clamp-1" style={{ fontSize: 12, color: 'var(--muted)', marginTop: 2 }}>
-                  {mix.subtitle}
-                </div>
+          {userPlaylists.slice(0, 3).map((pl) => (
+            <div
+              key={`qp-pl-${pl.id}`}
+              className="quick-pick-tile"
+              onClick={() => onNavigate(`#/my-playlist/${pl.id}`)}
+              role="button"
+              tabIndex={0}
+            >
+              <PlaylistCoverCollage images={pl.cover_images} size={54} radius={10} />
+              <div style={{ minWidth: 0, flex: 1 }}>
+                <div className="clamp-1" style={{ fontWeight: 700, fontSize: 13.5 }}>{pl.name}</div>
+                <div style={{ fontSize: 11, color: 'var(--muted)' }}>{pl.song_count} tracks</div>
               </div>
-            ))}
-          </div>
+            </div>
+          ))}
+
+          {(feed?.daily_mixes || []).slice(0, Math.max(2, 5 - Math.min(3, userPlaylists.length))).map((mix) => (
+            <div
+              key={`qp-mix-${mix.id}`}
+              className="quick-pick-tile"
+              onClick={() =>
+                mix.songs.length > 0 &&
+                playSong(mix.songs[0], { queue: mix.songs, contextLabel: mix.title })
+              }
+              role="button"
+              tabIndex={0}
+            >
+              <PlaylistCoverCollage images={mix.cover_images} size={54} radius={10} />
+              <div style={{ minWidth: 0, flex: 1 }}>
+                <div className="clamp-1" style={{ fontWeight: 700, fontSize: 13.5 }}>{mix.title}</div>
+                <div className="clamp-1" style={{ fontSize: 11, color: 'var(--muted)' }}>{mix.subtitle}</div>
+              </div>
+              <span className="quick-pick-play" aria-hidden="true">
+                <Play size={15} fill="currentColor" />
+              </span>
+            </div>
+          ))}
         </section>
       )}
 
+      {/* Continue Listening Resume Banner */}
+      {resumeSong && (
+        <div
+          className="glass-panel"
+          style={{
+            padding: 15,
+            borderColor: 'var(--border-gold)',
+            background: 'linear-gradient(125deg, rgba(212,175,55,0.13), rgba(56,189,248,0.06))',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 12,
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 12 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 13, minWidth: 0, flex: '1 1 220px' }}>
+              <img
+                src={getBestImage(resumeSong.image, '150x150')}
+                alt=""
+                style={{ width: 60, height: 60, borderRadius: 12, objectFit: 'cover', flexShrink: 0 }}
+              />
+              <div style={{ minWidth: 0 }}>
+                <div style={{ fontSize: 11, fontWeight: 700, color: 'var(--gold-bright)', display: 'flex', alignItems: 'center', gap: 5 }}>
+                  <Clock size={12} /> CONTINUE LISTENING
+                </div>
+                <div className="clamp-1" style={{ fontSize: 16.5, fontWeight: 700, marginTop: 2 }}>
+                  {resumeSong.name}
+                </div>
+                <div className="clamp-1" style={{ fontSize: 12, color: 'var(--muted)' }}>
+                  {getPrimaryArtistLine(resumeSong)} · Resume at {formatDuration(resumePos)}
+                </div>
+              </div>
+            </div>
+
+            <button
+              className="btn-gold"
+              style={{ padding: '10px 18px', fontSize: 13 }}
+              onClick={() =>
+                playSong(resumeSong, {
+                  queue: feed?.continue_listening?.queue,
+                  startSec: resumePos,
+                  contextLabel: 'Continue Listening',
+                })
+              }
+            >
+              <Play size={15} fill="currentColor" /> Resume Track
+            </button>
+          </div>
+
+          {resumePct > 0 && (
+            <div style={{ height: 3, borderRadius: 99, background: 'rgba(255,255,255,0.12)', overflow: 'hidden' }}>
+              <div style={{ width: `${resumePct}%`, height: '100%', background: 'var(--gold)', borderRadius: 99 }} />
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Made For You Shelf */}
+      {(tab === 'all' || tab === 'mixes') && feed?.daily_mixes && feed.daily_mixes.length > 0 && (
+        <MediaShelf title="Made For You" icon={<Sparkles size={17} color="var(--gold-bright)" />}>
+          {feed.daily_mixes.map((mix) => (
+            <div
+              key={mix.id}
+              className="media-card shelf-card"
+              onClick={() =>
+                mix.songs.length > 0 &&
+                playSong(mix.songs[0], { queue: mix.songs, contextLabel: mix.title })
+              }
+              role="button"
+              tabIndex={0}
+            >
+              <div style={{ position: 'relative' }}>
+                <PlaylistCoverCollage images={mix.cover_images} size="100%" radius={10} />
+                <span className="play-fab" aria-hidden="true">
+                  <Play size={18} fill="currentColor" />
+                </span>
+              </div>
+              <div className="clamp-1" style={{ fontWeight: 700, fontSize: 14, marginTop: 10 }}>
+                {mix.title}
+              </div>
+              <div className="clamp-1" style={{ fontSize: 12, color: 'var(--muted)', marginTop: 2 }}>
+                {mix.subtitle}
+              </div>
+            </div>
+          ))}
+        </MediaShelf>
+      )}
+
       {/* Jump Back In */}
-      {feed?.jump_back_in && feed.jump_back_in.length > 0 && (
+      {(tab === 'all' || tab === 'trending') && feed?.jump_back_in && feed.jump_back_in.length > 0 && (
         <section>
           <h2 style={{ margin: '0 0 12px 0', fontSize: 18, fontWeight: 700 }}>Jump Back In</h2>
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(min(260px, 100%), 1fr))', gap: 8 }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(min(270px, 100%), 1fr))', gap: 6 }}>
             {feed.jump_back_in.slice(0, 6).map((song) => (
               <SongRow key={song.id} song={song} contextQueue={feed.jump_back_in} onNavigate={onNavigate} />
             ))}
@@ -166,66 +269,62 @@ export function HomeView({ onNavigate }: { onNavigate: (hash: string) => void })
         </section>
       )}
 
-      {/* Editorial Charts */}
-      {feed?.charts && feed.charts.length > 0 && (
-        <section>
-          <h2 style={{ margin: '0 0 12px 0', fontSize: 18, fontWeight: 700 }}>Top Charts</h2>
-          <div className="media-grid">
-            {feed.charts.slice(0, 8).map((ch) => (
-              <div key={ch.id} className="media-card" onClick={() => onNavigate(`#/playlist/${ch.id}`)}>
-                <img
-                  src={getBestImage(ch.image, '500x500')}
-                  alt={ch.name}
-                  style={{ width: '100%', aspectRatio: '1', borderRadius: 10, objectFit: 'cover' }}
-                  loading="lazy"
-                />
-                <div className="clamp-1" style={{ fontWeight: 700, fontSize: 14, marginTop: 9 }}>
-                  {ch.name}
-                </div>
-                <div className="clamp-1" style={{ fontSize: 12, color: 'var(--muted)' }}>
-                  {ch.description || ch.language || 'Chart'}
-                </div>
+      {/* Top Charts Shelf */}
+      {(tab === 'all' || tab === 'charts') && feed?.charts && feed.charts.length > 0 && (
+        <MediaShelf title="Top Charts" icon={<Flame size={17} color="var(--gold)" />}>
+          {feed.charts.slice(0, 10).map((ch) => (
+            <div key={ch.id} className="media-card shelf-card" onClick={() => onNavigate(`#/playlist/${ch.id}`)}>
+              <img
+                src={getBestImage(ch.image, '500x500')}
+                alt={ch.name}
+                style={{ width: '100%', aspectRatio: '1', borderRadius: 10, objectFit: 'cover' }}
+                loading="lazy"
+              />
+              <div className="clamp-1" style={{ fontWeight: 700, fontSize: 14, marginTop: 9 }}>
+                {ch.name}
               </div>
-            ))}
-          </div>
-        </section>
+              <div className="clamp-1" style={{ fontSize: 12, color: 'var(--muted)' }}>
+                {ch.description || ch.language || 'Chart'}
+              </div>
+            </div>
+          ))}
+        </MediaShelf>
       )}
 
       {/* Trending Songs */}
-      {feed?.trending && feed.trending.length > 0 && (
+      {(tab === 'all' || tab === 'trending') && feed?.trending && feed.trending.length > 0 && (
         <section>
-          <h2 style={{ margin: '0 0 12px 0', fontSize: 18, fontWeight: 700 }}>Trending Tracks</h2>
+          <h2 style={{ margin: '0 0 12px 0', fontSize: 18, fontWeight: 700, display: 'flex', alignItems: 'center', gap: 8 }}>
+            <TrendingUp size={17} color="var(--emerald)" /> Trending Tracks
+          </h2>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-            {feed.trending.slice(0, 12).map((song, idx) => (
+            {feed.trending.slice(0, 15).map((song, idx) => (
               <SongRow key={song.id} song={song} index={idx} contextQueue={feed.trending} onNavigate={onNavigate} />
             ))}
           </div>
         </section>
       )}
 
-      {/* Featured Editorial Playlists */}
-      {feed?.playlists && feed.playlists.length > 0 && (
-        <section>
-          <h2 style={{ margin: '0 0 12px 0', fontSize: 18, fontWeight: 700 }}>Editorial Playlists</h2>
-          <div className="media-grid">
-            {feed.playlists.slice(0, 10).map((pl) => (
-              <div key={pl.id} className="media-card" onClick={() => onNavigate(`#/playlist/${pl.id}`)}>
-                <img
-                  src={getBestImage(pl.image, '500x500')}
-                  alt={pl.name}
-                  style={{ width: '100%', aspectRatio: '1', borderRadius: 10, objectFit: 'cover' }}
-                  loading="lazy"
-                />
-                <div className="clamp-1" style={{ fontWeight: 700, fontSize: 14, marginTop: 9 }}>
-                  {pl.name}
-                </div>
-                <div className="clamp-1" style={{ fontSize: 12, color: 'var(--muted)' }}>
-                  {pl.song_count ? `${pl.song_count} tracks` : pl.description || 'Featured'}
-                </div>
+      {/* Featured Editorial Playlists Shelf */}
+      {(tab === 'all' || tab === 'charts') && feed?.playlists && feed.playlists.length > 0 && (
+        <MediaShelf title="Editorial Playlists">
+          {feed.playlists.slice(0, 12).map((pl) => (
+            <div key={pl.id} className="media-card shelf-card" onClick={() => onNavigate(`#/playlist/${pl.id}`)}>
+              <img
+                src={getBestImage(pl.image, '500x500')}
+                alt={pl.name}
+                style={{ width: '100%', aspectRatio: '1', borderRadius: 10, objectFit: 'cover' }}
+                loading="lazy"
+              />
+              <div className="clamp-1" style={{ fontWeight: 700, fontSize: 14, marginTop: 9 }}>
+                {pl.name}
               </div>
-            ))}
-          </div>
-        </section>
+              <div className="clamp-1" style={{ fontSize: 12, color: 'var(--muted)' }}>
+                {pl.song_count ? `${pl.song_count} tracks` : pl.description || 'Featured'}
+              </div>
+            </div>
+          ))}
+        </MediaShelf>
       )}
     </div>
   )

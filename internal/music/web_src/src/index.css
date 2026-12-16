@@ -202,6 +202,17 @@ html, body, #root {
   min-height: 0;
 }
 
+.bottom-chrome {
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+}
+
+.scroll-body > * {
+  min-width: 0;
+  max-width: 100%;
+}
+
 /* Cards & Controls */
 .btn-gold {
   background: var(--gold-grad);
@@ -210,15 +221,16 @@ html, body, #root {
   border-radius: 9999px;
   font-weight: 700;
   cursor: pointer;
+  touch-action: manipulation;
+  user-select: none;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 6px;
   transition: transform 0.14s ease, filter 0.14s ease;
 }
-.btn-gold:hover {
-  transform: scale(1.03);
-  filter: brightness(1.05);
+.btn-gold:active {
+  transform: scale(0.96);
 }
 
 .btn-glass {
@@ -228,15 +240,50 @@ html, body, #root {
   border-radius: 9999px;
   font-weight: 600;
   cursor: pointer;
+  touch-action: manipulation;
+  user-select: none;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 6px;
-  transition: background 0.15s ease, border-color 0.15s ease;
+  transition: background 0.15s ease, border-color 0.15s ease, transform 0.12s ease;
 }
-.btn-glass:hover {
+.btn-glass:active {
+  transform: scale(0.97);
+}
+
+.btn-icon-plain {
+  position: relative;
+  background: transparent;
+  color: var(--muted);
+  border: none;
+  border-radius: 9999px;
+  padding: 6px;
+  cursor: pointer;
+  touch-action: manipulation;
+  user-select: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: color 0.14s ease, background 0.14s ease, transform 0.12s ease;
+}
+.btn-icon-plain:active {
+  transform: scale(0.94);
   background: var(--glass-hover);
-  border-color: var(--border-gold);
+}
+.btn-icon-plain.is-active {
+  color: var(--gold-bright);
+}
+.btn-icon-plain.is-active::after {
+  content: "";
+  position: absolute;
+  bottom: 1px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 4px;
+  height: 4px;
+  border-radius: 9999px;
+  background: var(--gold-bright);
 }
 
 .nav-item {
@@ -252,10 +299,12 @@ html, body, #root {
   font-size: 14px;
   font-weight: 600;
   cursor: pointer;
+  touch-action: manipulation;
+  user-select: none;
   text-align: left;
   transition: background 0.14s ease, color 0.14s ease;
 }
-.nav-item:hover {
+.nav-item:active {
   background: var(--glass-hover);
   color: var(--text);
 }
@@ -263,6 +312,71 @@ html, body, #root {
   background: var(--glass-hover);
   color: var(--gold-bright);
   border: 1px solid var(--border-gold);
+}
+
+/* Quick Picks Spotify 2-col Grid */
+.quick-picks-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+@media (max-width: 1120px) {
+  .quick-picks-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.quick-pick-tile {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 5px 10px 5px 5px;
+  min-width: 0;
+  border-radius: 12px;
+  background: var(--glass);
+  border: 1px solid var(--border-soft);
+  cursor: pointer;
+  touch-action: manipulation;
+  user-select: none;
+  transition: background 0.16s ease, border-color 0.16s ease, transform 0.14s ease;
+}
+.quick-pick-tile:active {
+  background: var(--glass-hover);
+  transform: scale(0.985);
+}
+.quick-pick-play {
+  width: 32px;
+  height: 32px;
+  border-radius: 9999px;
+  background: var(--gold-grad);
+  color: var(--gold-text);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  opacity: 0;
+  transform: scale(0.88);
+  pointer-events: none;
+  transition: opacity 0.16s ease, transform 0.16s ease;
+}
+
+/* Horizontal Media Shelf */
+.media-shelf {
+  display: flex;
+  gap: 12px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding-bottom: 4px;
+  scroll-snap-type: x proximity;
+  scrollbar-width: none;
+}
+.media-shelf::-webkit-scrollbar {
+  display: none;
+}
+.shelf-card {
+  flex: 0 0 164px;
+  scroll-snap-align: start;
 }
 
 .media-grid {
@@ -279,24 +393,26 @@ html, body, #root {
   background: var(--glass);
   border: 1px solid var(--border-soft);
   cursor: pointer;
+  touch-action: manipulation;
+  user-select: none;
   transition: background 0.16s ease, border-color 0.16s ease, transform 0.16s ease;
 }
-.media-card:hover {
+.media-card:active {
   background: var(--glass-hover);
-  border-color: var(--border-gold);
-  transform: translateY(-2px);
+  transform: scale(0.985);
 }
 
 .play-fab {
   position: absolute;
-  right: 18px;
-  bottom: 72px;
-  width: 42px;
-  height: 42px;
+  right: 10px;
+  bottom: 10px;
+  width: 40px;
+  height: 40px;
   border-radius: 9999px;
   background: var(--gold-grad);
   color: var(--gold-text);
   border: none;
+  pointer-events: none;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -305,32 +421,197 @@ html, body, #root {
   transform: translateY(6px);
   transition: opacity 0.16s ease, transform 0.16s ease;
 }
-.media-card:hover .play-fab {
-  opacity: 1;
-  transform: translateY(0);
+
+/* Search Browse Moods Grid */
+.browse-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+}
+@media (max-width: 900px) {
+  .browse-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
+}
+
+.browse-tile {
+  position: relative;
+  height: 92px;
+  padding: 14px;
+  border-radius: 14px;
+  border: 1px solid var(--border);
+  color: var(--text);
+  overflow: hidden;
+  display: flex;
+  align-items: flex-start;
+  justify-content: flex-start;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: transform 0.15s ease, border-color 0.15s ease;
+}
+.browse-tile:active {
+  transform: scale(0.98);
+}
+.browse-tile-icon {
+  position: absolute;
+  right: -6px;
+  bottom: -6px;
+  width: 52px;
+  height: 52px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.10);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transform: rotate(18deg);
+  color: var(--gold-bright);
+  opacity: 0.78;
 }
 
 .song-row {
   display: grid;
-  grid-template-columns: 44px minmax(0, 1fr) auto auto;
+  grid-template-columns: 46px minmax(0, 1fr) auto auto;
+  min-height: 56px;
   min-width: 0;
   max-width: 100%;
   align-items: center;
   gap: 10px;
-  padding: 8px 10px;
+  padding: 7px 10px;
   border-radius: 12px;
   cursor: pointer;
-  transition: background 0.14s ease;
+  touch-action: manipulation;
+  user-select: none;
+  transition: background 0.14s ease, transform 0.1s ease;
 }
-.song-row:hover {
+.song-row:active {
   background: var(--glass-hover);
+  transform: scale(0.992);
 }
 .song-row.playing {
   background: rgba(212, 175, 55, 0.11);
   border: 1px solid var(--border-gold);
 }
 
-/* Range Inputs (Gold Scrub & EQ) */
+.hover-link {
+  cursor: pointer;
+}
+
+/* Hover styles ONLY on desktop fine pointers so mobile touch never needs double taps */
+@media (hover: hover) and (pointer: fine) {
+  .btn-gold:hover {
+    transform: scale(1.03);
+    filter: brightness(1.05);
+  }
+  .btn-glass:hover {
+    background: var(--glass-hover);
+    border-color: var(--border-gold);
+  }
+  .btn-icon-plain:hover {
+    color: var(--text);
+    background: var(--glass-hover);
+  }
+  .nav-item:hover {
+    background: var(--glass-hover);
+    color: var(--text);
+  }
+  .quick-pick-tile:hover {
+    background: var(--glass-hover);
+    border-color: var(--border-gold);
+  }
+  .quick-pick-tile:hover .quick-pick-play {
+    opacity: 1;
+    transform: scale(1);
+  }
+  .media-card:hover {
+    background: var(--glass-hover);
+    border-color: var(--border-gold);
+    transform: translateY(-2px);
+  }
+  .media-card:hover .play-fab {
+    opacity: 1;
+    transform: translateY(0);
+  }
+  .browse-tile:hover {
+    transform: translateY(-2px);
+    border-color: var(--border-gold);
+  }
+  .song-row:hover {
+    background: var(--glass-hover);
+  }
+  .song-row:hover .song-row-play-mask {
+    opacity: 1 !important;
+  }
+  .hover-link:hover {
+    text-decoration: underline;
+    color: var(--text);
+  }
+  .dock-cover-btn:hover .dock-cover-expand {
+    opacity: 1;
+  }
+}
+
+/* Spotify Hover Scrubber & Seek Bar */
+.spotify-scrubber {
+  position: relative;
+  height: 16px;
+  display: flex;
+  align-items: center;
+}
+.spotify-scrub-track {
+  position: relative;
+  width: 100%;
+  height: 4px;
+  border-radius: 99px;
+  background: rgba(148, 163, 184, 0.25);
+  overflow: hidden;
+  transition: height 0.12s ease;
+}
+.spotify-scrubber:hover .spotify-scrub-track {
+  height: 6px;
+}
+.spotify-scrub-buf {
+  position: absolute;
+  inset: 0 auto 0 0;
+  background: rgba(255, 255, 255, 0.18);
+  border-radius: 99px;
+}
+.spotify-scrub-fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  background: var(--gold);
+  border-radius: 99px;
+}
+.spotify-range-input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+.spotify-scrubber:hover .spotify-range-input {
+  opacity: 1;
+}
+.scrub-tooltip {
+  position: absolute;
+  bottom: 100%;
+  margin-bottom: 6px;
+  transform: translateX(-50%);
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: rgba(5, 6, 9, 0.88);
+  border: 1px solid var(--border-gold);
+  color: var(--gold-bright);
+  font-size: 10.5px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+  z-index: 4;
+}
+
+/* Range Inputs (EQ sliders + Scrubber hover thumb) */
 input[type="range"].aurora-range {
   -webkit-appearance: none;
   appearance: none;
@@ -342,6 +623,9 @@ input[type="range"].aurora-range::-webkit-slider-runnable-track {
   border-radius: 999px;
   background: rgba(148, 163, 184, 0.30);
 }
+input[type="range"].aurora-range.spotify-range-input::-webkit-slider-runnable-track {
+  background: transparent;
+}
 input[type="range"].aurora-range::-webkit-slider-thumb {
   -webkit-appearance: none;
   appearance: none;
@@ -349,8 +633,193 @@ input[type="range"].aurora-range::-webkit-slider-thumb {
   width: 12px;
   margin-top: -4px;
   border-radius: 999px;
-  background: var(--gold);
-  box-shadow: 0 0 8px rgba(212, 175, 55, 0.6);
+  background: var(--gold-bright);
+  box-shadow: 0 0 8px rgba(212, 175, 55, 0.65);
+}
+
+/* Player Dock Cover & Mini Progress */
+.dock-cover-btn {
+  position: relative;
+  width: 50px;
+  height: 50px;
+  padding: 0;
+  border-radius: 11px;
+  overflow: hidden;
+  flex-shrink: 0;
+  background: var(--glass);
+  border: 1px solid var(--border-soft);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+.dock-cover-expand {
+  position: absolute;
+  inset: 0;
+  background: rgba(5, 6, 9, 0.56);
+  color: var(--gold-bright);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0;
+  transition: opacity 0.14s ease;
+}
+
+.mobile-mini-progress {
+  display: none;
+}
+
+/* Equalizing Animation & Spinner */
+.eq-bars {
+  display: inline-flex;
+  align-items: flex-end;
+  gap: 2.5px;
+  height: 14px;
+}
+.eq-bars span {
+  width: 3px;
+  border-radius: 99px;
+  background: var(--gold-bright);
+  animation: eqPulse 0.78s ease-in-out infinite alternate;
+}
+.eq-bars span:nth-child(2) {
+  animation-delay: 0.22s;
+  height: 14px;
+}
+.eq-bars span:nth-child(3) {
+  animation-delay: 0.44s;
+  height: 9px;
+}
+@keyframes eqPulse {
+  from { height: 4px; }
+  to { height: 14px; }
+}
+.spin {
+  animation: spinAnim 1s linear infinite;
+}
+@keyframes spinAnim {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+/* Expanded Fullscreen / Slide-up Spotify Now Playing Stage */
+.now-playing-stage {
+  position: fixed;
+  inset: 0;
+  z-index: 75;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+  animation: stageSlideUp 0.24s cubic-bezier(0.16, 1, 0.3, 1);
+}
+@keyframes stageSlideUp {
+  from { opacity: 0; transform: translateY(28px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+.stage-bg {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+.stage-bg-img {
+  position: absolute;
+  inset: -14%;
+  width: 128%;
+  height: 128%;
+  object-fit: cover;
+  filter: blur(84px) saturate(1.4);
+  opacity: 0.36;
+  transform: translateZ(0);
+}
+[data-theme="light"] .stage-bg-img {
+  opacity: 0.24;
+}
+.stage-bg-scrim {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(180deg, rgba(5, 5, 7, 0.56) 0%, rgba(5, 5, 7, 0.88) 100%);
+}
+[data-theme="light"] .stage-bg-scrim {
+  background: linear-gradient(180deg, rgba(244, 241, 234, 0.62) 0%, rgba(244, 241, 234, 0.90) 100%);
+}
+.stage-inner {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  width: 100%;
+  max-width: 1280px;
+  margin: 0 auto;
+  padding: 14px 22px calc(18px + env(safe-area-inset-bottom, 0px)) 22px;
+  gap: 14px;
+  min-height: 0;
+}
+.stage-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-shrink: 0;
+}
+.mobile-stage-tabs {
+  display: none;
+}
+.stage-grid {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 24px;
+  align-items: center;
+}
+.stage-left {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 20px;
+  min-height: 0;
+  padding: 6px;
+}
+.stage-cover-wrap {
+  position: relative;
+  width: min(370px, 40vh, 76vw);
+  aspect-ratio: 1 / 1;
+}
+.stage-cover {
+  width: 100%;
+  height: 100%;
+  border-radius: 22px;
+  object-fit: cover;
+  box-shadow: 0 26px 68px rgba(0, 0, 0, 0.62);
+  border: 1px solid var(--border);
+  transition: transform 0.35s ease, box-shadow 0.35s ease;
+}
+.stage-cover.playing {
+  border-color: var(--border-gold);
+  box-shadow: 0 28px 72px rgba(212, 175, 55, 0.22), 0 24px 60px rgba(0, 0, 0, 0.68);
+}
+.stage-cover-empty {
+  background: var(--glass);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.stage-badge-overlay {
+  position: absolute;
+  left: 12px;
+  bottom: 12px;
+}
+.stage-right {
+  height: 100%;
+  min-height: 0;
+  max-height: 620px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border-radius: 20px;
 }
 
 /* Right Now Playing / Lyrics / EQ Drawer */
@@ -366,13 +835,14 @@ input[type="range"].aurora-range::-webkit-slider-thumb {
 
 /* Player Dock */
 .player-dock {
+  position: relative;
   margin: 10px;
   padding: 10px 16px;
   border-radius: 18px;
   display: grid;
-  grid-template-columns: minmax(170px, 1fr) minmax(220px, 1.3fr) minmax(170px, 1fr);
+  grid-template-columns: minmax(190px, 1fr) minmax(240px, 1.35fr) minmax(210px, 1fr);
   align-items: center;
-  gap: 12px;
+  gap: 14px;
 }
 
 /* Mobile Responsive Shell */
@@ -406,13 +876,63 @@ input[type="range"].aurora-range::-webkit-slider-thumb {
     border-radius: 0;
   }
   .player-dock {
-    margin: 0 6px 6px 6px;
-    padding: 7px 10px;
+    margin: 0 8px 6px 8px;
+    padding: 8px 10px;
     grid-template-columns: minmax(0, 1fr) auto;
     gap: 8px;
-    width: calc(100% - 12px);
+    width: calc(100% - 16px);
     max-width: 100%;
     border-radius: 14px;
+    overflow: hidden;
+  }
+  .player-dock.is-idle {
+    display: none !important;
+  }
+  .mobile-mini-progress {
+    display: block;
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: 0;
+    height: 2.5px;
+    background: rgba(255, 255, 255, 0.10);
+  }
+  .mobile-mini-progress-fill {
+    height: 100%;
+    background: var(--gold);
+    border-radius: 99px;
+    transition: width 0.25s linear;
+  }
+  .dock-cover-btn {
+    width: 44px;
+    height: 44px;
+    border-radius: 9px;
+  }
+  .shelf-card {
+    flex: 0 0 144px;
+  }
+  .stage-inner {
+    padding: 12px 14px calc(16px + env(safe-area-inset-bottom, 0px)) 14px;
+  }
+  .mobile-stage-tabs {
+    display: flex;
+    gap: 6px;
+    width: 100%;
+    flex-shrink: 0;
+  }
+  .stage-grid {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+    overflow-y: auto;
+    align-items: start;
+  }
+  .stage-cover-wrap {
+    width: min(290px, 70vw);
+  }
+  .stage-right {
+    max-height: none;
+    height: auto;
+    min-height: 360px;
   }
   .desktop-only {
     display: none !important;

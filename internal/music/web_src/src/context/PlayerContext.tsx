@@ -15,7 +15,7 @@ import {
   musicApi,
 } from '../utils/api'
 import { EQ_PRESETS, WebAudioDSP } from '../utils/dspEngine'
-import { getOfflineSongBlobURL, listOfflineSongs } from '../utils/offlineDb'
+import { getOfflineSongBlobURL, listOfflineSongs, removeOfflineSong, saveSongOffline } from '../utils/offlineDb'
 import { useAuth } from './AuthContext'
 
 // Matches SimpMusic RadioQueueTrim.kt constants
@@ -44,22 +44,31 @@ interface PlayerContextValue {
   eqGains: number[]
   sleepMode: SleepTimerMode
   sleepRemainingSec: number
+  playbackRate: number
   drawerTab: DrawerTab
+  expandedPlayer: boolean
+  playContextLabel: string
   lyrics: LyricsResult | null
   lyricsLoading: boolean
   userPlaylists: UserPlaylist[]
+  likedIds: Set<string>
   offlineIds: Set<string>
+  offlineSavingIds: Set<string>
   dsp: WebAudioDSP
   usingProxyActive: boolean
 
   setDrawerTab: (t: DrawerTab) => void
+  setExpandedPlayer: (open: boolean) => void
+  toggleExpandedPlayer: () => void
   setQuality: (q: AudioQuality) => void
+  setPlaybackRate: (rate: number) => void
   setUseProxy: (v: boolean) => void
   toggleEQ: () => void
   setEQPreset: (presetId: string) => void
   setEQBand: (idx: number, gainDb: number) => void
   setSleepTimer: (mode: SleepTimerMode) => void
-  playSong: (song: Song, opts?: { queue?: Song[]; startSec?: number }) => void
+  playSong: (song: Song, opts?: { queue?: Song[]; startSec?: number; contextLabel?: string }) => void
+  startSongRadio: (song: Song) => Promise<void>
   togglePlayPause: () => void
   seekTo: (sec: number) => void
   skipNext: () => void
@@ -74,10 +83,13 @@ interface PlayerContextValue {
   removeFromQueue: (idx: number) => void
   clearUpcomingQueue: () => void
   saveQueueAsPlaylist: (name: string) => Promise<void>
+  isSongLiked: (song: Song | null | undefined) => boolean
   toggleLikeCurrentOrSong: (song: Song) => Promise<boolean>
+  toggleOfflineSong: (song: Song) => Promise<void>
   blockSong: (song: Song) => Promise<void>
   blockArtist: (artistId: string, artistName: string) => Promise<void>
   refreshPlaylists: () => Promise<void>
+  refreshLikes: () => Promise<void>
   refreshOfflineIds: () => Promise<void>
   showToast: (msg: string) => void
   toastMsg: string
@@ -121,12 +133,21 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
 
   const [sleepMode, setSleepMode] = useState<SleepTimerMode>('off')
   const [sleepRemainingSec, setSleepRemainingSec] = useState<number>(0)
+  const [playbackRate, setPlaybackRateState] = useState<number>(() => {
+    const r = Number(localStorage.getItem('aurora_music_rate') || '1')
+    return Number.isFinite(r) && r >= 0.5 && r <= 2 ? r : 1
+  })
 
   const [drawerTab, setDrawerTab] = useState<DrawerTab>('closed')
+  const [expandedPlayer, setExpandedPlayer] = useState<boolean>(false)
+  const [playContextLabel, setPlayContextLabel] = useState<string>('Aurora Radio')
   const [lyrics, setLyrics] = useState<LyricsResult | null>(null)
   const [lyricsLoading, setLyricsLoading] = useState<boolean>(false)
   const [userPlaylists, setUserPlaylists] = useState<UserPlaylist[]>([])
+  const [likedIds, setLikedIds] = useState<Set<string>>(new Set())
+  const [likesLoaded, setLikesLoaded] = useState<boolean>(false)
   const [offlineIds, setOfflineIds] = useState<Set<string>>(new Set())
+  const [offlineSavingIds, setOfflineSavingIds] = useState<Set<string>>(new Set())
   const [toastMsg, setToastMsg] = useState<string>('')
 
   const showToast = useCallback((msg: string) => {
@@ -148,6 +169,19 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
     } catch {}
   }, [isAuthenticated, activeProfile?.id])
 
+  const refreshLikes = useCallback(async () => {
+    if (!isAuthenticated) {
+      setLikedIds(new Set())
+      setLikesLoaded(false)
+      return
+    }
+    try {
+      const list = await musicApi.likes()
+      setLikedIds(new Set((list || []).map((s) => s.id)))
+      setLikesLoaded(true)
+    } catch {}
+  }, [isAuthenticated, activeProfile?.id])
+
   const refreshOfflineIds = useCallback(async () => {
     const items = await listOfflineSongs()
     setOfflineIds(new Set(items.map((it) => it.song.id)))
@@ -155,8 +189,9 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     void refreshPlaylists()
+    void refreshLikes()
     void refreshOfflineIds()
-  }, [refreshPlaylists, refreshOfflineIds])
+  }, [refreshPlaylists, refreshLikes, refreshOfflineIds])
 
   // Apply Web Audio EQ filters whenever gains or toggle update
   useEffect(() => {
@@ -237,6 +272,78 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
     [isAuthenticated]
   )
 
+  const setPlaybackRate = useCallback(
+    (rate: number) => {
+      const clamped = Math.max(0.5, Math.min(2, rate))
+      localStorage.setItem('aurora_music_rate', String(clamped))
+      setPlaybackRateState(clamped)
+      if (directAudioRef.current) directAudioRef.current.playbackRate = clamped
+      if (proxyAudioRef.current) proxyAudioRef.current.playbackRate = clamped
+      showToast(`Playback speed set to ${clamped}×`)
+    },
+    [showToast]
+  )
+
+  const toggleExpandedPlayer = useCallback(() => setExpandedPlayer((v) => !v), [])
+
+  const applyAndPlayAudioUrl = useCallback(
+    async (active: HTMLAudioElement, song: Song, targetUrl: string, usePrx: boolean, startSec?: number) => {
+      if (usePrx) {
+        active.crossOrigin = 'anonymous'
+        dspRef.current.attach(active)
+        dspRef.current.applyBands(eqGains, eqEnabled)
+        dspRef.current.resume()
+      } else {
+        active.removeAttribute('crossorigin')
+      }
+
+      pendingResumeRef.current = startSec !== undefined && startSec > 0 ? startSec : null
+      active.playbackRate = playbackRate
+      active.volume = muted ? 0 : volume
+      active.src = targetUrl
+      active.load()
+
+      // Call play() immediately before any awaits so mobile touch gesture unlock is preserved!
+      const playAttempt = active.play()
+      try {
+        await playAttempt
+        setIsPlaying(true)
+      } catch (err: unknown) {
+        const name = err instanceof DOMException ? err.name : ''
+        if (name === 'AbortError') return
+        if (!usePrx) {
+          // Automatic fallback to Range Proxy stream when direct CDN rejects
+          const proxyUrl = getProxyStreamUrl(song, quality)
+          setAutoProxyFallback(true)
+          active.pause()
+          const prx = proxyAudioRef.current
+          if (prx && proxyUrl) {
+            prx.crossOrigin = 'anonymous'
+            dspRef.current.attach(prx)
+            dspRef.current.applyBands(eqGains, eqEnabled)
+            dspRef.current.resume()
+            prx.playbackRate = playbackRate
+            prx.volume = muted ? 0 : volume
+            prx.src = proxyUrl
+            prx.load()
+            try {
+              await prx.play()
+              setIsPlaying(true)
+              return
+            } catch {}
+          }
+        }
+        setIsPlaying(false)
+        if (name === 'NotAllowedError') {
+          showToast('Tap Play to start audio')
+        }
+      } finally {
+        setIsLoadingAudio(false)
+      }
+    },
+    [eqGains, eqEnabled, playbackRate, muted, volume, quality, showToast]
+  )
+
   const startAudioSource = useCallback(
     async (song: Song, startSec?: number, forceProxyMode?: boolean) => {
       const usePrx = forceProxyMode ?? (eqEnabled || useProxy || autoProxyFallback)
@@ -254,45 +361,41 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
         blobUrlRef.current = null
       }
 
-      // Check IndexedDB offline copy first (plays instantaneously offline!)
+      // Synchronous URL path first whenever track is not stored offline so touch-to-play never loses activation
+      if (!offlineIds.has(song.id)) {
+        const onlineUrl = usePrx
+          ? getProxyStreamUrl(song, quality)
+          : getDirectCDNUrl(song, quality) || getProxyStreamUrl(song, quality)
+        if (onlineUrl) {
+          await applyAndPlayAudioUrl(active, song, onlineUrl, usePrx, startSec)
+          return
+        }
+      }
+
       let targetUrl = await getOfflineSongBlobURL(song.id)
       if (targetUrl) {
         blobUrlRef.current = targetUrl
       } else {
-        targetUrl = usePrx ? getProxyStreamUrl(song, quality) : getDirectCDNUrl(song, quality) || getProxyStreamUrl(song, quality)
+        targetUrl = usePrx
+          ? getProxyStreamUrl(song, quality)
+          : getDirectCDNUrl(song, quality) || getProxyStreamUrl(song, quality)
       }
-
-      if (usePrx) {
-        active.crossOrigin = 'anonymous'
-        dspRef.current.attach(active)
-        dspRef.current.applyBands(eqGains, eqEnabled)
-        dspRef.current.resume()
-      } else {
-        active.removeAttribute('crossorigin')
-      }
-
-      pendingResumeRef.current = startSec !== undefined && startSec > 0 ? startSec : null
-      active.volume = muted ? 0 : volume
-      active.src = targetUrl
-      active.load()
-      try {
-        await active.play()
-        setIsPlaying(true)
-      } catch {
-        setIsPlaying(false)
-      } finally {
-        setIsLoadingAudio(false)
-      }
+      await applyAndPlayAudioUrl(active, song, targetUrl, usePrx, startSec)
     },
-    [eqEnabled, useProxy, autoProxyFallback, quality, eqGains, muted, volume]
+    [eqEnabled, useProxy, autoProxyFallback, offlineIds, quality, applyAndPlayAudioUrl]
   )
 
   const playSong = useCallback(
-    (song: Song, opts?: { queue?: Song[]; startSec?: number }) => {
+    (song: Song, opts?: { queue?: Song[]; startSec?: number; contextLabel?: string }) => {
       if (!song?.id) return
       setAutoProxyFallback(false)
       completeReportedRef.current = ''
       prefetchedForRef.current = ''
+      if (opts?.contextLabel) {
+        setPlayContextLabel(opts.contextLabel)
+      } else if (opts?.queue && opts.queue.length > 1) {
+        setPlayContextLabel(song.album?.name ? `Playing · ${song.album.name}` : 'Up Next Queue')
+      }
 
       let nextQ = opts?.queue && opts.queue.length > 0 ? opts.queue : queue
       let nextIdx = nextQ.findIndex((s) => s.id === song.id)
@@ -329,6 +432,21 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
       }
     },
     [queue, trimBoundedQueue, startAudioSource, loadLyricsFor, isAuthenticated, prefetchRadioAfter]
+  )
+
+  const startSongRadio = useCallback(
+    async (song: Song) => {
+      if (!song?.id) return
+      showToast(`Starting Radio from "${song.name}"...`)
+      try {
+        const recs = await musicApi.getRadioNext(song.id, 18)
+        const list = [song, ...(recs || []).filter((r) => r.id !== song.id)]
+        playSong(song, { queue: list, contextLabel: `Radio · ${song.name}` })
+      } catch {
+        playSong(song, { contextLabel: `Radio · ${song.name}` })
+      }
+    },
+    [playSong, showToast]
   )
 
   const togglePlayPause = useCallback(() => {
@@ -548,15 +666,75 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
     [queue, queueIndex, refreshPlaylists, showToast]
   )
 
+  const isSongLiked = useCallback(
+    (song: Song | null | undefined) => {
+      if (!song?.id) return false
+      if (likesLoaded) return likedIds.has(song.id)
+      return Boolean(song.is_liked || likedIds.has(song.id))
+    },
+    [likedIds, likesLoaded]
+  )
+
   const toggleLikeCurrentOrSong = useCallback(
     async (song: Song) => {
-      const res = await musicApi.toggleLike(song.id, song)
-      setCurrentSong((cur) => (cur?.id === song.id ? { ...cur, is_liked: res.liked } : cur))
-      setQueue((q) => q.map((s) => (s.id === song.id ? { ...s, is_liked: res.liked } : s)))
-      showToast(res.liked ? `Liked "${song.name}"` : `Removed "${song.name}" from Likes`)
-      return res.liked
+      const wasLiked = isSongLiked(song)
+      const optimisticNext = !wasLiked
+      setLikedIds((prev) => {
+        const cp = new Set(prev)
+        if (optimisticNext) cp.add(song.id)
+        else cp.delete(song.id)
+        return cp
+      })
+      try {
+        const res = await musicApi.toggleLike(song.id, song)
+        setLikedIds((prev) => {
+          const cp = new Set(prev)
+          if (res.liked) cp.add(song.id)
+          else cp.delete(song.id)
+          return cp
+        })
+        setCurrentSong((cur) => (cur?.id === song.id ? { ...cur, is_liked: res.liked } : cur))
+        setQueue((q) => q.map((s) => (s.id === song.id ? { ...s, is_liked: res.liked } : s)))
+        showToast(res.liked ? `Liked "${song.name}"` : `Removed "${song.name}" from Likes`)
+        return res.liked
+      } catch (err) {
+        setLikedIds((prev) => {
+          const cp = new Set(prev)
+          if (wasLiked) cp.add(song.id)
+          else cp.delete(song.id)
+          return cp
+        })
+        throw err
+      }
     },
-    [showToast]
+    [isSongLiked, showToast]
+  )
+
+  const toggleOfflineSong = useCallback(
+    async (song: Song) => {
+      if (!song?.id || offlineSavingIds.has(song.id)) return
+      if (offlineIds.has(song.id)) {
+        await removeOfflineSong(song.id)
+        await refreshOfflineIds()
+        showToast(`Removed offline copy of "${song.name}"`)
+        return
+      }
+      setOfflineSavingIds((prev) => new Set(prev).add(song.id))
+      try {
+        await saveSongOffline(song)
+        await refreshOfflineIds()
+        showToast(`Saved "${song.name}" for offline playback`)
+      } catch (err: unknown) {
+        showToast(err instanceof Error ? err.message : 'Offline download failed')
+      } finally {
+        setOfflineSavingIds((prev) => {
+          const cp = new Set(prev)
+          cp.delete(song.id)
+          return cp
+        })
+      }
+    },
+    [offlineIds, offlineSavingIds, refreshOfflineIds, showToast]
   )
 
   const blockSong = useCallback(
@@ -586,7 +764,7 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement)?.tagName
-      if (tag === 'INPUT' || tag === 'TEXTAREA') return
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return
       if (e.code === 'Space') {
         e.preventDefault()
         togglePlayPause()
@@ -594,18 +772,71 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
         seekTo(progress + 10)
       } else if (e.key === 'ArrowLeft' || e.key === 'j' || e.key === 'J') {
         seekTo(progress - 10)
+      } else if (e.key === 'n' || e.key === 'N') {
+        void skipNext()
+      } else if (e.key === 'p' || e.key === 'P') {
+        skipPrevious()
+      } else if (e.key === 'f' || e.key === 'F') {
+        setExpandedPlayer((v) => !v)
+      } else if (e.key === 'Escape') {
+        setExpandedPlayer(false)
       } else if (e.key === 'm' || e.key === 'M') {
         toggleMute()
       } else if (e.key === 'y' || e.key === 'Y') {
         setDrawerTab((t) => (t === 'lyrics' ? 'closed' : 'lyrics'))
+      } else if (e.key === 'q' || e.key === 'Q') {
+        setDrawerTab((t) => (t === 'queue' ? 'closed' : 'queue'))
+      } else if (e.key === 'e' || e.key === 'E') {
+        setDrawerTab((t) => (t === 'eq' ? 'closed' : 'eq'))
       } else if (e.key === '/') {
         e.preventDefault()
+        setExpandedPlayer(false)
         window.location.hash = '#/search'
       }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [togglePlayPause, seekTo, progress, toggleMute])
+  }, [togglePlayPause, seekTo, progress, skipNext, skipPrevious, toggleMute])
+
+  // Hardware & lock-screen Media Session handlers
+  useEffect(() => {
+    if (!('mediaSession' in navigator)) return
+    const ms = navigator.mediaSession
+    const safeBind = (action: MediaSessionAction, handler: MediaSessionActionHandler | null) => {
+      try {
+        ms.setActionHandler(action, handler)
+      } catch {}
+    }
+    safeBind('play', () => togglePlayPause())
+    safeBind('pause', () => togglePlayPause())
+    safeBind('previoustrack', () => skipPrevious())
+    safeBind('nexttrack', () => void skipNext())
+    safeBind('seekto', (details) => {
+      if (typeof details.seekTime === 'number') seekTo(details.seekTime)
+    })
+    return () => {
+      safeBind('play', null)
+      safeBind('pause', null)
+      safeBind('previoustrack', null)
+      safeBind('nexttrack', null)
+      safeBind('seekto', null)
+    }
+  }, [togglePlayPause, skipPrevious, skipNext, seekTo])
+
+  useEffect(() => {
+    if (!('mediaSession' in navigator) || !currentSong) return
+    try {
+      navigator.mediaSession.playbackState = isPlaying ? 'playing' : 'paused'
+      const dur = duration || currentSong.duration || 0
+      if (dur > 0 && 'setPositionState' in navigator.mediaSession) {
+        navigator.mediaSession.setPositionState({
+          duration: dur,
+          playbackRate,
+          position: Math.min(progress, dur),
+        })
+      }
+    } catch {}
+  }, [isPlaying, progress, duration, playbackRate, currentSong])
 
   // Audio event binding handler factory (shared by direct & proxy audio elements)
   const bindAudioHandlers = (isProxyEl: boolean) => ({
@@ -683,22 +914,31 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
         eqGains,
         sleepMode,
         sleepRemainingSec,
+        playbackRate,
         drawerTab,
+        expandedPlayer,
+        playContextLabel,
         lyrics,
         lyricsLoading,
         userPlaylists,
+        likedIds,
         offlineIds,
+        offlineSavingIds,
         dsp: dspRef.current,
         usingProxyActive: needsProxyAudio,
 
         setDrawerTab,
+        setExpandedPlayer,
+        toggleExpandedPlayer,
         setQuality,
+        setPlaybackRate,
         setUseProxy,
         toggleEQ,
         setEQPreset,
         setEQBand,
         setSleepTimer,
         playSong,
+        startSongRadio,
         togglePlayPause,
         seekTo,
         skipNext,
@@ -713,10 +953,13 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
         removeFromQueue,
         clearUpcomingQueue,
         saveQueueAsPlaylist,
+        isSongLiked,
         toggleLikeCurrentOrSong,
+        toggleOfflineSong,
         blockSong,
         blockArtist,
         refreshPlaylists,
+        refreshLikes,
         refreshOfflineIds,
         showToast,
         toastMsg,

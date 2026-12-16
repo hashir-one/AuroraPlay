@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import {
   BarChart3,
+  Film,
   Heart,
   Home,
   Library,
@@ -13,6 +14,7 @@ import {
 import { AuthModal } from './components/AuthModal'
 import { BrandMark } from './components/BrandMark'
 import { NowPlayingDrawer } from './components/NowPlayingDrawer'
+import { NowPlayingStage } from './components/NowPlayingStage'
 import { PlayerBar } from './components/PlayerBar'
 import { PlaylistCoverCollage } from './components/PlaylistCoverCollage'
 import { AuthProvider, useAuth } from './context/AuthContext'
@@ -156,6 +158,14 @@ function MusicWorkspace() {
                   </button>
                 ))}
               </div>
+
+              <a
+                href="/"
+                className="nav-item"
+                style={{ marginTop: 8, borderTop: '1px solid var(--border-soft)', borderRadius: 10, fontSize: 12.5, paddingTop: 10, textDecoration: 'none', color: 'var(--text-soft)' }}
+              >
+                <Film size={15} color="var(--gold)" /> AuroraPlay Video ↗
+              </a>
             </div>
           </aside>
 
@@ -224,8 +234,8 @@ function MusicWorkspace() {
           <NowPlayingDrawer />
         </div>
 
-        <div>
-          <PlayerBar />
+        <div className="bottom-chrome">
+          <PlayerBar onNavigate={navigate} />
 
           {/* Mobile Fixed Bottom Nav */}
           <nav className="mobile-nav-bar" aria-label="Mobile Navigation">
@@ -266,6 +276,7 @@ function MusicWorkspace() {
         </div>
       )}
 
+      <NowPlayingStage onNavigate={navigate} />
       <AuthModal />
     </>
   )

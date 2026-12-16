@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Ban, Plus, Trash2 } from 'lucide-react'
+import { Ban, Play, Plus, Search, Shuffle, Trash2 } from 'lucide-react'
 import { PlaylistCoverCollage } from '../components/PlaylistCoverCollage'
 import { SongRow } from '../components/SongRow'
 import { useAuth } from '../context/AuthContext'
@@ -18,9 +18,10 @@ export function LibraryView({
   onNavigate: (hash: string) => void
 }) {
   const { isAuthenticated, activeProfile } = useAuth()
-  const { userPlaylists, refreshPlaylists, refreshOfflineIds, showToast } = usePlayer()
+  const { playSong, userPlaylists, refreshPlaylists, refreshOfflineIds, showToast } = usePlayer()
 
   const [tab, setTab] = useState<LibTab>(initialTab || 'playlists')
+  const [filterQ, setFilterQ] = useState('')
   const [likes, setLikes] = useState<Song[]>([])
   const [history, setHistory] = useState<Song[]>([])
   const [artists, setArtists] = useState<FollowedArtist[]>([])
@@ -126,10 +127,43 @@ export function LibraryView({
       )}
 
       {tab === 'likes' && (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-          {likes.map((s, idx) => (
-            <SongRow key={s.id} song={s} index={idx} contextQueue={likes} onNavigate={onNavigate} />
-          ))}
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+          {likes.length > 0 && (
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+              <div style={{ display: 'flex', gap: 8 }}>
+                <button className="btn-gold" style={{ padding: '7px 14px', fontSize: 12.5 }} onClick={() => playSong(likes[0], { queue: likes, contextLabel: 'Liked Songs' })}>
+                  <Play size={14} fill="currentColor" /> Play All
+                </button>
+                <button
+                  className="btn-glass"
+                  style={{ padding: '7px 12px', fontSize: 12.5 }}
+                  onClick={() => {
+                    const shuffled = [...likes].sort(() => Math.random() - 0.5)
+                    playSong(shuffled[0], { queue: shuffled, contextLabel: 'Liked Songs · Shuffle' })
+                  }}
+                >
+                  <Shuffle size={14} /> Shuffle
+                </button>
+              </div>
+              <div className="glass-panel" style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '6px 11px', borderRadius: 9999 }}>
+                <Search size={13} color="var(--muted)" />
+                <input
+                  type="text"
+                  value={filterQ}
+                  onChange={(e) => setFilterQ(e.target.value)}
+                  placeholder="Filter likes..."
+                  style={{ border: 'none', outline: 'none', background: 'transparent', color: 'var(--text)', fontSize: 12.5, width: 120 }}
+                />
+              </div>
+            </div>
+          )}
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+            {likes
+              .filter((s) => !filterQ.trim() || s.name.toLowerCase().includes(filterQ.toLowerCase()))
+              .map((s, idx) => (
+                <SongRow key={s.id} song={s} index={idx} contextQueue={likes} onNavigate={onNavigate} />
+              ))}
+          </div>
         </div>
       )}
 
@@ -151,10 +185,19 @@ export function LibraryView({
       )}
 
       {tab === 'history' && (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-          {history.map((s, idx) => (
-            <SongRow key={s.id} song={s} index={idx} contextQueue={history} onNavigate={onNavigate} />
-          ))}
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+          {history.length > 0 && (
+            <div style={{ display: 'flex', gap: 8 }}>
+              <button className="btn-gold" style={{ padding: '7px 14px', fontSize: 12.5 }} onClick={() => playSong(history[0], { queue: history, contextLabel: 'Listening History' })}>
+                <Play size={14} fill="currentColor" /> Play History
+              </button>
+            </div>
+          )}
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+            {history.map((s, idx) => (
+              <SongRow key={s.id} song={s} index={idx} contextQueue={history} onNavigate={onNavigate} />
+            ))}
+          </div>
         </div>
       )}
 
