@@ -450,7 +450,7 @@ Item {
                                         font.family: Theme.fontMono
                                         font.pixelSize: 9
                                         font.weight: Font.Bold
-                                        letterSpacing: 0.6
+                                        font.letterSpacing: 0.6
                                         color: Theme.okGreen
                                         anchors.verticalCenter: parent.verticalCenter
                                     }

@@ -57,6 +57,17 @@ New-Item -ItemType Directory -Force -Path $StageDir, $DistDir | Out-Null
 
 $builtExe = Join-Path $BuildDir "AuroraPlay.exe"
 if (-not (Test-Path $builtExe)) { throw "Missing compiled $builtExe" }
+
+Write-Host "==> Verifying compiled QML components..."
+$prevQpa = $env:QT_QPA_PLATFORM
+$env:QT_QPA_PLATFORM = "offscreen"
+try {
+    & $builtExe --verify-qml
+    if ($LASTEXITCODE -ne 0) { throw "QML runtime verification failed with exit code $LASTEXITCODE" }
+} finally {
+    if ($null -eq $prevQpa) { Remove-Item Env:QT_QPA_PLATFORM -ErrorAction SilentlyContinue } else { $env:QT_QPA_PLATFORM = $prevQpa }
+}
+
 Copy-Item $builtExe $StageDir -Force
 Copy-Item (Join-Path $DesktopDir "third_party\libmpv\libmpv-2.dll") $StageDir -Force
 

@@ -6,6 +6,7 @@
 #include <QMutex>
 #include <QMutexLocker>
 #include <QQmlApplicationEngine>
+#include <QQmlComponent>
 #include <QQmlContext>
 #include <QQuickStyle>
 #include <QQuickWindow>
@@ -13,6 +14,10 @@
 #include <QStandardPaths>
 #include <QSurfaceFormat>
 #include <QTextStream>
+#include <cstdio>
+#ifdef Q_OS_WIN
+#include <windows.h>
+#endif
 
 #include "core/AppConfigStore.hpp"
 #include "core/AppController.hpp"
@@ -67,7 +72,24 @@ void desktopLogHandler(QtMsgType type, const QMessageLogContext&, const QString&
 } // namespace
 
 int main(int argc, char* argv[]) {
-    qInstallMessageHandler(desktopLogHandler);
+    bool verifyQmlOnly = false;
+    for (int i = 1; i < argc; ++i) {
+        if (QString::fromLocal8Bit(argv[i]) == QStringLiteral("--verify-qml")) {
+            verifyQmlOnly = true;
+            break;
+        }
+    }
+    if (verifyQmlOnly) {
+#ifdef Q_OS_WIN
+        if (AttachConsole(ATTACH_PARENT_PROCESS)) {
+            FILE* dummy = nullptr;
+            freopen_s(&dummy, "CONOUT$", "w", stdout);
+            freopen_s(&dummy, "CONOUT$", "w", stderr);
+        }
+#endif
+    } else {
+        qInstallMessageHandler(desktopLogHandler);
+    }
     QQuickStyle::setStyle(QStringLiteral("Basic"));
     // Opaque double-buffered OpenGL RHI locked to VSync prevents DWM fullscreen compositing stalls
     QSurfaceFormat glFmt;
@@ -95,8 +117,8 @@ int main(int argc, char* argv[]) {
 
     qmlRegisterType<MpvVideoItem>("AuroraPlayDesktop", 1, 0, "MpvVideoItem");
 
-    AppConfigStore config;
-    {
+    AppConfigStore config(verifyQmlOnly ? (QDir::tempPath() + QStringLiteral("/auroraplay-qmlcheck")) : QString());
+    if (!verifyQmlOnly) {
         const QString logPath = QDir(config.configDir()).filePath(QStringLiteral("desktop.log"));
         const QString prevPath = QDir(config.configDir()).filePath(QStringLiteral("desktop.prev.log"));
         if (QFile::exists(logPath)) {
@@ -114,7 +136,9 @@ int main(int argc, char* argv[]) {
     }
     AuroraApiClient api(&config);
     LocalFailoverProxy proxy;
-    proxy.start();
+    if (!verifyQmlOnly) {
+        proxy.start();
+    }
     DownloadManager downloads(&config, &proxy);
     VlcLauncher vlc;
     DesktopUpdater updater(&config);
@@ -137,6 +161,39 @@ int main(int argc, char* argv[]) {
     QObject::connect(&engine, &QQmlEngine::warnings, &app, [](const QList<QQmlError>& errs) {
         for (const auto& e : errs) qWarning("%s", qPrintable(e.toString()));
     });
+
+    if (verifyQmlOnly) {
+        const QStringList qmlUrls = {
+            QStringLiteral("qrc:/qt/qml/AuroraPlayDesktop/qml/Main.qml"),
+            QStringLiteral("qrc:/qt/qml/AuroraPlayDesktop/qml/components/SidebarRail.qml"),
+            QStringLiteral("qrc:/qt/qml/AuroraPlayDesktop/qml/components/TitleBar.qml"),
+            QStringLiteral("qrc:/qt/qml/AuroraPlayDesktop/qml/components/QuickSearchModal.qml"),
+            QStringLiteral("qrc:/qt/qml/AuroraPlayDesktop/qml/pages/LoginPage.qml"),
+            QStringLiteral("qrc:/qt/qml/AuroraPlayDesktop/qml/pages/ProfilePickerPage.qml"),
+            QStringLiteral("qrc:/qt/qml/AuroraPlayDesktop/qml/pages/HomePage.qml"),
+            QStringLiteral("qrc:/qt/qml/AuroraPlayDesktop/qml/pages/CatalogPage.qml"),
+            QStringLiteral("qrc:/qt/qml/AuroraPlayDesktop/qml/pages/TitleDetailPage.qml"),
+            QStringLiteral("qrc:/qt/qml/AuroraPlayDesktop/qml/pages/TheaterPlayerPage.qml"),
+            QStringLiteral("qrc:/qt/qml/AuroraPlayDesktop/qml/pages/LiveTvPage.qml"),
+            QStringLiteral("qrc:/qt/qml/AuroraPlayDesktop/qml/pages/DownloadsPage.qml"),
+            QStringLiteral("qrc:/qt/qml/AuroraPlayDesktop/qml/pages/SettingsPage.qml"),
+        };
+        int failures = 0;
+        for (const QString& qmlUrl : qmlUrls) {
+            QQmlComponent comp(&engine, QUrl(qmlUrl));
+            if (comp.isError()) {
+                ++failures;
+                for (const QQmlError& e : comp.errors()) {
+                    std::fprintf(stderr, "QML ERROR [%s]: %s\n", qPrintable(qmlUrl), qPrintable(e.toString()));
+                }
+            }
+        }
+        if (failures > 0) {
+            return 1;
+        }
+        std::fprintf(stdout, "Verified %d QML components cleanly.\n", static_cast<int>(qmlUrls.size()));
+        return 0;
+    }
 
     const QUrl url(QStringLiteral("qrc:/qt/qml/AuroraPlayDesktop/qml/Main.qml"));
     QObject::connect(&engine, &QQmlApplicationEngine::objectCreationFailed, &app, []() {
