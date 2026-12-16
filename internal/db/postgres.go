@@ -523,7 +523,162 @@ BEGIN
 	CREATE INDEX IF NOT EXISTS idx_tg_iptv_channels_trgm_search ON tg_iptv_channels USING GIN (search_text gin_trgm_ops);
 EXCEPTION WHEN OTHERS THEN
 	NULL;
-END $$;`
+END $$;
+
+-- Aurora Music unified Go + PostgreSQL tables (isolated per AuroraPlay profile via user_key)
+CREATE TABLE IF NOT EXISTS tg_music_songs_cache (
+	song_id TEXT PRIMARY KEY,
+	source TEXT NOT NULL DEFAULT 'jiosaavn',
+	name TEXT NOT NULL DEFAULT '',
+	primary_artist TEXT NOT NULL DEFAULT '',
+	album_id TEXT NOT NULL DEFAULT '',
+	language TEXT NOT NULL DEFAULT '',
+	duration_sec INT NOT NULL DEFAULT 0,
+	play_count_global BIGINT NOT NULL DEFAULT 0,
+	cached_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+	raw_json JSONB NOT NULL DEFAULT '{}'::jsonb
+);
+
+CREATE INDEX IF NOT EXISTS idx_tg_music_songs_lang_pop ON tg_music_songs_cache (language, play_count_global DESC);
+CREATE INDEX IF NOT EXISTS idx_tg_music_songs_artist ON tg_music_songs_cache (primary_artist);
+CREATE INDEX IF NOT EXISTS idx_tg_music_songs_cached ON tg_music_songs_cache (cached_at DESC);
+
+CREATE TABLE IF NOT EXISTS tg_music_lyrics_cache (
+	song_id TEXT PRIMARY KEY,
+	provider TEXT NOT NULL DEFAULT '',
+	synced BOOLEAN NOT NULL DEFAULT FALSE,
+	plain_lyrics TEXT NOT NULL DEFAULT '',
+	lrc_text TEXT NOT NULL DEFAULT '',
+	parsed_lines JSONB NOT NULL DEFAULT '[]'::jsonb,
+	copyright TEXT NOT NULL DEFAULT '',
+	fetched_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS tg_music_events (
+	id BIGSERIAL PRIMARY KEY,
+	user_key TEXT NOT NULL DEFAULT '',
+	session_id TEXT NOT NULL DEFAULT '',
+	song_id TEXT NOT NULL,
+	event_type TEXT NOT NULL,
+	position_sec INT NOT NULL DEFAULT 0,
+	created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_tg_music_events_user ON tg_music_events (user_key, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_tg_music_events_type ON tg_music_events (event_type, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_tg_music_events_song ON tg_music_events (song_id, event_type);
+
+CREATE TABLE IF NOT EXISTS tg_music_user_taste (
+	user_key TEXT NOT NULL,
+	entity_type TEXT NOT NULL,
+	entity_value TEXT NOT NULL,
+	affinity_score DOUBLE PRECISION NOT NULL DEFAULT 0,
+	updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+	PRIMARY KEY (user_key, entity_type, entity_value)
+);
+
+CREATE INDEX IF NOT EXISTS idx_tg_music_user_taste_lookup ON tg_music_user_taste (user_key, entity_type, affinity_score DESC);
+
+CREATE TABLE IF NOT EXISTS tg_music_co_occurrence (
+	song_id_a TEXT NOT NULL,
+	song_id_b TEXT NOT NULL,
+	co_play_count BIGINT NOT NULL DEFAULT 0,
+	PRIMARY KEY (song_id_a, song_id_b)
+);
+
+CREATE INDEX IF NOT EXISTS idx_tg_music_co_occurrence_b ON tg_music_co_occurrence (song_id_b, co_play_count DESC);
+
+CREATE TABLE IF NOT EXISTS tg_music_playlists (
+	id BIGSERIAL PRIMARY KEY,
+	user_key TEXT NOT NULL,
+	name TEXT NOT NULL,
+	description TEXT NOT NULL DEFAULT '',
+	created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+	updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_tg_music_playlists_user ON tg_music_playlists (user_key, updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS tg_music_playlist_songs (
+	playlist_id BIGINT NOT NULL REFERENCES tg_music_playlists(id) ON DELETE CASCADE,
+	song_id TEXT NOT NULL,
+	position INT NOT NULL DEFAULT 0,
+	added_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+	PRIMARY KEY (playlist_id, song_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_tg_music_playlist_songs_pos ON tg_music_playlist_songs (playlist_id, position ASC, added_at ASC);
+
+CREATE TABLE IF NOT EXISTS tg_music_likes (
+	user_key TEXT NOT NULL,
+	song_id TEXT NOT NULL,
+	created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+	PRIMARY KEY (user_key, song_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_tg_music_likes_user ON tg_music_likes (user_key, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS tg_music_blocked (
+	user_key TEXT NOT NULL,
+	entity_type TEXT NOT NULL,
+	entity_id TEXT NOT NULL,
+	label TEXT NOT NULL DEFAULT '',
+	created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+	PRIMARY KEY (user_key, entity_type, entity_id)
+);
+
+CREATE TABLE IF NOT EXISTS tg_music_following (
+	user_key TEXT NOT NULL,
+	artist_id TEXT NOT NULL,
+	artist_name TEXT NOT NULL DEFAULT '',
+	image_url TEXT NOT NULL DEFAULT '',
+	created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+	PRIMARY KEY (user_key, artist_id)
+);
+
+CREATE TABLE IF NOT EXISTS tg_music_history (
+	user_key TEXT NOT NULL,
+	song_id TEXT NOT NULL,
+	play_count BIGINT NOT NULL DEFAULT 1,
+	played_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+	PRIMARY KEY (user_key, song_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_tg_music_history_user ON tg_music_history (user_key, played_at DESC);
+
+CREATE TABLE IF NOT EXISTS tg_music_search_history (
+	id BIGSERIAL PRIMARY KEY,
+	user_key TEXT NOT NULL,
+	query TEXT NOT NULL,
+	created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+	UNIQUE (user_key, query)
+);
+
+CREATE INDEX IF NOT EXISTS idx_tg_music_search_history_user ON tg_music_search_history (user_key, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS tg_music_trending (
+	language TEXT NOT NULL,
+	song_id TEXT NOT NULL,
+	play_count BIGINT NOT NULL DEFAULT 0,
+	updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+	PRIMARY KEY (language, song_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_tg_music_trending_lang ON tg_music_trending (language, play_count DESC);
+
+CREATE TABLE IF NOT EXISTS tg_music_now_playing (
+	user_key TEXT PRIMARY KEY,
+	song_id TEXT NOT NULL,
+	position_sec INT NOT NULL DEFAULT 0,
+	queue_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+	updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS tg_music_state (
+	key TEXT PRIMARY KEY,
+	value TEXT NOT NULL DEFAULT '',
+	updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);`
 	_, err := s.pool.Exec(ctx, ddl)
 	return err
 }

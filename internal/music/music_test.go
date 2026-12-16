@@ -1,0 +1,469 @@
+package music
+
+import (
+	"bytes"
+	"context"
+	"crypto/des"
+	"encoding/base64"
+	"encoding/json"
+	"io"
+	"math"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+)
+
+func encryptTestJioSaavnURL(plain string) string {
+	block, _ := des.NewCipher([]byte(jioSaavnDESKey))
+	padLen := des.BlockSize - (len(plain) % des.BlockSize)
+	padded := append([]byte(plain), bytes.Repeat([]byte{byte(padLen)}, padLen)...)
+	out := make([]byte, len(padded))
+	for i := 0; i < len(padded); i += des.BlockSize {
+		block.Encrypt(out[i:i+des.BlockSize], padded[i:i+des.BlockSize])
+	}
+	return base64.StdEncoding.EncodeToString(out)
+}
+
+func TestDecryptMediaURLsAndHelpers(t *testing.T) {
+	rawURL := "http://aac.saavncdn.com/123/abc_96.mp4"
+	enc := encryptTestJioSaavnURL(rawURL)
+
+	links, err := DecryptMediaURLs(enc)
+	if err != nil {
+		t.Fatalf("DecryptMediaURLs failed: %v", err)
+	}
+	if len(links) != 5 {
+		t.Fatalf("expected 5 quality links, got %d", len(links))
+	}
+	if links[0].Quality != "12kbps" || links[0].URL != "https://aac.saavncdn.com/123/abc_12.mp4" {
+		t.Fatalf("unexpected 12kbps link: %+v", links[0])
+	}
+	if links[4].Quality != "320kbps" || links[4].URL != "https://aac.saavncdn.com/123/abc_320.mp4" {
+		t.Fatalf("unexpected 320kbps link: %+v", links[4])
+	}
+
+	imgs := TransformImageURLs("http://c.saavncdn.com/123/art-150x150.jpg")
+	if len(imgs) != 3 || imgs[2].Quality != "500x500" || imgs[2].URL != "https://c.saavncdn.com/123/art-500x500.jpg" {
+		t.Fatalf("unexpected transformed images: %+v", imgs)
+	}
+
+	if got := DecodeHTML("Kesariya &amp; Co &#039;22&quot;"); got != `Kesariya & Co '22"` {
+		t.Fatalf("DecodeHTML got %q", got)
+	}
+	if got := NormalizeSearchQuery("  \u2018Hello   World\u2019 "); got != "'Hello World'" {
+		t.Fatalf("NormalizeSearchQuery got %q", got)
+	}
+}
+
+func TestJioSaavnProviderPolymorphicParsing(t *testing.T) {
+	enc := encryptTestJioSaavnURL("https://aac.saavncdn.com/001/song_96.mp4")
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		call := r.URL.Query().Get("__call")
+		w.Header().Set("Content-Type", "application/json")
+		switch call {
+		case "song.getDetails":
+			// Simulate object map variant sometimes returned by JioSaavn
+			_, _ = io.WriteString(w, `{
+				"s1": {
+					"id": "s1",
+					"song": "Kesariya &amp; More",
+					"language": "Hindi",
+					"play_count": "12345",
+					"image": "http://c.saavncdn.com/1/a-150x150.jpg",
+					"more_info": {
+						"duration": "268",
+						"album_id": "al1",
+						"album": "Brahmastra",
+						"has_lyrics": "true",
+						"encrypted_media_url": "`+enc+`",
+						"artistMap": {
+							"primary_artists": [{"id": "ar1", "name": "Arijit Singh", "image": "http://c.saavncdn.com/a-50x50.jpg"}]
+						}
+					}
+				}
+			}`)
+		case "artist.getArtistPageDetails":
+			_, _ = io.WriteString(w, `{
+				"artistId": "ar1",
+				"name": "Arijit Singh",
+				"follower_count": "999999",
+				"isVerified": true,
+				"bio": "[{\"title\":\"About\",\"text\":\"Singer\",\"sequence\":1}]",
+				"topSongs": {
+					"songs": [{
+						"id": "s1",
+						"title": "Kesariya",
+						"language": "hindi",
+						"more_info": {"duration": "268", "encrypted_media_url": "`+enc+`"}
+					}]
+				},
+				"topAlbums": {"albums": [{"id": "al1", "title": "Brahmastra", "more_info": {"song_count": "5"}}]},
+				"similarArtists": [{"id": "ar2", "name": "Pritam", "image_url": "http://c.saavncdn.com/p-50x50.jpg"}]
+			}`)
+		case "webradio.createEntityStation":
+			_, _ = io.WriteString(w, `{"stationid": "st-1"}`)
+		case "webradio.getSong":
+			_, _ = io.WriteString(w, `{
+				"stationid": "st-1",
+				"0": {"song": {"id": "s2", "title": "Tum Hi Ho", "language": "hindi", "more_info": {"duration": "260", "encrypted_media_url": "`+enc+`"}}},
+				"1": {"song": {"id": "s3", "title": "Channa Mereya", "language": "hindi", "more_info": {"duration": "290", "encrypted_media_url": "`+enc+`"}}}
+			}`)
+		case "lyrics.getLyrics":
+			_, _ = io.WriteString(w, `{"lyrics": "Line one<br/>Line two", "copyright": "Sony Music"}`)
+		default:
+			_, _ = io.WriteString(w, `{}`)
+		}
+	}))
+	defer srv.Close()
+
+	prov := NewJioSaavnProvider(srv.URL, srv.Client())
+	ctx := context.Background()
+
+	songs, err := prov.GetSongsByID(ctx, []string{"s1"})
+	if err != nil || len(songs) != 1 || songs[0].Name != "Kesariya & More" || songs[0].Duration != 268 {
+		t.Fatalf("unexpected GetSongsByID result: %+v err=%v", songs, err)
+	}
+	if len(songs[0].DownloadURL) != 5 {
+		t.Fatalf("expected 5 decrypted urls, got %+v", songs[0].DownloadURL)
+	}
+
+	ar, err := prov.GetArtist(ctx, "ar1", 0, 20, 20, "", "")
+	if err != nil || ar.Name != "Arijit Singh" || len(ar.TopSongs) != 1 || len(ar.TopAlbums) != 1 || len(ar.Bio) != 1 {
+		t.Fatalf("unexpected GetArtist result: %+v err=%v", ar, err)
+	}
+
+	sugs, err := prov.GetSongSuggestions(ctx, "s1", 5)
+	if err != nil || len(sugs) != 2 {
+		t.Fatalf("unexpected suggestions: %+v err=%v", sugs, err)
+	}
+
+	txt, _, cp, err := prov.GetUpstreamLyrics(ctx, "s1", "")
+	if err != nil || txt != "Line one\nLine two" || cp != "Sony Music" {
+		t.Fatalf("unexpected upstream lyrics: %q cp=%q err=%v", txt, cp, err)
+	}
+}
+
+func TestLyricsCascade5TierAndCache(t *testing.T) {
+	if got := CleanLyricsQuery("Tum Hi Ho (From \"Aashiqui 2\") [Remix] - Slowed"); got != "Tum Hi Ho" {
+		t.Fatalf("CleanLyricsQuery got %q", got)
+	}
+
+	lines := ParseLRC("[00:12.50]First line\n[00:18.000]Second line", 30)
+	if len(lines) != 2 || lines[0].TimeMs != 12500 || lines[0].EndMs != 18000 || lines[1].EndMs != 30000 {
+		t.Fatalf("ParseLRC unexpected: %+v", lines)
+	}
+
+	var mode string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch mode {
+		case "lrclib_tolerance":
+			if strings.HasPrefix(r.URL.Path, "/api/get") {
+				w.WriteHeader(404)
+				return
+			}
+			if strings.HasPrefix(r.URL.Path, "/api/search") {
+				_, _ = io.WriteString(w, `[
+					{"duration": 180, "syncedLyrics": "[00:01.00]Wrong track duration"},
+					{"duration": 241, "syncedLyrics": "[00:05.00]Matched duration line"}
+				]`)
+				return
+			}
+		case "simpmusic_tier2":
+			if strings.HasPrefix(r.URL.Path, "/v1/search") {
+				_, _ = io.WriteString(w, `{"data":[{"durationSeconds": 240, "syncedLyrics": "[00:04.20]SimpMusic line"}]}`)
+				return
+			}
+			w.WriteHeader(404)
+		case "netease_tier4":
+			if r.URL.Path == "/api/search/get" {
+				_, _ = io.WriteString(w, `{"result":{"songs":[{"id": 42, "duration": 241000}]}}`)
+				return
+			}
+			if r.URL.Path == "/api/song/lyric" {
+				_, _ = io.WriteString(w, `{"lrc":{"lyric":"[00:10.00]NetEase synced"}}`)
+				return
+			}
+			w.WriteHeader(404)
+		default:
+			w.WriteHeader(404)
+		}
+	}))
+	defer srv.Close()
+
+	store := NewMemoryStore()
+	prov := NewJioSaavnProvider("", nil)
+	// Mock upstream JioSaavn server for Tier 5
+	upSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, `{"lyrics": "JioSaavn native text", "copyright": "T-Series"}`)
+	}))
+	defer upSrv.Close()
+	prov = NewJioSaavnProvider(upSrv.URL, upSrv.Client())
+
+	res := NewLyricsResolver(store, prov, srv.Client())
+	res.SetEndpoints(srv.URL, srv.URL, srv.URL, srv.URL)
+	ctx := context.Background()
+
+	// 1. LRCLIB skips mismatched duration (180s) and picks ±3s match (241s)
+	mode = "lrclib_tolerance"
+	lrc, err := res.Resolve(ctx, Song{ID: "songA", Name: "Song A (From Film)", Duration: 240, Artists: SongArtists{Primary: []ArtistRef{{Name: "Artist"}}}})
+	if err != nil || lrc.Provider != "lrclib" || !lrc.Synced || lrc.Lines[0].Text != "Matched duration line" {
+		t.Fatalf("Tier 1 failed: %+v err=%v", lrc, err)
+	}
+
+	// Second call hits store cache even after upstream breaks
+	mode = "all_404"
+	cached, err := res.Resolve(ctx, Song{ID: "songA", Name: "Song A", Duration: 240})
+	if err != nil || !cached.Cached || cached.Provider != "lrclib" {
+		t.Fatalf("Cache hit failed: %+v err=%v", cached, err)
+	}
+
+	// 2. SimpMusic Tier 2 fallback
+	mode = "simpmusic_tier2"
+	lrc2, err := res.Resolve(ctx, Song{ID: "songB", Name: "Song B", Duration: 240})
+	if err != nil || lrc2.Provider != "simpmusic" || lrc2.Lines[0].Text != "SimpMusic line" {
+		t.Fatalf("Tier 2 failed: %+v err=%v", lrc2, err)
+	}
+
+	// 3. NetEase Tier 4 fallback
+	mode = "netease_tier4"
+	lrc4, err := res.Resolve(ctx, Song{ID: "songC", Name: "Song C", Duration: 240})
+	if err != nil || lrc4.Provider != "netease" || lrc4.Lines[0].Text != "NetEase synced" {
+		t.Fatalf("Tier 4 failed: %+v err=%v", lrc4, err)
+	}
+
+	// 4. JioSaavn Tier 5 plain lyrics fallback
+	mode = "all_404"
+	lrc5, err := res.Resolve(ctx, Song{ID: "songD", Name: "Song D", Duration: 240})
+	if err != nil || lrc5.Provider != "jiosaavn" || lrc5.Synced || lrc5.PlainLyrics != "JioSaavn native text" {
+		t.Fatalf("Tier 5 failed: %+v err=%v", lrc5, err)
+	}
+}
+
+func TestStreamProxyRangeAndSSRF(t *testing.T) {
+	payload := bytes.Repeat([]byte("0123456789ABCDEF"), 256) // 4096 bytes
+	cdnSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.ServeContent(w, r, "track.mp4", time.Unix(1700000000, 0), bytes.NewReader(payload))
+	}))
+	defer cdnSrv.Close()
+
+	store := NewMemoryStore()
+	_ = store.UpsertSongs(context.Background(), []Song{{
+		ID:          "trk1",
+		Name:        "Range Track",
+		DownloadURL: []QualityURL{{Quality: "320kbps", URL: cdnSrv.URL + "/track.mp4"}},
+	}})
+
+	proxy := NewStreamProxy(store, nil, cdnSrv.Client())
+	// Verify SSRF guard rejects loopback when allowLoopbacks is false
+	muxBlocked := http.NewServeMux()
+	muxBlocked.HandleFunc("GET /api/music/stream/{id}", proxy.ServeStream)
+	reqBlocked := httptest.NewRequest(http.MethodGet, "/api/music/stream/trk1", nil)
+	recBlocked := httptest.NewRecorder()
+	muxBlocked.ServeHTTP(recBlocked, reqBlocked)
+	if recBlocked.Code != http.StatusBadGateway {
+		t.Fatalf("expected SSRF block 502, got %d", recBlocked.Code)
+	}
+
+	// Enable loopback explicitly for test and verify Range 206 partial response
+	proxy.SetAllowLoopbacksForTest(true)
+	reqRange := httptest.NewRequest(http.MethodGet, "/api/music/stream/trk1?quality=320", nil)
+	reqRange.Header.Set("Range", "bytes=100-199")
+	recRange := httptest.NewRecorder()
+	muxBlocked.ServeHTTP(recRange, reqRange)
+
+	if recRange.Code != http.StatusPartialContent {
+		t.Fatalf("expected 206 Partial Content, got %d body=%s", recRange.Code, recRange.Body.String())
+	}
+	if recRange.Header().Get("Content-Range") != "bytes 100-199/4096" {
+		t.Fatalf("unexpected Content-Range: %q", recRange.Header().Get("Content-Range"))
+	}
+	if !bytes.Equal(recRange.Body.Bytes(), payload[100:200]) {
+		t.Fatal("proxied byte range mismatch")
+	}
+}
+
+func TestSchedulerCoPlayTasteDecayAndTrending(t *testing.T) {
+	store := NewMemoryStore()
+	ctx := context.Background()
+	now := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
+
+	_ = store.UpsertSongs(ctx, []Song{
+		{ID: "s1", Name: "One", Language: "hindi", Duration: 200, Album: AlbumRef{ID: "a1"}, Artists: SongArtists{Primary: []ArtistRef{{ID: "ar1", Name: "Artist A"}}}},
+		{ID: "s2", Name: "Two", Language: "hindi", Duration: 220, Album: AlbumRef{ID: "a2"}, Artists: SongArtists{Primary: []ArtistRef{{ID: "ar2", Name: "Artist B"}}}},
+		{ID: "s3", Name: "Three", Language: "english", Duration: 180, Album: AlbumRef{ID: "a3"}, Artists: SongArtists{Primary: []ArtistRef{{ID: "ar3", Name: "Artist C"}}}},
+	})
+
+	// s1 & s2 played 5 mins apart (co-play), s3 played 15 mins later (outside 10m window)
+	_ = store.RecordEvent(ctx, MusicEvent{UserKey: "user:alice", SessionID: "sess1", SongID: "s1", EventType: "play_start", CreatedAt: now.Add(-20 * time.Minute)})
+	_ = store.RecordEvent(ctx, MusicEvent{UserKey: "user:alice", SessionID: "sess1", SongID: "s2", EventType: "play_start", CreatedAt: now.Add(-15 * time.Minute)})
+	_ = store.RecordEvent(ctx, MusicEvent{UserKey: "user:alice", SessionID: "sess1", SongID: "s3", EventType: "play_start", CreatedAt: now})
+
+	// Like events: 1 fresh like (weight 2.0 * ~1.0) vs 1 30-day-old like on Artist C (weight 2.0 * 0.5 = 1.0)
+	_ = store.RecordEvent(ctx, MusicEvent{UserKey: "user:alice", SessionID: "sess1", SongID: "s1", EventType: "like", CreatedAt: now})
+	_ = store.RecordEvent(ctx, MusicEvent{UserKey: "user:alice", SessionID: "sess0", SongID: "s3", EventType: "like", CreatedAt: now.AddDate(0, 0, -30)})
+	_ = store.RecordEvent(ctx, MusicEvent{UserKey: "user:alice", SessionID: "sess1", SongID: "s1", EventType: "play_complete", CreatedAt: now})
+
+	sched := NewScheduler(store, nil)
+	sched.now = func() time.Time { return now }
+	if err := sched.RunAll(ctx); err != nil {
+		t.Fatalf("Scheduler RunAll failed: %v", err)
+	}
+
+	co, _ := store.GetCoOccurrences(ctx, "s1", 10)
+	if len(co) != 1 || co[0].SongIDB != "s2" {
+		t.Fatalf("expected only s1<->s2 co-occurrence inside 10m window, got %+v", co)
+	}
+
+	tastes, _ := store.GetUserTaste(ctx, "user:alice")
+	var ar1Score, ar3Score float64
+	for _, tr := range tastes {
+		if tr.EntityType == "artist" && tr.EntityValue == "Artist A" {
+			ar1Score = tr.AffinityScore
+		}
+		if tr.EntityType == "artist" && tr.EntityValue == "Artist C" {
+			ar3Score = tr.AffinityScore
+		}
+	}
+	// Artist A: like(2.0) + play_complete(1.0) = 3.0; Artist C (30 days old half-life): like(2.0)*0.5 = 1.0
+	if math.Abs(ar1Score-3.0) > 0.05 || math.Abs(ar3Score-1.0) > 0.05 {
+		t.Fatalf("unexpected decayed scores Artist A=%v Artist C=%v", ar1Score, ar3Score)
+	}
+
+	tr, _ := store.GetTrending(ctx, "hindi", 10)
+	if len(tr) != 2 {
+		t.Fatalf("expected 2 hindi trending songs, got %d", len(tr))
+	}
+}
+
+func TestRecommendationsBlocklistAndDiversity(t *testing.T) {
+	store := NewMemoryStore()
+	ctx := context.Background()
+	candidates := make([]Song, 0, 8)
+	// Seed song + 4 songs by Artist X + 1 blocked song + 1 blocked artist + 2 others
+	for i := 1; i <= 4; i++ {
+		candidates = append(candidates, Song{ID: "x" + strconv.Itoa(i), Name: "Track X", Language: "hindi", Artists: SongArtists{Primary: []ArtistRef{{ID: "ax", Name: "Artist X"}}}})
+	}
+	candidates = append(candidates,
+		Song{ID: "blkS", Name: "Disliked", Language: "hindi", Artists: SongArtists{Primary: []ArtistRef{{ID: "ay", Name: "Artist Y"}}}},
+		Song{ID: "blkA", Name: "From Blocked Artist", Language: "hindi", Artists: SongArtists{Primary: []ArtistRef{{ID: "ablocked", Name: "Blocked Singer"}}}},
+		Song{ID: "z1", Name: "Diverse Track 1", Language: "hindi", Artists: SongArtists{Primary: []ArtistRef{{ID: "az1", Name: "Artist Z1"}}}},
+		Song{ID: "z2", Name: "Diverse Track 2", Language: "hindi", Artists: SongArtists{Primary: []ArtistRef{{ID: "az2", Name: "Artist Z2"}}}},
+	)
+	_ = store.UpsertSongs(ctx, append(candidates, Song{ID: "seed", Name: "Seed", Language: "hindi", Artists: SongArtists{Primary: []ArtistRef{{ID: "ax", Name: "Artist X"}}}}))
+	_ = store.SetBlocked(ctx, "user:u1", "song", "blkS", "Disliked", true)
+	_ = store.SetBlocked(ctx, "user:u1", "artist", "ablocked", "Blocked Singer", true)
+
+	// Trending contains candidates
+	_ = store.RecordEvent(ctx, MusicEvent{UserKey: "user:u1", SessionID: "s", SongID: "seed", EventType: "play_start"})
+	for _, c := range candidates {
+		_ = store.RecordEvent(ctx, MusicEvent{UserKey: "other", SessionID: "s", SongID: c.ID, EventType: "play_complete"})
+	}
+	sched := NewScheduler(store, nil)
+	_ = sched.RecomputeTrending(ctx)
+
+	recs := NewRecommendations(store, nil)
+	list, err := recs.NextRadio(ctx, "user:u1", "seed", 6)
+	if err != nil {
+		t.Fatalf("NextRadio failed: %v", err)
+	}
+	for i, s := range list {
+		if s.ID == "blkS" || s.ID == "blkA" {
+			t.Fatalf("blocked track leaked into radio: %+v", s)
+		}
+		if i >= 2 && primaryArtistName(list[i-1]) == primaryArtistName(s) && primaryArtistName(list[i-2]) == primaryArtistName(s) {
+			t.Fatalf("consecutive artist limit (>2) violated at index %d: %+v", i, list)
+		}
+	}
+}
+
+func TestHandlersAuthAndProfileIsolation(t *testing.T) {
+	store := NewMemoryStore()
+	sv := NewService(store, NewJioSaavnProvider("", nil))
+
+	_ = store.UpsertSongs(context.Background(), []Song{
+		{ID: "m1", Name: "Aurora Dawn", Duration: 210, Language: "english", Image: []ImageURL{{Quality: "500x500", URL: "https://c.saavncdn.com/1-500x500.jpg"}}},
+		{ID: "m2", Name: "Obsidian Sky", Duration: 195, Language: "hindi", Image: []ImageURL{{Quality: "500x500", URL: "https://c.saavncdn.com/2-500x500.jpg"}}},
+	})
+
+	mux := http.NewServeMux()
+	sv.RegisterRoutes(mux, func(next func(http.ResponseWriter, *http.Request, AuthContext)) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			pid := r.Header.Get("X-Profile-Id")
+			uk := "user:hashir"
+			if pid == "2" {
+				uk = "user:hashir#p2"
+			}
+			next(w, r, AuthContext{OwnerKey: "user:hashir", UserKey: uk, DisplayName: "Hashir", Token: "tok123"})
+		}
+	})
+
+	doReq := func(method, path, body, pid string) *httptest.ResponseRecorder {
+		var rBody io.Reader
+		if body != "" {
+			rBody = strings.NewReader(body)
+		}
+		req := httptest.NewRequest(method, path, rBody)
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		if pid != "" {
+			req.Header.Set("X-Profile-Id", pid)
+		}
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// Profile 1 creates playlist, adds m2 then m1, reorders to m1,m2
+	rec := doReq(http.MethodPost, "/api/music/library/playlists", `{"name":"Late Night Drive"}`, "1")
+	if rec.Code != 200 {
+		t.Fatalf("create playlist failed: %d %s", rec.Code, rec.Body.String())
+	}
+	var createResp struct {
+		OK   bool         `json:"ok"`
+		Data UserPlaylist `json:"data"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &createResp)
+	plID := createResp.Data.ID
+
+	if r := doReq(http.MethodPost, "/api/music/library/playlists/"+strconv.FormatInt(plID, 10)+"/songs", `{"song_id":"m2"}`, "1"); r.Code != 200 {
+		t.Fatalf("add m2 failed: %s", r.Body.String())
+	}
+	if r := doReq(http.MethodPost, "/api/music/library/playlists/"+strconv.FormatInt(plID, 10)+"/songs", `{"song_id":"m1"}`, "1"); r.Code != 200 {
+		t.Fatalf("add m1 failed: %s", r.Body.String())
+	}
+	if r := doReq(http.MethodPut, "/api/music/library/playlists/"+strconv.FormatInt(plID, 10)+"/reorder", `{"song_ids":["m1","m2"]}`, "1"); r.Code != 200 {
+		t.Fatalf("reorder failed: %s", r.Body.String())
+	}
+
+	// Profile 2 must NOT see or access Profile 1's playlist!
+	if r := doReq(http.MethodGet, "/api/music/library/playlists/"+strconv.FormatInt(plID, 10), "", "2"); r.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 cross-profile playlist isolation, got %d", r.Code)
+	}
+	p2List := doReq(http.MethodGet, "/api/music/library/playlists", "", "2")
+	var p2Resp struct {
+		Data []UserPlaylist `json:"data"`
+	}
+	_ = json.Unmarshal(p2List.Body.Bytes(), &p2Resp)
+	if len(p2Resp.Data) != 0 {
+		t.Fatalf("expected empty playlist list for profile 2, got %+v", p2Resp.Data)
+	}
+
+	// Profile 1 verifies reordered order + cover collage + ProxyURL hydration
+	p1Get := doReq(http.MethodGet, "/api/music/library/playlists/"+strconv.FormatInt(plID, 10), "", "1")
+	var p1Resp struct {
+		Data UserPlaylist `json:"data"`
+	}
+	_ = json.Unmarshal(p1Get.Body.Bytes(), &p1Resp)
+	if len(p1Resp.Data.Songs) != 2 || p1Resp.Data.Songs[0].ID != "m1" || !strings.HasPrefix(p1Resp.Data.Songs[0].ProxyURL, "/api/music/stream/m1") {
+		t.Fatalf("unexpected playlist get: %+v", p1Resp.Data)
+	}
+	if len(p1Resp.Data.CoverImages) != 2 {
+		t.Fatalf("expected 2 cover collage URLs, got %+v", p1Resp.Data.CoverImages)
+	}
+}

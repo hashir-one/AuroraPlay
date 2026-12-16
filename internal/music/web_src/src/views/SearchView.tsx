@@ -1,0 +1,248 @@
+import { useEffect, useState } from 'react'
+import { Search, Trash2, X } from 'lucide-react'
+import { SongRow } from '../components/SongRow'
+import { useAuth } from '../context/AuthContext'
+import type { Album, ArtistRef, CatalogPlaylist, Song } from '../types'
+import { getBestImage, musicApi } from '../utils/api'
+
+type SearchFilter = 'all' | 'songs' | 'albums' | 'artists' | 'playlists'
+
+export function SearchView({
+  initialQuery,
+  onNavigate,
+}: {
+  initialQuery?: string
+  onNavigate: (hash: string) => void
+}) {
+  const { isAuthenticated } = useAuth()
+  const [query, setQuery] = useState(initialQuery || '')
+  const [filter, setFilter] = useState<SearchFilter>('all')
+  const [recent, setRecent] = useState<string[]>([])
+  const [songs, setSongs] = useState<Song[]>([])
+  const [albums, setAlbums] = useState<Album[]>([])
+  const [artists, setArtists] = useState<ArtistRef[]>([])
+  const [playlists, setPlaylists] = useState<CatalogPlaylist[]>([])
+  const [loading, setLoading] = useState(false)
+
+  useEffect(() => {
+    if (isAuthenticated) {
+      void musicApi.searchHistory().then(setRecent).catch(() => {})
+    }
+  }, [isAuthenticated])
+
+  useEffect(() => {
+    const trimmed = query.trim()
+    if (!trimmed || !isAuthenticated) {
+      setSongs([])
+      setAlbums([])
+      setArtists([])
+      setPlaylists([])
+      return
+    }
+    const timer = window.setTimeout(async () => {
+      setLoading(true)
+      try {
+        const [sRes, aRes, arRes, plRes] = await Promise.all([
+          musicApi.searchSongs(trimmed, 1, filter === 'songs' ? 30 : 12, true),
+          musicApi.searchAlbums(trimmed, 1, filter === 'albums' ? 24 : 8),
+          musicApi.searchArtists(trimmed, 1, filter === 'artists' ? 24 : 8),
+          musicApi.searchPlaylists(trimmed, 1, filter === 'playlists' ? 24 : 8),
+        ])
+        setSongs(sRes.results || [])
+        setAlbums(aRes.results || [])
+        setArtists(arRes.results || [])
+        setPlaylists(plRes.results || [])
+        void musicApi.searchHistory().then(setRecent).catch(() => {})
+      } catch {} finally {
+        setLoading(false)
+      }
+    }, 320)
+    return () => window.clearTimeout(timer)
+  }, [query, filter, isAuthenticated])
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
+      {/* Search Bar */}
+      <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap', minWidth: 0 }}>
+        <div
+          className="glass-panel"
+          style={{
+            flex: 1,
+            minWidth: 0,
+            width: '100%',
+            display: 'flex',
+            alignItems: 'center',
+            gap: 10,
+            padding: '10px 14px',
+            borderRadius: 9999,
+            borderColor: 'var(--border-gold)',
+          }}
+        >
+          <Search size={17} color="var(--gold)" />
+          <input
+            autoFocus
+            type="text"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="Search songs, artists, albums, playlists..."
+            style={{
+              flex: 1,
+              minWidth: 0,
+              border: 'none',
+              outline: 'none',
+              background: 'transparent',
+              color: 'var(--text)',
+              fontSize: 15,
+            }}
+          />
+          {query && (
+            <button
+              className="btn-glass"
+              style={{ padding: 4, border: 'none', background: 'transparent' }}
+              onClick={() => setQuery('')}
+              aria-label="Clear search"
+            >
+              <X size={15} />
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Category Pills */}
+      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', minWidth: 0 }}>
+        {(['all', 'songs', 'albums', 'artists', 'playlists'] as SearchFilter[]).map((f) => (
+          <button
+            key={f}
+            className={filter === f ? 'btn-gold' : 'btn-glass'}
+            style={{ padding: '7px 14px', fontSize: 12.5, textTransform: 'capitalize' }}
+            onClick={() => setFilter(f)}
+          >
+            {f}
+          </button>
+        ))}
+      </div>
+
+      {/* Recent Search History Chips */}
+      {!query.trim() && recent.length > 0 && (
+        <section>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 10 }}>
+            <h3 style={{ margin: 0, fontSize: 15, fontWeight: 700 }}>Recent Searches</h3>
+            <button
+              className="btn-glass"
+              style={{ padding: '5px 10px', fontSize: 11 }}
+              onClick={async () => {
+                await musicApi.clearSearchHistory()
+                setRecent([])
+              }}
+            >
+              <Trash2 size={12} /> Clear All
+            </button>
+          </div>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+            {recent.map((q) => (
+              <div
+                key={q}
+                className="btn-glass"
+                style={{ padding: '6px 12px', fontSize: 12.5, gap: 8 }}
+                onClick={() => setQuery(q)}
+              >
+                <span>{q}</span>
+                <X
+                  size={12}
+                  color="var(--muted)"
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    void musicApi.clearSearchHistory(q).then(() => setRecent((r) => r.filter((x) => x !== q)))
+                  }}
+                />
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {loading && <div style={{ color: 'var(--muted)', fontSize: 13 }}>Searching catalog...</div>}
+
+      {(filter === 'all' || filter === 'songs') && songs.length > 0 && (
+        <section>
+          <h2 style={{ margin: '0 0 10px 0', fontSize: 17, fontWeight: 700 }}>Songs</h2>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+            {songs.map((s) => (
+              <SongRow key={s.id} song={s} contextQueue={songs} onNavigate={onNavigate} />
+            ))}
+          </div>
+        </section>
+      )}
+
+      {(filter === 'all' || filter === 'artists') && artists.length > 0 && (
+        <section>
+          <h2 style={{ margin: '0 0 10px 0', fontSize: 17, fontWeight: 700 }}>Artists</h2>
+          <div className="media-grid">
+            {artists.map((ar) => (
+              <div key={ar.id} className="media-card" style={{ textAlign: 'center' }} onClick={() => onNavigate(`#/artist/${ar.id}`)}>
+                <img
+                  src={getBestImage(ar.image, '500x500')}
+                  alt={ar.name}
+                  style={{ width: '82%', aspectRatio: '1', borderRadius: '9999px', objectFit: 'cover', margin: '4px auto 0 auto' }}
+                  loading="lazy"
+                />
+                <div className="clamp-1" style={{ fontWeight: 700, fontSize: 14, marginTop: 10 }}>
+                  {ar.name}
+                </div>
+                <div style={{ fontSize: 11, color: 'var(--muted)' }}>Artist</div>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {(filter === 'all' || filter === 'albums') && albums.length > 0 && (
+        <section>
+          <h2 style={{ margin: '0 0 10px 0', fontSize: 17, fontWeight: 700 }}>Albums</h2>
+          <div className="media-grid">
+            {albums.map((al) => (
+              <div key={al.id} className="media-card" onClick={() => onNavigate(`#/album/${al.id}`)}>
+                <img
+                  src={getBestImage(al.image, '500x500')}
+                  alt={al.name}
+                  style={{ width: '100%', aspectRatio: '1', borderRadius: 10, objectFit: 'cover' }}
+                  loading="lazy"
+                />
+                <div className="clamp-1" style={{ fontWeight: 700, fontSize: 14, marginTop: 9 }}>
+                  {al.name}
+                </div>
+                <div className="clamp-1" style={{ fontSize: 12, color: 'var(--muted)' }}>
+                  {al.year || 'Album'}
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {(filter === 'all' || filter === 'playlists') && playlists.length > 0 && (
+        <section>
+          <h2 style={{ margin: '0 0 10px 0', fontSize: 17, fontWeight: 700 }}>Playlists</h2>
+          <div className="media-grid">
+            {playlists.map((pl) => (
+              <div key={pl.id} className="media-card" onClick={() => onNavigate(`#/playlist/${pl.id}`)}>
+                <img
+                  src={getBestImage(pl.image, '500x500')}
+                  alt={pl.name}
+                  style={{ width: '100%', aspectRatio: '1', borderRadius: 10, objectFit: 'cover' }}
+                  loading="lazy"
+                />
+                <div className="clamp-1" style={{ fontWeight: 700, fontSize: 14, marginTop: 9 }}>
+                  {pl.name}
+                </div>
+                <div className="clamp-1" style={{ fontSize: 12, color: 'var(--muted)' }}>
+                  {pl.song_count ? `${pl.song_count} tracks` : 'Playlist'}
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+    </div>
+  )
+}

@@ -24,6 +24,7 @@ import (
 	tgcrypto "tg-dirl/internal/crypto"
 	"tg-dirl/internal/db"
 	"tg-dirl/internal/iptv"
+	"tg-dirl/internal/music"
 	"tg-dirl/internal/provisioner"
 	"tg-dirl/internal/server"
 	"tg-dirl/internal/state"
@@ -214,6 +215,7 @@ func runServer(envPath string) error {
 	}
 	var catSvc *catalog.Service
 	var iptvSvc *iptv.Service
+	var musicSched *music.Scheduler
 	if cfg.IsWorkerMode() {
 		log.Info("Starting in HTTP worker-only mode (Telegram command polling disabled; sharing SECRET_KEY and LOG_CHANNEL)")
 	} else {
@@ -241,6 +243,9 @@ func runServer(envPath string) error {
 			httpSrv.AttachCatalog(catSvc)
 			iptvSvc = iptv.NewService(cfg, log, pgStore)
 			httpSrv.AttachIPTV(iptvSvc)
+			musicSvc := music.NewService(music.NewPGStore(pgStore), music.NewJioSaavnProvider("", nil))
+			httpSrv.AttachMusic(musicSvc)
+			musicSched = music.NewScheduler(musicSvc.Store, log)
 		}
 	}
 
@@ -323,6 +328,9 @@ func runServer(envPath string) error {
 	}
 	if iptvSvc != nil {
 		iptvSvc.StartBackgroundSync(ctx)
+	}
+	if musicSched != nil {
+		musicSched.Start(ctx, 20*time.Minute)
 	}
 
 	select {

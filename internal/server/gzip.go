@@ -37,7 +37,8 @@ func isBypassedGzipPath(p string) bool {
 		strings.HasPrefix(p, "/meta/") ||
 		strings.HasPrefix(p, "/download/") ||
 		strings.HasPrefix(p, "/app/") ||
-		strings.HasPrefix(p, "/api/app/thumb/")
+		strings.HasPrefix(p, "/api/app/thumb/") ||
+		strings.HasPrefix(p, "/api/music/stream/")
 }
 
 func acceptsGzip(hdr string) bool {

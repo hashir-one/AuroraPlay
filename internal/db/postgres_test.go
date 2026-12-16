@@ -30,6 +30,15 @@ func TestNilStoreSafety(t *testing.T) {
 	if err != nil || sum.TotalFiles != 0 {
 		t.Fatalf("unexpected stats summary on nil store: %+v err=%v", sum, err)
 	}
+	if rec, ok, err := s.GetMusicSongCache(ctx, "x"); err != nil || ok || rec.SongID != "" {
+		t.Fatalf("unexpected music cache result on nil store: %+v ok=%v err=%v", rec, ok, err)
+	}
+	if hist, err := s.GetMusicHistory(ctx, "user:a", 10); err != nil || len(hist) != 0 {
+		t.Fatalf("unexpected music history on nil store: %+v err=%v", hist, err)
+	}
+	if np, err := s.GetMusicNowPlaying(ctx, "user:a"); err != nil || np != nil {
+		t.Fatalf("unexpected music now playing on nil store: %+v err=%v", np, err)
+	}
 }
 
 func TestNormalizeSearchQuery(t *testing.T) {

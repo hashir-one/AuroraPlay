@@ -193,6 +193,7 @@ func (s *Server) handleAppInfo(w http.ResponseWriter, r *http.Request) {
 		"ok":                    true,
 		"brand_name":            s.cfg.GetBrandName(),
 		"live_tv_enabled":       s.cfg.IsLiveTVEnabled() && s.iptv != nil,
+		"music_enabled":         s.music != nil,
 		"signup_enabled":        s.cfg.IsAppSignupEnabled() && s.appDB != nil,
 		"app_version":           rel.Version,
 		"apk_download_url":      apkDownloadURL,

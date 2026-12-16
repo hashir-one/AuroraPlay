@@ -21,6 +21,7 @@ import (
 	"tg-dirl/internal/config"
 	tgcrypto "tg-dirl/internal/crypto"
 	"tg-dirl/internal/db"
+	"tg-dirl/internal/music"
 	"tg-dirl/internal/state"
 	"tg-dirl/internal/stream"
 	tginternal "tg-dirl/internal/tg"
@@ -112,6 +113,9 @@ type Server struct {
 	promoter           PromoterClient
 	provisioner        VPSProvisionerClient
 	iptv               IPTVProvider
+	music              *music.Service
+	musicMux           *http.ServeMux
+	musicSPA           http.Handler
 	bytesServed        atomic.Int64
 	totalRequests   atomic.Int64
 
@@ -255,6 +259,10 @@ func NewServerWithStreamer(
 	mux.HandleFunc("POST /api/app/live/favorites/{channelId}", s.requireApp(s.handleAppLiveFavorite))
 	mux.HandleFunc("DELETE /api/app/live/favorites/{channelId}", s.requireApp(s.handleAppLiveFavorite))
 
+	// Aurora Music web studio (SPA served cleanly at /music/; /api/music/* dispatched below)
+	mux.HandleFunc("GET /music", s.handleMusicRedirect)
+	mux.HandleFunc("GET /music/", s.handleMusicSPA)
+
 	topHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		adminBase := s.cfg.GetAdminPath()
 		if adminBase != "" && (r.URL.Path == adminBase || strings.HasPrefix(r.URL.Path, adminBase+"/")) {
@@ -274,6 +282,10 @@ func NewServerWithStreamer(
 			}
 			r2.URL = &u2
 			adminMux.ServeHTTP(w, r2)
+			return
+		}
+		if strings.HasPrefix(r.URL.Path, "/api/music/") {
+			s.handleMusicAPI(w, r)
 			return
 		}
 		mux.ServeHTTP(w, r)
