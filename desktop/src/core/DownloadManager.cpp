@@ -5,21 +5,425 @@
 #include <QDateTime>
 #include <QDesktopServices>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QMetaObject>
+#include <QNetworkAccessManager>
+#include <QNetworkReply>
+#include <QNetworkRequest>
+#include <QPointer>
 #include <QProcess>
 #include <QRegularExpression>
 #include <QSaveFile>
 #include <QUrl>
 #include <QUuid>
 
+class DownloadWorker : public QObject {
+    Q_OBJECT
+public:
+    explicit DownloadWorker(QObject* parent = nullptr) : QObject(parent) {}
+
+public slots:
+    void writeStateFile(const QString& statePath, const QByteArray& jsonBytes) {
+        if (statePath.isEmpty()) return;
+        QDir().mkpath(QFileInfo(statePath).absolutePath());
+        QSaveFile f(statePath);
+        if (f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+            f.write(jsonBytes);
+            f.commit();
+        }
+    }
+
+    void startTask(const QVariantMap& spec) {
+        ensureNam();
+        const QString id = spec.value(QStringLiteral("id")).toString();
+        if (id.isEmpty()) return;
+
+        cleanupSession(id, false);
+
+        auto sess = std::make_shared<Session>();
+        sess->id = id;
+        sess->downloadUrl = spec.value(QStringLiteral("download_url")).toString();
+        sess->mirrors = spec.value(QStringLiteral("mirrors")).toStringList();
+        sess->localPath = spec.value(QStringLiteral("local_path")).toString();
+        sess->partPath = sess->localPath + QStringLiteral(".part");
+        sess->totalBytes = static_cast<qint64>(spec.value(QStringLiteral("total_bytes")).toDouble());
+        sess->downloadedBytes = static_cast<qint64>(spec.value(QStringLiteral("downloaded_bytes")).toDouble());
+        sess->supportsRange = spec.value(QStringLiteral("supports_range")).toBool();
+        for (const QVariant& sv : spec.value(QStringLiteral("segments")).toList()) {
+            const QVariantMap sm = sv.toMap();
+            DownloadManager::ByteSegment seg;
+            seg.start = static_cast<qint64>(sm.value(QStringLiteral("start")).toDouble());
+            seg.end = static_cast<qint64>(sm.value(QStringLiteral("end")).toDouble());
+            seg.downloaded = static_cast<qint64>(sm.value(QStringLiteral("downloaded")).toDouble());
+            sess->segments.append(seg);
+        }
+        sess->progressClock.start();
+        m_sessions.insert(id, sess);
+
+        if (!sess->segments.isEmpty() && sess->totalBytes > 0) {
+            if (!openPersistentPartFile(sess)) {
+                m_sessions.remove(id);
+                emit taskFailed(id, QStringLiteral("Cannot open output file for writing"));
+                return;
+            }
+            for (int s = 0; s < sess->segments.size(); ++s) {
+                const auto& seg = sess->segments.at(s);
+                if (seg.start + seg.downloaded <= seg.end) {
+                    launchSegment(sess, s, s, 0);
+                }
+            }
+            return;
+        }
+        probeAndStart(sess);
+    }
+
+    void pauseTask(const QString& id) {
+        cleanupSession(id, false);
+    }
+
+    void cancelTask(const QString& id, const QString& localPath) {
+        cleanupSession(id, true, localPath);
+    }
+
+    void shutdownAll() {
+        const QStringList ids = m_sessions.keys();
+        for (const QString& id : ids) {
+            cleanupSession(id, false);
+        }
+    }
+
+signals:
+    void taskMetadataReady(const QString& id, qint64 totalBytes, bool supportsRange, const QVariantList& segments);
+    void taskProgress(const QString& id, qint64 totalDownloaded, const QVariantList& segProgress);
+    void taskCompleted(const QString& id, qint64 totalBytes);
+    void taskFailed(const QString& id, const QString& error);
+
+private:
+    struct Session {
+        QString id;
+        QString downloadUrl;
+        QStringList mirrors;
+        QString localPath;
+        QString partPath;
+        bool supportsRange = false;
+        qint64 totalBytes = 0;
+        qint64 downloadedBytes = 0;
+        bool aborted = false;
+        QList<DownloadManager::ByteSegment> segments;
+        QList<QPointer<QNetworkReply>> replies;
+        std::unique_ptr<QFile> partFile;
+        QElapsedTimer progressClock;
+    };
+
+    void ensureNam() {
+        if (!m_nam) {
+            m_nam = new QNetworkAccessManager(this);
+            m_nam->setTransferTimeout(30000);
+        }
+    }
+
+    static QString resolveMirrorUrl(const Session& s, int mirrorIdx) {
+        if (s.mirrors.isEmpty()) return s.downloadUrl;
+        const int n = s.mirrors.size();
+        return LocalFailoverProxy::rewriteUrlToMirror(s.downloadUrl, s.mirrors.at(((mirrorIdx % n) + n) % n));
+    }
+
+    static QVariantList serializeSegments(const QList<DownloadManager::ByteSegment>& segs) {
+        QVariantList out;
+        out.reserve(segs.size());
+        for (const auto& seg : segs) {
+            QVariantMap m;
+            m.insert(QStringLiteral("start"), seg.start);
+            m.insert(QStringLiteral("end"), seg.end);
+            m.insert(QStringLiteral("downloaded"), seg.downloaded);
+            out.append(m);
+        }
+        return out;
+    }
+
+    bool openPersistentPartFile(const std::shared_ptr<Session>& sess) {
+        if (sess->partFile && sess->partFile->isOpen()) return true;
+        QDir().mkpath(QFileInfo(sess->partPath).absolutePath());
+        auto f = std::make_unique<QFile>(sess->partPath);
+        if (!f->open(QIODevice::ReadWrite)) {
+            return false;
+        }
+        sess->partFile = std::move(f);
+        return true;
+    }
+
+    void cleanupSession(const QString& id, bool deleteFiles, const QString& fallbackLocalPath = QString()) {
+        auto it = m_sessions.find(id);
+        QString partPath;
+        QString localPath = fallbackLocalPath;
+        if (it != m_sessions.end()) {
+            auto sess = it.value();
+            sess->aborted = true;
+            partPath = sess->partPath;
+            if (localPath.isEmpty()) localPath = sess->localPath;
+            for (const auto& r : sess->replies) {
+                if (r) r->abort();
+            }
+            sess->replies.clear();
+            if (sess->partFile) {
+                if (sess->partFile->isOpen()) {
+                    sess->partFile->flush();
+                    sess->partFile->close();
+                }
+                sess->partFile.reset();
+            }
+            m_sessions.erase(it);
+        }
+        if (deleteFiles) {
+            if (partPath.isEmpty() && !localPath.isEmpty()) {
+                partPath = localPath + QStringLiteral(".part");
+            }
+            if (!partPath.isEmpty()) QFile::remove(partPath);
+            if (!localPath.isEmpty()) QFile::remove(localPath);
+        }
+    }
+
+    void probeAndStart(const std::shared_ptr<Session>& sess) {
+        QNetworkRequest req{QUrl(sess->downloadUrl)};
+        req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
+        req.setRawHeader("Range", "bytes=0-0");
+        req.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("AuroraPlayDesktop/%1").arg(QStringLiteral(AURORAPLAY_DESKTOP_VERSION)));
+
+        QNetworkReply* reply = m_nam->get(req);
+        sess->replies.append(reply);
+        connect(reply, &QNetworkReply::finished, this, [this, sess, reply]() {
+            sess->replies.removeOne(reply);
+            if (sess->aborted) {
+                reply->deleteLater();
+                return;
+            }
+            const int code = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+            qint64 total = -1;
+            bool supportsRange = false;
+            if (code == 206 && reply->hasRawHeader("Content-Range")) {
+                const QString cr = QString::fromUtf8(reply->rawHeader("Content-Range"));
+                const int slash = cr.lastIndexOf('/');
+                if (slash > 0) {
+                    bool ok = false;
+                    const qint64 parsed = cr.mid(slash + 1).trimmed().toLongLong(&ok);
+                    if (ok && parsed > 0) {
+                        total = parsed;
+                        supportsRange = true;
+                    }
+                }
+            } else if (code == 200) {
+                total = reply->header(QNetworkRequest::ContentLengthHeader).toLongLong();
+            }
+            if (reply->error() != QNetworkReply::NoError && code != 206 && code != 200) {
+                const QString err = reply->errorString();
+                reply->deleteLater();
+                const QString id = sess->id;
+                cleanupSession(id, false);
+                emit taskFailed(id, err);
+                return;
+            }
+            reply->deleteLater();
+
+            sess->totalBytes = qMax<qint64>(0, total);
+            sess->supportsRange = supportsRange;
+            sess->downloadedBytes = 0;
+
+            QFile::remove(sess->partPath);
+            if (!openPersistentPartFile(sess)) {
+                const QString id = sess->id;
+                cleanupSession(id, false);
+                emit taskFailed(id, QStringLiteral("Cannot open output file for writing"));
+                return;
+            }
+
+            const int conns = (sess->supportsRange && sess->totalBytes >= 4 * 1024 * 1024) ? 4 : 1;
+            sess->segments = DownloadManager::planSegments(sess->totalBytes > 0 ? sess->totalBytes : 1, conns);
+            if (sess->totalBytes == 0) {
+                sess->segments = {{0, -1, 0}};
+            }
+
+            emit taskMetadataReady(sess->id, sess->totalBytes, sess->supportsRange, serializeSegments(sess->segments));
+
+            for (int s = 0; s < sess->segments.size(); ++s) {
+                launchSegment(sess, s, s, 0);
+            }
+        });
+    }
+
+    void launchSegment(const std::shared_ptr<Session>& sess, int segIdx, int mirrorOffset, int retryCount) {
+        if (sess->aborted || segIdx < 0 || segIdx >= sess->segments.size()) return;
+        const auto& seg = sess->segments.at(segIdx);
+        const qint64 reqStart = seg.start + seg.downloaded;
+        if (seg.end >= 0 && reqStart > seg.end) return;
+
+        const QString url = resolveMirrorUrl(*sess, mirrorOffset);
+        QNetworkRequest req{QUrl(url)};
+        req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
+        req.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("AuroraPlayDesktop/%1").arg(QStringLiteral(AURORAPLAY_DESKTOP_VERSION)));
+        if (sess->supportsRange && seg.end >= 0) {
+            req.setRawHeader("Range", QStringLiteral("bytes=%1-%2").arg(reqStart).arg(seg.end).toUtf8());
+        }
+
+        QNetworkReply* reply = m_nam->get(req);
+        reply->setReadBufferSize(512 * 1024);
+        sess->replies.append(reply);
+
+        connect(reply, &QNetworkReply::readyRead, this, [this, sess, reply, segIdx]() {
+            if (sess->aborted || segIdx >= sess->segments.size() || !sess->partFile || !sess->partFile->isOpen()) return;
+            const int code = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+            if (code >= 400) return;
+
+            const QByteArray chunk = reply->readAll();
+            if (chunk.isEmpty()) return;
+
+            auto& segRef = sess->segments[segIdx];
+            const qint64 writePos = segRef.start + segRef.downloaded;
+            if (!sess->partFile->seek(writePos)) return;
+            const qint64 written = sess->partFile->write(chunk);
+            if (written > 0) {
+                segRef.downloaded += written;
+                sess->downloadedBytes += written;
+                if (sess->progressClock.elapsed() >= 250) {
+                    sess->progressClock.restart();
+                    emit taskProgress(sess->id, sess->downloadedBytes, serializeSegments(sess->segments));
+                }
+            }
+        });
+
+        connect(reply, &QNetworkReply::finished, this, [this, sess, reply, segIdx, mirrorOffset, retryCount]() {
+            sess->replies.removeOne(reply);
+            const int code = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+            const QNetworkReply::NetworkError netErr = reply->error();
+            const QString errStr = reply->errorString();
+            reply->deleteLater();
+
+            if (sess->aborted || segIdx >= sess->segments.size()) return;
+
+            const auto& segRef = sess->segments.at(segIdx);
+            const bool segDone = (segRef.end < 0 && netErr == QNetworkReply::NoError && code < 400) ||
+                                 (segRef.end >= 0 && (segRef.start + segRef.downloaded > segRef.end));
+            if (!segDone) {
+                if (retryCount < 6 && netErr != QNetworkReply::OperationCanceledError) {
+                    QTimer::singleShot(800, this, [this, sess, segIdx, mirrorOffset, retryCount]() {
+                        launchSegment(sess, segIdx, mirrorOffset + 1, retryCount + 1);
+                    });
+                    return;
+                }
+                const QString id = sess->id;
+                const QString err = errStr.isEmpty() ? QStringLiteral("Segment download interrupted (HTTP %1)").arg(code) : errStr;
+                cleanupSession(id, false);
+                emit taskFailed(id, err);
+                return;
+            }
+
+            bool allComplete = true;
+            for (const auto& s : sess->segments) {
+                if (s.end >= 0 && s.start + s.downloaded <= s.end) {
+                    allComplete = false;
+                    break;
+                }
+            }
+            if (allComplete) {
+                const QString id = sess->id;
+                const QString partPath = sess->partPath;
+                const QString localPath = sess->localPath;
+                qint64 finalBytes = sess->totalBytes;
+                cleanupSession(id, false);
+                QFile::remove(localPath);
+                QFile::rename(partPath, localPath);
+                if (finalBytes <= 0) {
+                    finalBytes = QFileInfo(localPath).size();
+                }
+                emit taskCompleted(id, finalBytes);
+            }
+        });
+    }
+
+    QNetworkAccessManager* m_nam = nullptr;
+    QHash<QString, std::shared_ptr<Session>> m_sessions;
+};
+
 DownloadManager::DownloadManager(AppConfigStore* config, LocalFailoverProxy* proxy, QObject* parent)
     : QObject(parent), m_config(config), m_proxy(proxy) {
-    m_nam.setTransferTimeout(30000);
     loadState();
+
+    m_worker = new DownloadWorker();
+    m_worker->moveToThread(&m_workerThread);
+    connect(&m_workerThread, &QThread::finished, m_worker, &QObject::deleteLater);
+
+    connect(m_worker, &DownloadWorker::taskMetadataReady, this, [this](const QString& id, qint64 totalBytes, bool supportsRange, const QVariantList& segments) {
+        const int idx = indexById(id);
+        if (idx < 0) return;
+        auto& t = m_tasks[idx];
+        t.totalBytes = totalBytes;
+        t.supportsRange = supportsRange;
+        t.downloadedBytes = 0;
+        t.segments.clear();
+        for (const QVariant& sv : segments) {
+            const QVariantMap sm = sv.toMap();
+            t.segments.append({
+                static_cast<qint64>(sm.value(QStringLiteral("start")).toDouble()),
+                static_cast<qint64>(sm.value(QStringLiteral("end")).toDouble()),
+                static_cast<qint64>(sm.value(QStringLiteral("downloaded")).toDouble()),
+            });
+        }
+        scheduleSaveState();
+        emit itemsChanged();
+    }, Qt::QueuedConnection);
+
+    connect(m_worker, &DownloadWorker::taskProgress, this, [this](const QString& id, qint64 totalDownloaded, const QVariantList& segProgress) {
+        const int idx = indexById(id);
+        if (idx < 0) return;
+        auto& t = m_tasks[idx];
+        t.downloadedBytes = totalDownloaded;
+        for (int i = 0; i < segProgress.size() && i < t.segments.size(); ++i) {
+            const QVariantMap sm = segProgress.at(i).toMap();
+            t.segments[i].downloaded = static_cast<qint64>(sm.value(QStringLiteral("downloaded")).toDouble());
+        }
+    }, Qt::QueuedConnection);
+
+    connect(m_worker, &DownloadWorker::taskCompleted, this, [this](const QString& id, qint64 finalBytes) {
+        const int idx = indexById(id);
+        if (idx < 0) return;
+        auto& t = m_tasks[idx];
+        t.totalBytes = finalBytes;
+        t.downloadedBytes = finalBytes;
+        t.status = QStringLiteral("completed");
+        t.speedBps = 0.0;
+        m_speedTrackers.remove(id);
+        scheduleSaveState(true);
+        emit itemsChanged();
+        emit downloadCompleted(t.id, t.localPath);
+    }, Qt::QueuedConnection);
+
+    connect(m_worker, &DownloadWorker::taskFailed, this, [this](const QString& id, const QString& err) {
+        const int idx = indexById(id);
+        if (idx < 0) return;
+        m_tasks[idx].status = QStringLiteral("failed");
+        m_tasks[idx].error = err;
+        m_tasks[idx].speedBps = 0.0;
+        m_speedTrackers.remove(id);
+        scheduleSaveState(true);
+        emit itemsChanged();
+    }, Qt::QueuedConnection);
+
+    m_workerThread.start();
+
+    m_saveDebounceTimer.setSingleShot(true);
+    m_saveDebounceTimer.setInterval(2500);
+    connect(&m_saveDebounceTimer, &QTimer::timeout, this, [this]() {
+        if (!m_config || !m_workerThread.isRunning() || !m_worker) return;
+        const QString path = m_config->downloadsStatePath();
+        const QByteArray payload = serializeStateJson();
+        m_lastPersistMs = QDateTime::currentMSecsSinceEpoch();
+        QMetaObject::invokeMethod(m_worker, "writeStateFile", Qt::QueuedConnection,
+                                  Q_ARG(QString, path), Q_ARG(QByteArray, payload));
+    });
 
     m_tickTimer.setInterval(750);
     connect(&m_tickTimer, &QTimer::timeout, this, [this]() {
@@ -29,7 +433,7 @@ DownloadManager::DownloadManager(AppConfigStore* config, LocalFailoverProxy* pro
             auto& t = m_tasks[i];
             if (t.status != QStringLiteral("downloading")) continue;
             anyActive = true;
-            auto& w = m_workers[t.id];
+            auto& w = m_speedTrackers[t.id];
             if (w.lastTickMs > 0 && nowMs > w.lastTickMs) {
                 const qint64 deltaB = qMax<qint64>(0, t.downloadedBytes - w.lastTickBytes);
                 const double inst = (static_cast<double>(deltaB) * 1000.0) / static_cast<double>(nowMs - w.lastTickMs);
@@ -39,7 +443,9 @@ DownloadManager::DownloadManager(AppConfigStore* config, LocalFailoverProxy* pro
             w.lastTickMs = nowMs;
         }
         if (anyActive) {
-            saveState();
+            if (nowMs - m_lastPersistMs >= 5000) {
+                scheduleSaveState();
+            }
             emit itemsChanged();
         }
     });
@@ -47,12 +453,14 @@ DownloadManager::DownloadManager(AppConfigStore* config, LocalFailoverProxy* pro
 }
 
 DownloadManager::~DownloadManager() {
-    for (auto it = m_workers.begin(); it != m_workers.end(); ++it) {
-        for (auto& r : it->replies) {
-            if (r) r->abort();
-        }
+    m_tickTimer.stop();
+    m_saveDebounceTimer.stop();
+    if (m_worker && m_workerThread.isRunning()) {
+        QMetaObject::invokeMethod(m_worker, "shutdownAll", Qt::BlockingQueuedConnection);
+        m_workerThread.quit();
+        m_workerThread.wait(3000);
     }
-    saveState();
+    writeStateSync();
 }
 
 QString DownloadManager::sanitizeFileName(const QString& raw) {
@@ -176,7 +584,7 @@ QString DownloadManager::enqueue(qint64 titleId, int msgId, const QString& title
     t.status = QStringLiteral("queued");
 
     m_tasks.prepend(t);
-    saveState();
+    scheduleSaveState(true);
     emit itemsChanged();
     startDownload(0);
     return t.id;
@@ -188,13 +596,11 @@ void DownloadManager::pause(const QString& id) {
     if (m_tasks[idx].status != QStringLiteral("downloading") && m_tasks[idx].status != QStringLiteral("queued")) return;
     m_tasks[idx].status = QStringLiteral("paused");
     m_tasks[idx].speedBps = 0.0;
-    if (m_workers.contains(id)) {
-        for (auto& r : m_workers[id].replies) {
-            if (r) r->abort();
-        }
-        m_workers[id].replies.clear();
+    m_speedTrackers.remove(id);
+    if (m_worker && m_workerThread.isRunning()) {
+        QMetaObject::invokeMethod(m_worker, "pauseTask", Qt::QueuedConnection, Q_ARG(QString, id));
     }
-    saveState();
+    scheduleSaveState(true);
     emit itemsChanged();
 }
 
@@ -209,16 +615,16 @@ void DownloadManager::resume(const QString& id) {
 void DownloadManager::cancelAndDelete(const QString& id) {
     const int idx = indexById(id);
     if (idx < 0) return;
-    if (m_workers.contains(id)) {
-        for (auto& r : m_workers[id].replies) {
-            if (r) r->abort();
-        }
-        m_workers.remove(id);
-    }
+    m_speedTrackers.remove(id);
     const DownloadTask removed = m_tasks.takeAt(idx);
-    QFile::remove(removed.localPath + QStringLiteral(".part"));
-    QFile::remove(removed.localPath);
-    saveState();
+    if (m_worker && m_workerThread.isRunning()) {
+        QMetaObject::invokeMethod(m_worker, "cancelTask", Qt::QueuedConnection,
+                                  Q_ARG(QString, id), Q_ARG(QString, removed.localPath));
+    } else {
+        QFile::remove(removed.localPath + QStringLiteral(".part"));
+        QFile::remove(removed.localPath);
+    }
+    scheduleSaveState(true);
     emit itemsChanged();
 }
 
@@ -242,222 +648,34 @@ int DownloadManager::indexById(const QString& id) const {
     return -1;
 }
 
-QString DownloadManager::resolveMirrorUrl(const DownloadTask& t, int mirrorIdx) const {
-    if (t.mirrors.isEmpty()) return t.downloadUrl;
-    const int n = t.mirrors.size();
-    return LocalFailoverProxy::rewriteUrlToMirror(t.downloadUrl, t.mirrors.at(((mirrorIdx % n) + n) % n));
-}
-
 void DownloadManager::startDownload(int idx) {
     if (idx < 0 || idx >= m_tasks.size()) return;
     auto& t = m_tasks[idx];
     t.status = QStringLiteral("downloading");
     t.error.clear();
-    m_workers[t.id].lastTickBytes = t.downloadedBytes;
-    m_workers[t.id].lastTickMs = QDateTime::currentMSecsSinceEpoch();
+    m_speedTrackers[t.id] = {t.downloadedBytes, QDateTime::currentMSecsSinceEpoch()};
     emit itemsChanged();
 
-    if (!t.segments.isEmpty() && t.totalBytes > 0) {
-        for (int s = 0; s < t.segments.size(); ++s) {
-            const auto& seg = t.segments.at(s);
-            if (seg.start + seg.downloaded <= seg.end) {
-                launchSegmentWorker(t.id, s, s);
-            }
-        }
-        return;
+    if (!m_worker || !m_workerThread.isRunning()) return;
+    QVariantMap spec;
+    spec.insert(QStringLiteral("id"), t.id);
+    spec.insert(QStringLiteral("download_url"), t.downloadUrl);
+    spec.insert(QStringLiteral("mirrors"), t.mirrors);
+    spec.insert(QStringLiteral("local_path"), t.localPath);
+    spec.insert(QStringLiteral("total_bytes"), t.totalBytes);
+    spec.insert(QStringLiteral("downloaded_bytes"), t.downloadedBytes);
+    spec.insert(QStringLiteral("supports_range"), t.supportsRange);
+    QVariantList segs;
+    segs.reserve(t.segments.size());
+    for (const auto& s : t.segments) {
+        QVariantMap sm;
+        sm.insert(QStringLiteral("start"), s.start);
+        sm.insert(QStringLiteral("end"), s.end);
+        sm.insert(QStringLiteral("downloaded"), s.downloaded);
+        segs.append(sm);
     }
-    probeAndStartSegments(idx);
-}
-
-void DownloadManager::probeAndStartSegments(int idx) {
-    if (idx < 0 || idx >= m_tasks.size()) return;
-    const QString id = m_tasks[idx].id;
-    QNetworkRequest req{QUrl(m_tasks[idx].downloadUrl)};
-    req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
-    req.setRawHeader("Range", "bytes=0-0");
-    req.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("AuroraPlayDesktop/%1").arg(QStringLiteral(AURORAPLAY_DESKTOP_VERSION)));
-
-    QNetworkReply* reply = m_nam.get(req);
-    m_workers[id].replies.append(reply);
-    connect(reply, &QNetworkReply::metaDataChanged, this, [this, reply]() {
-        // We only need headers cleanly from 0-0 probe; finish handler runs below
-        Q_UNUSED(reply);
-    });
-    connect(reply, &QNetworkReply::finished, this, [this, reply, id]() {
-        const int curIdx = indexById(id);
-        if (curIdx < 0) {
-            reply->deleteLater();
-            return;
-        }
-        auto& t = m_tasks[curIdx];
-        if (t.status != QStringLiteral("downloading")) {
-            reply->deleteLater();
-            return;
-        }
-        const int code = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
-        qint64 total = -1;
-        bool supportsRange = false;
-        if (code == 206 && reply->hasRawHeader("Content-Range")) {
-            const QString cr = QString::fromUtf8(reply->rawHeader("Content-Range"));
-            const int slash = cr.lastIndexOf('/');
-            if (slash > 0) {
-                bool ok = false;
-                const qint64 parsed = cr.mid(slash + 1).trimmed().toLongLong(&ok);
-                if (ok && parsed > 0) {
-                    total = parsed;
-                    supportsRange = true;
-                }
-            }
-        } else if (code == 200) {
-            total = reply->header(QNetworkRequest::ContentLengthHeader).toLongLong();
-        }
-        if (reply->error() != QNetworkReply::NoError && code != 206 && code != 200) {
-            t.status = QStringLiteral("failed");
-            t.error = reply->errorString();
-            reply->deleteLater();
-            saveState();
-            emit itemsChanged();
-            return;
-        }
-        reply->deleteLater();
-
-        t.totalBytes = qMax<qint64>(0, total);
-        t.supportsRange = supportsRange;
-        t.downloadedBytes = 0;
-
-        QFile partFile(t.localPath + QStringLiteral(".part"));
-        QDir().mkpath(QFileInfo(partFile).absolutePath());
-        if (!partFile.open(QIODevice::ReadWrite | QIODevice::Truncate)) {
-            t.status = QStringLiteral("failed");
-            t.error = QStringLiteral("Cannot open output file for writing");
-            saveState();
-            emit itemsChanged();
-            return;
-        }
-        if (t.totalBytes > 0) {
-            partFile.resize(t.totalBytes);
-        }
-        partFile.close();
-
-        const int conns = (t.supportsRange && t.totalBytes >= 4 * 1024 * 1024) ? 4 : 1;
-        t.segments = planSegments(t.totalBytes > 0 ? t.totalBytes : 1, conns);
-        if (t.totalBytes == 0) {
-            t.segments = {{0, -1, 0}};
-        }
-        saveState();
-        for (int s = 0; s < t.segments.size(); ++s) {
-            launchSegmentWorker(id, s, s);
-        }
-    });
-}
-
-void DownloadManager::launchSegmentWorker(const QString& taskId, int segIdx, int mirrorOffset) {
-    const int idx = indexById(taskId);
-    if (idx < 0) return;
-    auto& t = m_tasks[idx];
-    if (t.status != QStringLiteral("downloading") || segIdx < 0 || segIdx >= t.segments.size()) return;
-
-    const auto& seg = t.segments.at(segIdx);
-    const qint64 reqStart = seg.start + seg.downloaded;
-    if (seg.end >= 0 && reqStart > seg.end) return;
-
-    const QString url = resolveMirrorUrl(t, mirrorOffset);
-    QNetworkRequest req{QUrl(url)};
-    req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
-    req.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("AuroraPlayDesktop/%1").arg(QStringLiteral(AURORAPLAY_DESKTOP_VERSION)));
-    if (t.supportsRange && seg.end >= 0) {
-        req.setRawHeader("Range", QStringLiteral("bytes=%1-%2").arg(reqStart).arg(seg.end).toUtf8());
-    }
-
-    QNetworkReply* reply = m_nam.get(req);
-    reply->setReadBufferSize(512 * 1024);
-    m_workers[taskId].replies.append(reply);
-
-    auto* retries = new int(0);
-    connect(reply, &QNetworkReply::readyRead, this, [this, reply, taskId, segIdx]() {
-        const int curIdx = indexById(taskId);
-        if (curIdx < 0) return;
-        auto& task = m_tasks[curIdx];
-        if (task.status != QStringLiteral("downloading") || segIdx >= task.segments.size()) return;
-        const int code = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
-        if (code >= 400) return;
-
-        const QByteArray chunk = reply->readAll();
-        if (chunk.isEmpty()) return;
-
-        auto& segRef = task.segments[segIdx];
-        const qint64 writePos = segRef.start + segRef.downloaded;
-        QFile f(task.localPath + QStringLiteral(".part"));
-        if (!f.open(QIODevice::ReadWrite)) return;
-        f.seek(writePos);
-        const qint64 written = f.write(chunk);
-        f.close();
-        if (written > 0) {
-            segRef.downloaded += written;
-            task.downloadedBytes += written;
-        }
-    });
-
-    connect(reply, &QNetworkReply::finished, this, [this, reply, taskId, segIdx, mirrorOffset, retries]() {
-        const int retryCount = *retries;
-        delete retries;
-        const int code = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
-        const QNetworkReply::NetworkError netErr = reply->error();
-        const QString errStr = reply->errorString();
-        reply->deleteLater();
-
-        const int curIdx = indexById(taskId);
-        if (curIdx < 0) return;
-        auto& task = m_tasks[curIdx];
-        if (task.status != QStringLiteral("downloading")) return;
-
-        const auto& segRef = task.segments.at(segIdx);
-        const bool segDone = (segRef.end < 0 && netErr == QNetworkReply::NoError && code < 400) ||
-                             (segRef.end >= 0 && (segRef.start + segRef.downloaded > segRef.end));
-        if (!segDone) {
-            if (retryCount < 6 && netErr != QNetworkReply::OperationCanceledError) {
-                QTimer::singleShot(800, this, [this, taskId, segIdx, mirrorOffset]() {
-                    launchSegmentWorker(taskId, segIdx, mirrorOffset + 1);
-                });
-                return;
-            }
-            task.status = QStringLiteral("failed");
-            task.error = errStr.isEmpty() ? QStringLiteral("Segment download interrupted (HTTP %1)").arg(code) : errStr;
-            pause(taskId);
-            const int fIdx = indexById(taskId);
-            if (fIdx >= 0) {
-                m_tasks[fIdx].status = QStringLiteral("failed");
-                m_tasks[fIdx].error = task.error;
-            }
-            saveState();
-            emit itemsChanged();
-            return;
-        }
-
-        // Check whether all segments finished
-        bool allComplete = true;
-        for (const auto& s : task.segments) {
-            if (s.end >= 0 && s.start + s.downloaded <= s.end) {
-                allComplete = false;
-                break;
-            }
-        }
-        if (allComplete) {
-            const QString partPath = task.localPath + QStringLiteral(".part");
-            QFile::remove(task.localPath);
-            QFile::rename(partPath, task.localPath);
-            if (task.totalBytes <= 0) {
-                task.totalBytes = QFileInfo(task.localPath).size();
-            }
-            task.downloadedBytes = task.totalBytes;
-            task.status = QStringLiteral("completed");
-            task.speedBps = 0.0;
-            m_workers.remove(taskId);
-            saveState();
-            emit itemsChanged();
-            emit downloadCompleted(task.id, task.localPath);
-        }
-    });
+    spec.insert(QStringLiteral("segments"), segs);
+    QMetaObject::invokeMethod(m_worker, "startTask", Qt::QueuedConnection, Q_ARG(QVariantMap, spec));
 }
 
 void DownloadManager::loadState() {
@@ -501,8 +719,7 @@ void DownloadManager::loadState() {
     }
 }
 
-void DownloadManager::saveState() const {
-    if (!m_config) return;
+QByteArray DownloadManager::serializeStateJson() const {
     QJsonArray arr;
     for (const auto& t : m_tasks) {
         QJsonObject o;
@@ -534,9 +751,32 @@ void DownloadManager::saveState() const {
         o.insert(QStringLiteral("segments"), sArr);
         arr.append(o);
     }
+    return QJsonDocument(arr).toJson(QJsonDocument::Indented);
+}
+
+void DownloadManager::scheduleSaveState(bool immediate) {
+    if (!m_config) return;
+    if (immediate && m_workerThread.isRunning() && m_worker) {
+        m_saveDebounceTimer.stop();
+        m_lastPersistMs = QDateTime::currentMSecsSinceEpoch();
+        const QString path = m_config->downloadsStatePath();
+        const QByteArray payload = serializeStateJson();
+        QMetaObject::invokeMethod(m_worker, "writeStateFile", Qt::QueuedConnection,
+                                  Q_ARG(QString, path), Q_ARG(QByteArray, payload));
+        return;
+    }
+    if (!m_saveDebounceTimer.isActive()) {
+        m_saveDebounceTimer.start();
+    }
+}
+
+void DownloadManager::writeStateSync() const {
+    if (!m_config) return;
     QSaveFile f(m_config->downloadsStatePath());
     if (f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
-        f.write(QJsonDocument(arr).toJson(QJsonDocument::Indented));
+        f.write(serializeStateJson());
         f.commit();
     }
 }
+
+#include "DownloadManager.moc"

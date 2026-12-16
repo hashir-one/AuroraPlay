@@ -11,22 +11,10 @@ Item {
     signal browseSection(string mediaType)
 
     function playQuick(item) {
-        if (!item || !item.best_stream_url) {
+        if (!item) return;
+        if (!App.playTitleQuick(item)) {
             homePage.openTitle(item);
-            return;
         }
-        App.playMedia(
-            item.id || 0,
-            item.best_msg_id || item.resume_msg_id || 0,
-            item.title || "AuroraPlay",
-            (item.best_quality_label || ""),
-            item.best_stream_url || "",
-            item.best_download_url || "",
-            item.best_file_name || "video.mkv",
-            item.best_quality_label || "",
-            item.card_image || "",
-            (item.resume_position_ms || 0) / 1000.0
-        );
     }
 
     readonly property bool emptyCatalog: App.recentlyAdded.length === 0 && App.movies.length === 0 && App.series.length === 0
@@ -37,176 +25,258 @@ Item {
         contentWidth: availableWidth
         contentHeight: homeCol.implicitHeight + 24
         clip: true
+        ScrollBar.vertical.policy: ScrollBar.AsNeeded
 
         ColumnLayout {
             id: homeCol
             width: Math.max(320, homeScroll.availableWidth - 48)
             x: 24
-            spacing: 26
+            spacing: 24
 
-            Item { Layout.preferredHeight: 6 }
+            Item { Layout.preferredHeight: 2 }
 
-            // Featured Hero Billboard with Watchlist Bookmark
+            // Featured 2-Zone Cinema Spotlight Showcase
             GlassPanel {
                 visible: !!(App.featured && App.featured.title)
                 Layout.fillWidth: true
-                Layout.preferredHeight: 360
+                Layout.preferredHeight: Math.max(308, Math.min(368, Math.round(homePage.height * 0.42)))
                 panelRadius: 22
                 strong: true
                 accentRim: true
 
-                Rectangle {
+                Item {
                     anchors.fill: parent
                     anchors.margins: 8
-                    radius: 16
-                    color: "#0C0D12"
-                    clip: true
 
-                    Image {
-                        id: heroBgImg
+                    RoundedSurface {
                         anchors.fill: parent
-                        source: App.thumbSource(App.featured.hero_image || App.featured.card_image || "")
-                        fillMode: Image.PreserveAspectCrop
-                        asynchronous: true
-                        smooth: true
-                        sourceSize.width: 1280
-                        sourceSize.height: 720
-                    }
+                        cornerRadius: 14
 
-                    Rectangle {
-                        anchors.fill: parent
-                        gradient: Gradient {
-                            orientation: Gradient.Horizontal
-                            GradientStop { position: 0.0; color: Qt.rgba(0.03, 0.04, 0.06, 0.92) }
-                            GradientStop { position: 0.48; color: Qt.rgba(0.03, 0.04, 0.06, 0.72) }
-                            GradientStop { position: 1.0; color: Qt.rgba(0.03, 0.04, 0.06, 0.16) }
+                        Rectangle {
+                            anchors.fill: parent
+                            color: "#0C0D12"
+                        }
+
+                        Image {
+                            id: heroBgImg
+                            anchors.fill: parent
+                            source: App.thumbSource(App.featured.hero_image || App.featured.card_image || "")
+                            fillMode: Image.PreserveAspectCrop
+                            asynchronous: true
+                            smooth: true
+                            sourceSize.width: 1280
+                            sourceSize.height: 720
+                        }
+
+                        Rectangle {
+                            anchors.fill: parent
+                            gradient: Gradient {
+                                orientation: Gradient.Horizontal
+                                GradientStop { position: 0.0; color: Qt.rgba(0.03, 0.04, 0.06, 0.96) }
+                                GradientStop { position: 0.52; color: Qt.rgba(0.03, 0.04, 0.06, 0.78) }
+                                GradientStop { position: 1.0; color: Qt.rgba(0.03, 0.04, 0.06, 0.34) }
+                            }
+                        }
+
+                        Rectangle {
+                            anchors.fill: parent
+                            gradient: Gradient {
+                                orientation: Gradient.Vertical
+                                GradientStop { position: 0.0; color: Qt.rgba(0.03, 0.04, 0.06, 0.22) }
+                                GradientStop { position: 0.65; color: Qt.rgba(0.03, 0.04, 0.06, 0.16) }
+                                GradientStop { position: 1.0; color: Qt.rgba(0.03, 0.04, 0.06, 0.88) }
+                            }
                         }
                     }
 
-                    // Top-right Hero Watchlist Heart/Bookmark pill
-                    Rectangle {
+                    // Compact top-right Refresh trigger
+                    GoldButton {
                         anchors.right: parent.right
                         anchors.top: parent.top
-                        anchors.margins: 18
-                        width: 40
-                        height: 40
-                        radius: 20
-                        color: !!App.featured.in_my_list ? Theme.gold : Qt.rgba(0.05, 0.06, 0.09, 0.72)
-                        border.width: 1
-                        border.color: !!App.featured.in_my_list ? Theme.ctaStart : Theme.borderGold
-                        scale: heroBmMouse.containsMouse ? 1.08 : 1.0
-                        Behavior on scale { NumberAnimation { duration: 120 } }
-
-                        Text {
-                            anchors.centerIn: parent
-                            text: !!App.featured.in_my_list ? "\u2605" : "\u2606"
-                            font.pixelSize: 16
-                            color: !!App.featured.in_my_list ? Theme.ctaInk : "#FFFFFF"
-                        }
-
-                        MouseArea {
-                            id: heroBmMouse
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: App.toggleWatchlist(App.featured.id, !!App.featured.in_my_list)
-                        }
+                        anchors.margins: 16
+                        z: 3
+                        text: App.homeLoading ? "Syncing..." : "\u21BB Refresh"
+                        variant: "heroGlass"
+                        compact: true
+                        onClicked: App.refreshHome()
                     }
 
-                    ColumnLayout {
-                        anchors.left: parent.left
-                        anchors.bottom: parent.bottom
-                        anchors.top: parent.top
-                        anchors.margins: 30
-                        width: Math.min(640, parent.width - 80)
-                        spacing: 12
+                    RowLayout {
+                        anchors.fill: parent
+                        anchors.margins: 24
+                        spacing: 24
 
-                        Item { Layout.fillHeight: true }
+                        // Left Spotlight Metadata & Primary Actions
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            Layout.fillHeight: true
+                            spacing: 9
 
-                        Row {
-                            spacing: 8
-                            Rectangle {
-                                visible: (App.featured.year || 0) > 0
-                                height: 24
-                                width: yrTxt.implicitWidth + 16
-                                radius: 12
-                                color: Qt.rgba(1, 1, 1, 0.14)
-                                border.width: 1
-                                border.color: Qt.rgba(1, 1, 1, 0.24)
-                                Text { id: yrTxt; anchors.centerIn: parent; text: String(App.featured.year || ""); font.family: Theme.fontSans; font.pixelSize: 12; font.weight: Font.Bold; color: "#F8FAFC" }
-                            }
-                            Rectangle {
-                                visible: (App.featured.best_quality_label || "") !== ""
-                                height: 24
-                                width: fqTxt.implicitWidth + 18
-                                radius: 12
-                                gradient: Gradient {
-                                    GradientStop { position: 0.0; color: Theme.ctaStart }
-                                    GradientStop { position: 1.0; color: Theme.ctaMid }
+                            Flow {
+                                Layout.fillWidth: true
+                                spacing: 8
+
+                                Rectangle {
+                                    height: 24
+                                    width: spotTxt.implicitWidth + 18
+                                    radius: 12
+                                    color: Qt.rgba(0.83, 0.69, 0.22, 0.22)
+                                    border.width: 1
+                                    border.color: Theme.borderGold
+                                    Text {
+                                        id: spotTxt
+                                        anchors.centerIn: parent
+                                        text: "\u2726 SPOTLIGHT"
+                                        font.family: Theme.fontMono
+                                        font.pixelSize: 10
+                                        font.weight: Font.Bold
+                                        font.letterSpacing: 0.8
+                                        color: Theme.ctaStart
+                                    }
                                 }
-                                Text { id: fqTxt; anchors.centerIn: parent; text: String(App.featured.best_quality_label || ""); font.family: Theme.fontMono; font.pixelSize: 11; font.weight: Font.Bold; color: Theme.ctaInk }
+                                Rectangle {
+                                    visible: (App.featured.year || 0) > 0
+                                    height: 24
+                                    width: yrTxt.implicitWidth + 16
+                                    radius: 12
+                                    color: Qt.rgba(1, 1, 1, 0.14)
+                                    border.width: 1
+                                    border.color: Qt.rgba(1, 1, 1, 0.22)
+                                    Text { id: yrTxt; anchors.centerIn: parent; text: String(App.featured.year || ""); font.family: Theme.fontSans; font.pixelSize: 11; font.weight: Font.Bold; color: "#F8FAFC" }
+                                }
+                                Rectangle {
+                                    visible: (App.featured.best_quality_label || "") !== ""
+                                    height: 24
+                                    width: fqTxt.implicitWidth + 18
+                                    radius: 12
+                                    gradient: Gradient {
+                                        GradientStop { position: 0.0; color: Theme.ctaStart }
+                                        GradientStop { position: 1.0; color: Theme.ctaMid }
+                                    }
+                                    Text { id: fqTxt; anchors.centerIn: parent; text: String(App.featured.best_quality_label || ""); font.family: Theme.fontMono; font.pixelSize: 11; font.weight: Font.Bold; color: Theme.ctaInk }
+                                }
+                                Rectangle {
+                                    visible: (App.featured.rating || 0) > 0
+                                    height: 24
+                                    width: rtTxt.implicitWidth + 16
+                                    radius: 12
+                                    color: Qt.rgba(1, 1, 1, 0.14)
+                                    Text { id: rtTxt; anchors.centerIn: parent; text: "\u2605 " + Number(App.featured.rating || 0).toFixed(1); font.family: Theme.fontSans; font.pixelSize: 11; font.weight: Font.Bold; color: Theme.ctaStart }
+                                }
                             }
+
+                            Item { Layout.fillHeight: true }
+
+                            Text {
+                                Layout.fillWidth: true
+                                Layout.maximumWidth: 580
+                                text: App.featured.title || ""
+                                font.family: Theme.fontSans
+                                font.pixelSize: homeCol.width < 760 ? 26 : 33
+                                font.weight: Font.Black
+                                color: "#FFFFFF"
+                                maximumLineCount: 2
+                                wrapMode: Text.WordWrap
+                                elide: Text.ElideRight
+                            }
+
+                            Text {
+                                visible: (App.featured.genres || "") !== ""
+                                Layout.fillWidth: true
+                                Layout.maximumWidth: 560
+                                text: String(App.featured.genres || "")
+                                font.family: Theme.fontMono
+                                font.pixelSize: 11
+                                color: Theme.ctaStart
+                                elide: Text.ElideRight
+                            }
+
+                            Text {
+                                Layout.fillWidth: true
+                                Layout.maximumWidth: 560
+                                text: App.featured.overview || ""
+                                font.family: Theme.fontSans
+                                font.pixelSize: 13
+                                color: "#E2E8F0"
+                                maximumLineCount: 2
+                                wrapMode: Text.WordWrap
+                                elide: Text.ElideRight
+                            }
+
+                            Flow {
+                                Layout.fillWidth: true
+                                Layout.topMargin: 4
+                                spacing: 10
+
+                                GoldButton {
+                                    text: "Play in Theater"
+                                    iconGlyph: "\u25B6"
+                                    onClicked: homePage.playQuick(App.featured)
+                                }
+
+                                GoldButton {
+                                    text: "Editions & Info"
+                                    variant: "heroGlass"
+                                    onClicked: homePage.openTitle(App.featured)
+                                }
+
+                                GoldButton {
+                                    visible: App.vlc.available && (App.featured.best_stream_url || "") !== ""
+                                    text: "Open VLC"
+                                    variant: "heroGlass"
+                                    onClicked: App.openUrlInVlc(App.featured.best_stream_url, App.featured.title)
+                                }
+
+                                GoldButton {
+                                    text: !!App.featured.in_my_list ? "\u2605 Saved" : "\u2606 Save"
+                                    variant: !!App.featured.in_my_list ? "gold" : "heroGlass"
+                                    onClicked: App.toggleWatchlist(App.featured.id, !!App.featured.in_my_list)
+                                }
+                            }
+                        }
+
+                        // Right Framed Poster Key-Art Card on Desktop widths
+                        Item {
+                            visible: homeCol.width >= 860 && (App.featured.card_image || "") !== ""
+                            Layout.preferredWidth: 138
+                            Layout.preferredHeight: 204
+                            Layout.alignment: Qt.AlignBottom | Qt.AlignRight
+
                             Rectangle {
-                                visible: (App.featured.rating || 0) > 0
-                                height: 24
-                                width: rtTxt.implicitWidth + 16
-                                radius: 12
-                                color: Qt.rgba(1, 1, 1, 0.14)
-                                Text { id: rtTxt; anchors.centerIn: parent; text: "\u2605 " + Number(App.featured.rating || 0).toFixed(1); font.family: Theme.fontSans; font.pixelSize: 12; font.weight: Font.Bold; color: Theme.ctaStart }
-                            }
-                        }
-
-                        Text {
-                            Layout.fillWidth: true
-                            text: App.featured.title || ""
-                            font.family: Theme.fontSans
-                            font.pixelSize: 32
-                            font.weight: Font.Black
-                            color: "#FFFFFF"
-                            maximumLineCount: 2
-                            wrapMode: Text.WordWrap
-                            elide: Text.ElideRight
-                        }
-
-                        Text {
-                            Layout.fillWidth: true
-                            text: App.featured.overview || ""
-                            font.family: Theme.fontSans
-                            font.pixelSize: 14
-                            color: "#E2E8F0"
-                            maximumLineCount: 2
-                            wrapMode: Text.WordWrap
-                            elide: Text.ElideRight
-                        }
-
-                        Flow {
-                            Layout.fillWidth: true
-                            spacing: 10
-
-                            GoldButton {
-                                text: "Play in Theater"
-                                iconGlyph: "\u25B6"
-                                onClicked: homePage.playQuick(App.featured)
+                                anchors.fill: parent
+                                radius: 13
+                                color: "#13141B"
+                                border.width: 1
+                                border.color: Qt.rgba(1, 1, 1, 0.34)
                             }
 
-                            GoldButton {
-                                text: "Editions & Info"
-                                variant: "heroGlass"
+                            RoundedSurface {
+                                anchors.fill: parent
+                                anchors.margins: 1
+                                cornerRadius: 12
+
+                                Image {
+                                    anchors.fill: parent
+                                    source: App.thumbSource(App.featured.card_image || "")
+                                    fillMode: Image.PreserveAspectCrop
+                                    asynchronous: true
+                                    smooth: true
+                                    sourceSize.width: 320
+                                    sourceSize.height: 480
+                                }
+                            }
+
+                            MouseArea {
+                                anchors.fill: parent
+                                cursorShape: Qt.PointingHandCursor
                                 onClicked: homePage.openTitle(App.featured)
-                            }
-
-                            GoldButton {
-                                visible: App.vlc.available && (App.featured.best_stream_url || "") !== ""
-                                text: "Open VLC"
-                                variant: "heroGlass"
-                                onClicked: App.openUrlInVlc(App.featured.best_stream_url, App.featured.title)
                             }
                         }
                     }
                 }
             }
 
-            // Empty Catalog Sync Card (matching Android HomeScreen.kt)
+            // Empty Catalog Sync Card
             GlassPanel {
                 visible: homePage.emptyCatalog && !App.homeLoading
                 Layout.fillWidth: true
@@ -247,46 +317,299 @@ Item {
                 }
             }
 
-            // Liquid Glass Genre Pills Row
-            Flickable {
-                visible: App.genres.length > 0
+            // Aurora Music Studio Quick Launch Banner Card
+            GlassPanel {
+                visible: App.musicEnabled
                 Layout.fillWidth: true
-                Layout.preferredHeight: 38
-                contentWidth: gRow.implicitWidth
-                clip: true
+                Layout.preferredHeight: Math.max(84, musicBannerRow.implicitHeight + 28)
+                panelRadius: 18
+                strong: true
+                accentRim: true
+                highlighted: musicCardHover.containsMouse
 
-                Row {
-                    id: gRow
-                    spacing: 8
-                    Repeater {
-                        model: App.genres
-                        delegate: GlassPanel {
-                            height: 34
-                            width: gTxt.implicitWidth + 26
-                            panelRadius: 17
-                            lightweight: true
-                            strong: true
-                            highlighted: gMouse.containsMouse
-                            interactiveLift: true
+                Rectangle {
+                    anchors.fill: parent
+                    anchors.margins: 1
+                    radius: 17
+                    gradient: Gradient {
+                        orientation: Gradient.Horizontal
+                        GradientStop { position: 0.0; color: Qt.rgba(0.83, 0.69, 0.22, Theme.dark ? 0.14 : 0.12) }
+                        GradientStop { position: 0.55; color: Qt.rgba(0.83, 0.69, 0.22, 0.03) }
+                        GradientStop { position: 1.0; color: Qt.rgba(0.18, 0.72, 0.64, Theme.dark ? 0.08 : 0.05) }
+                    }
+                }
 
-                            Text {
-                                id: gTxt
-                                anchors.centerIn: parent
-                                text: modelData
-                                font.family: Theme.fontSans
-                                font.pixelSize: 12
-                                font.weight: Font.Bold
-                                color: gMouse.containsMouse ? Theme.goldBright : Theme.textSub
-                            }
+                MouseArea {
+                    id: musicCardHover
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: App.openMusicPlatform()
+                }
 
-                            MouseArea {
-                                id: gMouse
-                                anchors.fill: parent
-                                hoverEnabled: true
-                                cursorShape: Qt.PointingHandCursor
-                                onClicked: homePage.openGenre(modelData)
+                RowLayout {
+                    id: musicBannerRow
+                    anchors.fill: parent
+                    anchors.leftMargin: 18
+                    anchors.rightMargin: 18
+                    anchors.topMargin: 14
+                    anchors.bottomMargin: 14
+                    spacing: 16
+
+                    // Obsidian & Gold Liquid Crest
+                    Rectangle {
+                        Layout.alignment: Qt.AlignVCenter
+                        width: 52
+                        height: 52
+                        radius: 15
+                        border.width: 1
+                        border.color: Theme.borderGold
+                        gradient: Gradient {
+                            GradientStop { position: 0.0; color: "#211B0F" }
+                            GradientStop { position: 1.0; color: "#0B0C10" }
+                        }
+
+                        Canvas {
+                            anchors.centerIn: parent
+                            width: 26
+                            height: 26
+                            antialiasing: true
+                            onPaint: {
+                                var ctx = getContext("2d");
+                                ctx.clearRect(0, 0, width, height);
+                                ctx.strokeStyle = "#F6DF8A";
+                                ctx.fillStyle = "#F6DF8A";
+                                ctx.lineWidth = 2.0;
+                                ctx.lineCap = "round";
+                                ctx.lineJoin = "round";
+                                // Soundwave accent bars
+                                ctx.beginPath();
+                                ctx.moveTo(4, 15);
+                                ctx.lineTo(4, 10);
+                                ctx.moveTo(22, 16);
+                                ctx.lineTo(22, 9);
+                                ctx.stroke();
+                                // Paired beamed music note
+                                ctx.beginPath();
+                                ctx.arc(9.5, 19.2, 2.7, 0, Math.PI * 2);
+                                ctx.fill();
+                                ctx.beginPath();
+                                ctx.arc(17.5, 17.2, 2.7, 0, Math.PI * 2);
+                                ctx.fill();
+                                ctx.beginPath();
+                                ctx.moveTo(11.8, 19.0);
+                                ctx.lineTo(11.8, 6.2);
+                                ctx.lineTo(19.8, 4.4);
+                                ctx.lineTo(19.8, 17.0);
+                                ctx.moveTo(11.8, 9.6);
+                                ctx.lineTo(19.8, 7.8);
+                                ctx.stroke();
                             }
                         }
+                    }
+
+                    // Title + Live Pill + Subtitle
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        Layout.alignment: Qt.AlignVCenter
+                        spacing: 4
+
+                        Flow {
+                            Layout.fillWidth: true
+                            spacing: 8
+
+                            Text {
+                                text: "Aurora Music Studio"
+                                font.family: Theme.fontSans
+                                font.pixelSize: 17
+                                font.weight: Font.Black
+                                color: Theme.text
+                            }
+
+                            Rectangle {
+                                height: 21
+                                width: musicBadgeRow.implicitWidth + 14
+                                radius: 11
+                                color: Qt.rgba(0.10, 0.72, 0.45, 0.16)
+                                border.width: 1
+                                border.color: Qt.rgba(0.10, 0.72, 0.45, 0.45)
+
+                                Row {
+                                    id: musicBadgeRow
+                                    anchors.centerIn: parent
+                                    spacing: 5
+                                    Rectangle {
+                                        width: 6
+                                        height: 6
+                                        radius: 3
+                                        color: Theme.okGreen
+                                        anchors.verticalCenter: parent.verticalCenter
+                                    }
+                                    Text {
+                                        text: "WEB STUDIO \u2022 LIVE"
+                                        font.family: Theme.fontMono
+                                        font.pixelSize: 9
+                                        font.weight: Font.Bold
+                                        letterSpacing: 0.6
+                                        color: Theme.okGreen
+                                        anchors.verticalCenter: parent.verticalCenter
+                                    }
+                                }
+                            }
+                        }
+
+                        Text {
+                            Layout.fillWidth: true
+                            text: "Hi-Res audio, synced lyrics, personal playlists & radio \u2014 signed in with your AuroraPlay account."
+                            font.family: Theme.fontSans
+                            font.pixelSize: 12
+                            color: Theme.textSub
+                            wrapMode: Text.WordWrap
+                            maximumLineCount: 2
+                            elide: Text.ElideRight
+                        }
+                    }
+
+                    // Endpoint Tag + Gold CTA
+                    RowLayout {
+                        Layout.alignment: Qt.AlignVCenter
+                        spacing: 10
+
+                        Rectangle {
+                            visible: homeCol.width >= 820
+                            height: 32
+                            width: urlHintTxt.implicitWidth + 18
+                            radius: 10
+                            color: Theme.glass
+                            border.width: 1
+                            border.color: Theme.borderSoft
+
+                            Text {
+                                id: urlHintTxt
+                                anchors.centerIn: parent
+                                text: "play.hxdev.in/music"
+                                font.family: Theme.fontMono
+                                font.pixelSize: 11
+                                color: Theme.muted
+                            }
+                        }
+
+                        GoldButton {
+                            text: "Open Aurora Music \u2197"
+                            iconGlyph: "\u266B"
+                            variant: "gold"
+                            onClicked: App.openMusicPlatform()
+                        }
+                    }
+                }
+            }
+
+            // Docked Frosted Genre Explorer Ribbon
+            GlassPanel {
+                visible: App.genres.length > 0
+                Layout.fillWidth: true
+                Layout.preferredHeight: 48
+                panelRadius: 16
+                strong: true
+                lightweight: true
+
+                RowLayout {
+                    anchors.fill: parent
+                    anchors.leftMargin: 12
+                    anchors.rightMargin: 10
+                    spacing: 8
+
+                    Text {
+                        text: "EXPLORE"
+                        font.family: Theme.fontMono
+                        font.pixelSize: 10
+                        font.weight: Font.Bold
+                        font.letterSpacing: 1.0
+                        color: Theme.goldBright
+                    }
+
+                    Rectangle {
+                        width: 1
+                        height: 18
+                        color: Theme.borderSoft
+                    }
+
+                    GoldButton {
+                        visible: genreFlick.contentWidth > genreFlick.width + 4
+                        text: "\u2039"
+                        variant: "glass"
+                        compact: true
+                        enabledBtn: genreFlick.contentX > 2
+                        onClicked: genreFlick.contentX = Math.max(0, genreFlick.contentX - 240)
+                    }
+
+                    Flickable {
+                        id: genreFlick
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 34
+                        contentWidth: gRow.implicitWidth
+                        boundsBehavior: Flickable.StopAtBounds
+                        clip: true
+
+                        Row {
+                            id: gRow
+                            spacing: 7
+                            Repeater {
+                                model: App.genres
+                                delegate: Rectangle {
+                                    height: 30
+                                    width: gTxt.implicitWidth + 22
+                                    radius: 15
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    color: gMouse.containsMouse ? Theme.glassHover : Theme.glass
+                                    border.width: 1
+                                    border.color: gMouse.containsMouse ? Theme.borderGold : Theme.borderSoft
+
+                                    Text {
+                                        id: gTxt
+                                        anchors.centerIn: parent
+                                        text: modelData
+                                        font.family: Theme.fontSans
+                                        font.pixelSize: 12
+                                        font.weight: Font.DemiBold
+                                        color: gMouse.containsMouse ? Theme.goldBright : Theme.textSub
+                                    }
+
+                                    MouseArea {
+                                        id: gMouse
+                                        anchors.fill: parent
+                                        hoverEnabled: true
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: homePage.openGenre(modelData)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    GoldButton {
+                        visible: genreFlick.contentWidth > genreFlick.width + 4
+                        text: "\u203A"
+                        variant: "glass"
+                        compact: true
+                        enabledBtn: genreFlick.contentX < (genreFlick.contentWidth - genreFlick.width - 2)
+                        onClicked: genreFlick.contentX = Math.min(Math.max(0, genreFlick.contentWidth - genreFlick.width), genreFlick.contentX + 240)
+                    }
+
+                    GoldButton {
+                        visible: App.musicEnabled
+                        text: "\u266B Music Studio \u2197"
+                        variant: "glass"
+                        compact: true
+                        onClicked: App.openMusicPlatform()
+                    }
+
+                    GoldButton {
+                        visible: !(App.featured && App.featured.title)
+                        text: App.homeLoading ? "Sync..." : "\u21BB Refresh"
+                        variant: "glass"
+                        compact: true
+                        onClicked: App.refreshHome()
                     }
                 }
             }
@@ -297,21 +620,45 @@ Item {
                 Layout.fillWidth: true
                 spacing: 12
 
-                Text {
-                    text: "Continue Watching"
-                    font.family: Theme.fontSans
-                    font.pixelSize: 19
-                    font.weight: Font.Black
-                    color: Theme.text
+                RowLayout {
+                    Layout.fillWidth: true
+                    Text {
+                        text: "Continue Watching"
+                        font.family: Theme.fontSans
+                        font.pixelSize: 19
+                        font.weight: Font.Black
+                        color: Theme.text
+                    }
+                    Item { Layout.fillWidth: true }
+                    Row {
+                        visible: cwList.contentWidth > cwList.width + 4
+                        spacing: 4
+                        GoldButton {
+                            text: "\u2039"
+                            variant: "glass"
+                            compact: true
+                            enabledBtn: cwList.contentX > 2
+                            onClicked: cwList.contentX = Math.max(0, cwList.contentX - 480)
+                        }
+                        GoldButton {
+                            text: "\u203A"
+                            variant: "glass"
+                            compact: true
+                            enabledBtn: cwList.contentX < (cwList.contentWidth - cwList.width - 2)
+                            onClicked: cwList.contentX = Math.min(Math.max(0, cwList.contentWidth - cwList.width), cwList.contentX + 480)
+                        }
+                    }
                 }
 
                 ListView {
+                    id: cwList
                     Layout.fillWidth: true
-                    Layout.preferredHeight: 218
+                    Layout.preferredHeight: 206
                     orientation: ListView.Horizontal
                     spacing: 14
                     clip: true
                     cacheBuffer: 960
+                    boundsBehavior: Flickable.StopAtBounds
                     model: App.continueWatching
 
                     delegate: ContinueCard {
@@ -322,154 +669,40 @@ Item {
                 }
             }
 
-            // My List Shelf
-            ColumnLayout {
-                visible: App.myList.length > 0
-                Layout.fillWidth: true
-                spacing: 12
-
-                Text {
-                    text: "My List"
-                    font.family: Theme.fontSans
-                    font.pixelSize: 19
-                    font.weight: Font.Black
-                    color: Theme.text
-                }
-
-                ListView {
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: 322
-                    orientation: ListView.Horizontal
-                    spacing: 14
-                    clip: true
-                    cacheBuffer: 960
-                    model: App.myList
-                    delegate: PosterCard {
-                        itemData: modelData
-                        onOpenDetail: function(t) { homePage.openTitle(t); }
-                        onQuickPlay: function(t) { homePage.playQuick(t); }
-                    }
-                }
+            HorizontalShelf {
+                title: "My List"
+                items: App.myList
+                actionLabel: "Open My List"
+                onActionClicked: homePage.browseSection("mylist")
+                onOpenTitle: function(t) { homePage.openTitle(t); }
+                onQuickPlay: function(t) { homePage.playQuick(t); }
             }
 
-            // Recently Added Shelf
-            ColumnLayout {
-                visible: App.recentlyAdded.length > 0
-                Layout.fillWidth: true
-                spacing: 12
-
-                RowLayout {
-                    Layout.fillWidth: true
-                    Text {
-                        text: "Recently Added"
-                        font.family: Theme.fontSans
-                        font.pixelSize: 19
-                        font.weight: Font.Black
-                        color: Theme.text
-                    }
-                    Item { Layout.fillWidth: true }
-                    GoldButton {
-                        text: "Browse Library"
-                        variant: "glass"
-                        compact: true
-                        onClicked: homePage.browseSection("")
-                    }
-                }
-
-                ListView {
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: 322
-                    orientation: ListView.Horizontal
-                    spacing: 14
-                    clip: true
-                    cacheBuffer: 960
-                    model: App.recentlyAdded
-                    delegate: PosterCard {
-                        itemData: modelData
-                        onOpenDetail: function(t) { homePage.openTitle(t); }
-                        onQuickPlay: function(t) { homePage.playQuick(t); }
-                    }
-                }
+            HorizontalShelf {
+                title: "Recently Added"
+                items: App.recentlyAdded
+                actionLabel: "Browse Library"
+                onActionClicked: homePage.browseSection("")
+                onOpenTitle: function(t) { homePage.openTitle(t); }
+                onQuickPlay: function(t) { homePage.playQuick(t); }
             }
 
-            // Movies Shelf
-            ColumnLayout {
-                visible: App.movies.length > 0
-                Layout.fillWidth: true
-                spacing: 12
-
-                RowLayout {
-                    Layout.fillWidth: true
-                    Text {
-                        text: "Movies"
-                        font.family: Theme.fontSans
-                        font.pixelSize: 19
-                        font.weight: Font.Black
-                        color: Theme.text
-                    }
-                    Item { Layout.fillWidth: true }
-                    GoldButton {
-                        text: "All Movies"
-                        variant: "glass"
-                        compact: true
-                        onClicked: homePage.browseSection("movie")
-                    }
-                }
-
-                ListView {
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: 322
-                    orientation: ListView.Horizontal
-                    spacing: 14
-                    clip: true
-                    cacheBuffer: 960
-                    model: App.movies
-                    delegate: PosterCard {
-                        itemData: modelData
-                        onOpenDetail: function(t) { homePage.openTitle(t); }
-                        onQuickPlay: function(t) { homePage.playQuick(t); }
-                    }
-                }
+            HorizontalShelf {
+                title: "Movies"
+                items: App.movies
+                actionLabel: "All Movies"
+                onActionClicked: homePage.browseSection("movie")
+                onOpenTitle: function(t) { homePage.openTitle(t); }
+                onQuickPlay: function(t) { homePage.playQuick(t); }
             }
 
-            // TV Series Shelf
-            ColumnLayout {
-                visible: App.series.length > 0
-                Layout.fillWidth: true
-                spacing: 12
-
-                RowLayout {
-                    Layout.fillWidth: true
-                    Text {
-                        text: "TV Series"
-                        font.family: Theme.fontSans
-                        font.pixelSize: 19
-                        font.weight: Font.Black
-                        color: Theme.text
-                    }
-                    Item { Layout.fillWidth: true }
-                    GoldButton {
-                        text: "All Series"
-                        variant: "glass"
-                        compact: true
-                        onClicked: homePage.browseSection("series")
-                    }
-                }
-
-                ListView {
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: 322
-                    orientation: ListView.Horizontal
-                    spacing: 14
-                    clip: true
-                    cacheBuffer: 960
-                    model: App.series
-                    delegate: PosterCard {
-                        itemData: modelData
-                        onOpenDetail: function(t) { homePage.openTitle(t); }
-                        onQuickPlay: function(t) { homePage.playQuick(t); }
-                    }
-                }
+            HorizontalShelf {
+                title: "TV Series"
+                items: App.series
+                actionLabel: "All Series"
+                onActionClicked: homePage.browseSection("series")
+                onOpenTitle: function(t) { homePage.openTitle(t); }
+                onQuickPlay: function(t) { homePage.playQuick(t); }
             }
 
             Item { Layout.preferredHeight: 24 }

@@ -3,8 +3,8 @@
 IDI_APP_ICON ICON "icons/auroraplay.ico"
 
 VS_VERSION_INFO VERSIONINFO
- FILEVERSION 1,0,0,0
- PRODUCTVERSION 1,0,0,0
+ FILEVERSION 1,0,2,0
+ PRODUCTVERSION 1,0,2,0
  FILEFLAGSMASK 0x3fL
  FILEFLAGS 0x0L
  FILEOS VOS__WINDOWS32
@@ -17,11 +17,11 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "AuroraPlay\0"
             VALUE "FileDescription", "AuroraPlay Desktop - Private Streaming & Theater\0"
-            VALUE "FileVersion", "1.0.0.0\0"
+            VALUE "FileVersion", "1.0.2.0\0"
             VALUE "InternalName", "AuroraPlay\0"
             VALUE "OriginalFilename", "AuroraPlay.exe\0"
             VALUE "ProductName", "AuroraPlay Desktop\0"
-            VALUE "ProductVersion", "1.0.0.0\0"
+            VALUE "ProductVersion", "1.0.2.0\0"
         END
     END
     BLOCK "VarFileInfo"

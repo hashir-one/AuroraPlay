@@ -8,15 +8,19 @@ import "../components"
 Item {
     id: theater
     property bool fullscreenActive: false
+    property bool theaterActive: true
     property bool drawerOpen: true
     property int drawerTab: 0 // 0 = Tracks & Info, 1 = Downloads
     property bool controlsVisible: true
     property bool controlsLocked: false
     property bool audioMenuOpen: false
     property bool subMenuOpen: false
+    property bool brightnessMenuOpen: false
     property string seekPulseText: ""
     property bool seekPulseRight: false
     property real seekPulseAlpha: 0.0
+    property int _seekAccumSec: 0
+    property string edgeMeterType: "" // "" | "brightness" | "volume"
     property string streamError: ""
     property bool skipIntroDismissed: false
     signal exitTheater()
@@ -60,6 +64,49 @@ Item {
         );
     }
 
+    Timer {
+        id: seekAccumResetTimer
+        interval: 850
+        onTriggered: theater._seekAccumSec = 0
+    }
+
+    Timer {
+        id: edgeMeterHideTimer
+        interval: 1150
+        onTriggered: theater.edgeMeterType = ""
+    }
+
+    function performSeekStep(deltaSec) {
+        if (App.currentPlayback.is_live) return;
+        controlsVisible = true;
+        hudHideTimer.restart();
+        if ((_seekAccumSec > 0 && deltaSec > 0) || (_seekAccumSec < 0 && deltaSec < 0)) {
+            _seekAccumSec += Math.round(deltaSec);
+        } else {
+            _seekAccumSec = Math.round(deltaSec);
+        }
+        seekAccumResetTimer.restart();
+        mpv.seekRelative(deltaSec);
+        seekPulseRight = deltaSec > 0;
+        seekPulseText = (_seekAccumSec > 0 ? "+" : "") + _seekAccumSec + "s";
+        seekPulseAlpha = 1.0;
+        pulseFadeAnim.restart();
+    }
+
+    function adjustBrightness(deltaPct) {
+        mpv.setBrightness(mpv.brightness + deltaPct);
+        edgeMeterType = "brightness";
+        edgeMeterHideTimer.restart();
+    }
+
+    function adjustVolume(deltaVol) {
+        var nextVol = Math.max(0, Math.min(150, mpv.volume + deltaVol));
+        mpv.setVolume(nextVol);
+        App.volume = nextVol;
+        edgeMeterType = "volume";
+        edgeMeterHideTimer.restart();
+    }
+
     function triggerSeekPulse(deltaSec, onRight) {
         seekPulseText = (deltaSec > 0 ? "+" : "") + deltaSec + "s";
         seekPulseRight = onRight;
@@ -72,6 +119,8 @@ Item {
         streamError = "";
         skipIntroDismissed = false;
         skipIntroAutoHideTimer.stop();
+        _seekAccumSec = 0;
+        edgeMeterType = "";
         mpv.setVolume(App.volume);
         mpv.loadMedia(
             pb.playback_url,
@@ -90,9 +139,12 @@ Item {
         streamError = "";
         skipIntroDismissed = false;
         skipIntroAutoHideTimer.stop();
+        _seekAccumSec = 0;
+        edgeMeterType = "";
         controlsLocked = false;
         audioMenuOpen = false;
         subMenuOpen = false;
+        brightnessMenuOpen = false;
         hudHideTimer.stop();
         mpv.stopMedia();
     }
@@ -122,39 +174,73 @@ Item {
     }
 
     focus: true
-    Keys.onPressed: function(event) {
-        controlsVisible = true;
-        hudHideTimer.restart();
-        if (event.key === Qt.Key_Space || event.key === Qt.Key_K) {
+
+    // Focus-resilient Theater keyboard shortcuts (keep working after slider drags, drawer clicks, etc.)
+    Shortcut {
+        sequences: ["Space", "K"]
+        enabled: theater.theaterActive && !theater.controlsLocked
+        onActivated: {
             mpv.togglePlayPause();
-            event.accepted = true;
-        } else if (event.key === Qt.Key_Left || event.key === Qt.Key_J) {
-            mpv.seekRelative(-10);
-            triggerSeekPulse(-10, false);
-            event.accepted = true;
-        } else if (event.key === Qt.Key_Right || event.key === Qt.Key_L) {
-            mpv.seekRelative(10);
-            triggerSeekPulse(10, true);
-            event.accepted = true;
-        } else if (event.key === Qt.Key_F) {
-            theater.toggleFullscreen();
-            event.accepted = true;
-        } else if (event.key === Qt.Key_M) {
-            mpv.setVolume(mpv.volume > 0 ? 0 : 100);
-            event.accepted = true;
-        } else if (event.key === Qt.Key_Escape && theater.fullscreenActive) {
-            theater.toggleFullscreen();
-            event.accepted = true;
-        } else if (event.key === Qt.Key_Up) {
-            var vUp = Math.min(150, mpv.volume + 5);
-            mpv.setVolume(vUp);
-            App.volume = vUp;
-            event.accepted = true;
-        } else if (event.key === Qt.Key_Down) {
-            var vDn = Math.max(0, mpv.volume - 5);
-            mpv.setVolume(vDn);
-            App.volume = vDn;
-            event.accepted = true;
+            theater.controlsVisible = true;
+            hudHideTimer.restart();
+        }
+    }
+    Shortcut {
+        sequences: ["Left", "J"]
+        enabled: theater.theaterActive && !theater.controlsLocked && !App.currentPlayback.is_live
+        onActivated: theater.performSeekStep(-10)
+    }
+    Shortcut {
+        sequences: ["Right", "L"]
+        enabled: theater.theaterActive && !theater.controlsLocked && !App.currentPlayback.is_live
+        onActivated: theater.performSeekStep(10)
+    }
+    Shortcut {
+        sequence: "Up"
+        enabled: theater.theaterActive && !theater.controlsLocked
+        onActivated: theater.adjustVolume(5)
+    }
+    Shortcut {
+        sequence: "Down"
+        enabled: theater.theaterActive && !theater.controlsLocked
+        onActivated: theater.adjustVolume(-5)
+    }
+    Shortcut {
+        sequences: ["Shift+Up", "Alt+Up"]
+        enabled: theater.theaterActive && !theater.controlsLocked
+        onActivated: theater.adjustBrightness(5)
+    }
+    Shortcut {
+        sequences: ["Shift+Down", "Alt+Down"]
+        enabled: theater.theaterActive && !theater.controlsLocked
+        onActivated: theater.adjustBrightness(-5)
+    }
+    Shortcut {
+        sequence: "F"
+        enabled: theater.theaterActive && !theater.controlsLocked
+        onActivated: theater.toggleFullscreen()
+    }
+    Shortcut {
+        sequence: "M"
+        enabled: theater.theaterActive && !theater.controlsLocked
+        onActivated: {
+            var nextV = mpv.volume > 0 ? 0 : (App.volume > 0 ? App.volume : 100);
+            mpv.setVolume(nextV);
+            theater.edgeMeterType = "volume";
+            edgeMeterHideTimer.restart();
+        }
+    }
+    Shortcut {
+        sequence: "Escape"
+        enabled: theater.theaterActive && (theater.fullscreenActive || theater.audioMenuOpen || theater.subMenuOpen || theater.brightnessMenuOpen)
+        onActivated: {
+            if (theater.audioMenuOpen || theater.subMenuOpen || theater.brightnessMenuOpen) {
+                theater.audioMenuOpen = false;
+                theater.subMenuOpen = false;
+                theater.brightnessMenuOpen = false;
+            } else if (theater.fullscreenActive) {
+                theater.toggleFullscreen();
+            }
         }
     }
 
@@ -162,7 +248,7 @@ Item {
         id: hudHideTimer
         interval: 3200
         onTriggered: {
-            if (!mpv.paused && !audioMenuOpen && !subMenuOpen) {
+            if (!mpv.paused && !audioMenuOpen && !subMenuOpen && !brightnessMenuOpen) {
                 theater.controlsVisible = false;
             }
         }
@@ -200,16 +286,22 @@ Item {
                 strong: true
                 accentRim: !theater.fullscreenActive
 
-                Rectangle {
+                Item {
+                    id: viewportHost
                     anchors.fill: parent
                     anchors.margins: theater.fullscreenActive ? 0 : 6
-                    radius: theater.fullscreenActive ? 0 : 15
-                    color: "#040508"
                     clip: true
+
+                    Rectangle {
+                        anchors.fill: parent
+                        radius: theater.fullscreenActive ? 0 : 14
+                        color: "#040508"
+                    }
 
                     MpvVideoItem {
                         id: mpv
                         anchors.fill: parent
+                        cornerRadius: theater.fullscreenActive ? 0 : 14
                         onProgressReportDue: function(posMs, durMs) { App.reportProgress(posMs, durMs); }
                         onPlaybackFinished: function(reachedEof, err) {
                             if (err !== "") {
@@ -368,13 +460,18 @@ Item {
                         }
                     }
 
-                    // Android-style Gesture Zone: single click play/pause, double-click left/right -10s/+10s, center fullscreen
+                    // Android-style Gesture Zone: click play/pause, double-click left/right -10s/+10s, vertical drag Up/Down Left=Brightness / Right=Volume
                     MouseArea {
                         id: gestureArea
                         anchors.fill: parent
                         hoverEnabled: true
                         acceptedButtons: Qt.LeftButton
                         property real lastClickX: 0
+                        property real pressX: 0
+                        property real pressY: 0
+                        property real lastDragY: 0
+                        property string dragMode: ""
+                        property bool dragConsumed: false
                         property bool waitingDoubleClick: false
 
                         Timer {
@@ -390,14 +487,42 @@ Item {
                             }
                         }
 
-                        onPositionChanged: {
+                        onPressed: function(m) {
+                            pressX = m.x;
+                            pressY = m.y;
+                            lastDragY = m.y;
+                            dragMode = "";
+                            dragConsumed = false;
+                        }
+                        onPositionChanged: function(m) {
                             theater.controlsVisible = true;
                             hudHideTimer.restart();
+                            if (pressed && !theater.controlsLocked) {
+                                if (dragMode === "" && Math.abs(m.y - pressY) >= 10) {
+                                    dragMode = (pressX < width * 0.5) ? "brightness" : "volume";
+                                    dragConsumed = true;
+                                    waitingDoubleClick = false;
+                                    singleClickTimer.stop();
+                                }
+                                if (dragMode !== "") {
+                                    var dy = lastDragY - m.y;
+                                    lastDragY = m.y;
+                                    var step = (dy / Math.max(180, height * 0.62)) * 110.0;
+                                    if (dragMode === "brightness") theater.adjustBrightness(step);
+                                    else theater.adjustVolume(step);
+                                }
+                            }
                         }
                         onClicked: function(m) {
                             theater.forceActiveFocus();
                             theater.audioMenuOpen = false;
                             theater.subMenuOpen = false;
+                            theater.brightnessMenuOpen = false;
+                            if (dragConsumed) {
+                                dragConsumed = false;
+                                dragMode = "";
+                                return;
+                            }
                             if (theater.controlsLocked) {
                                 theater.controlsVisible = !theater.controlsVisible;
                                 return;
@@ -411,13 +536,161 @@ Item {
                             singleClickTimer.stop();
                             if (theater.controlsLocked) return;
                             if (!App.currentPlayback.is_live && m.x < width * 0.34) {
-                                mpv.seekRelative(-10);
-                                theater.triggerSeekPulse(-10, false);
+                                theater.performSeekStep(-10);
                             } else if (!App.currentPlayback.is_live && m.x > width * 0.66) {
-                                mpv.seekRelative(10);
-                                theater.triggerSeekPulse(10, true);
+                                theater.performSeekStep(10);
                             } else {
                                 theater.toggleFullscreen();
+                            }
+                        }
+                    }
+
+                    // Desktop Mouse Wheel Up/Down over video: Left half = Brightness, Right half = Volume
+                    WheelHandler {
+                        enabled: theater.theaterActive && !theater.controlsLocked &&
+                                 !theater.audioMenuOpen && !theater.subMenuOpen && !theater.brightnessMenuOpen
+                        acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+                        orientation: Qt.Vertical
+                        onWheel: function(event) {
+                            if (bottomHud.visible && point.position.y >= bottomHud.y - 6) {
+                                event.accepted = false;
+                                return;
+                            }
+                            var dy = event.pixelDelta && Math.abs(event.pixelDelta.y) > 0 ? event.pixelDelta.y : event.angleDelta.y;
+                            if (dy === 0) {
+                                event.accepted = false;
+                                return;
+                            }
+                            var dir = dy > 0 ? 5 : -5;
+                            if (point.position.x < viewportHost.width * 0.48) {
+                                theater.adjustBrightness(dir);
+                            } else {
+                                theater.adjustVolume(dir);
+                            }
+                            event.accepted = true;
+                        }
+                    }
+
+                    // Left Edge Meter: Video Brightness (10..150%)
+                    Rectangle {
+                        opacity: theater.edgeMeterType === "brightness" ? 1.0 : 0.0
+                        visible: opacity > 0.01
+                        Behavior on opacity { NumberAnimation { duration: 150 } }
+                        anchors.left: parent.left
+                        anchors.verticalCenter: parent.verticalCenter
+                        anchors.leftMargin: 22
+                        width: 56
+                        height: 186
+                        radius: 28
+                        z: 18
+                        color: Qt.rgba(0.05, 0.06, 0.10, 0.88)
+                        border.width: 1
+                        border.color: Theme.borderGold
+
+                        ColumnLayout {
+                            anchors.fill: parent
+                            anchors.topMargin: 14
+                            anchors.bottomMargin: 12
+                            spacing: 8
+
+                            Text {
+                                Layout.alignment: Qt.AlignHCenter
+                                text: "\u2600"
+                                font.pixelSize: 15
+                                color: Theme.ctaStart
+                            }
+
+                            Item {
+                                Layout.fillHeight: true
+                                Layout.alignment: Qt.AlignHCenter
+                                width: 8
+                                Rectangle {
+                                    anchors.fill: parent
+                                    radius: 4
+                                    color: Qt.rgba(1, 1, 1, 0.18)
+                                    Rectangle {
+                                        anchors.left: parent.left
+                                        anchors.right: parent.right
+                                        anchors.bottom: parent.bottom
+                                        radius: 4
+                                        height: parent.height * Math.max(0.0, Math.min(1.0, (mpv.brightness - 10.0) / 140.0))
+                                        gradient: Gradient {
+                                            GradientStop { position: 0.0; color: Theme.ctaStart }
+                                            GradientStop { position: 1.0; color: Theme.ctaEnd }
+                                        }
+                                    }
+                                }
+                            }
+
+                            Text {
+                                Layout.alignment: Qt.AlignHCenter
+                                text: Math.round(mpv.brightness) + "%"
+                                font.family: Theme.fontMono
+                                font.pixelSize: 10
+                                font.weight: Font.Bold
+                                color: "#F8FAFC"
+                            }
+                        }
+                    }
+
+                    // Right Edge Meter: Volume (0..150%)
+                    Rectangle {
+                        opacity: theater.edgeMeterType === "volume" ? 1.0 : 0.0
+                        visible: opacity > 0.01
+                        Behavior on opacity { NumberAnimation { duration: 150 } }
+                        anchors.right: parent.right
+                        anchors.verticalCenter: parent.verticalCenter
+                        anchors.rightMargin: 22
+                        width: 56
+                        height: 186
+                        radius: 28
+                        z: 18
+                        color: Qt.rgba(0.05, 0.06, 0.10, 0.88)
+                        border.width: 1
+                        border.color: Theme.borderGold
+
+                        ColumnLayout {
+                            anchors.fill: parent
+                            anchors.topMargin: 14
+                            anchors.bottomMargin: 12
+                            spacing: 8
+
+                            Text {
+                                Layout.alignment: Qt.AlignHCenter
+                                text: mpv.volume <= 0 ? "\uD83D\uDD07" : "\uD83D\uDD0A"
+                                font.pixelSize: 14
+                                color: Theme.ctaStart
+                            }
+
+                            Item {
+                                Layout.fillHeight: true
+                                Layout.alignment: Qt.AlignHCenter
+                                width: 8
+                                Rectangle {
+                                    anchors.fill: parent
+                                    radius: 4
+                                    color: Qt.rgba(1, 1, 1, 0.18)
+                                    Rectangle {
+                                        anchors.left: parent.left
+                                        anchors.right: parent.right
+                                        anchors.bottom: parent.bottom
+                                        radius: 4
+                                        height: parent.height * Math.max(0.0, Math.min(1.0, mpv.volume / 150.0))
+                                        gradient: Gradient {
+                                            GradientStop { position: 0.0; color: Theme.ctaStart }
+                                            GradientStop { position: 1.0; color: Theme.ctaEnd }
+                                        }
+                                    }
+                                }
+                            }
+
+                            Text {
+                                Layout.alignment: Qt.AlignHCenter
+                                text: Math.round(mpv.volume) + "%"
+                                font.family: Theme.fontMono
+                                font.pixelSize: 10
+                                font.weight: Font.Bold
+                                color: "#F8FAFC"
                             }
                         }
                     }
@@ -722,9 +995,21 @@ Item {
                             anchors.margins: 12
                             spacing: 8
 
+                            Timer {
+                                id: seekScrubTimer
+                                property double pendingSec: -1
+                                interval: 45
+                                onTriggered: {
+                                    if (pendingSec >= 0) {
+                                        mpv.seekAbsolute(pendingSec);
+                                    }
+                                }
+                            }
+
                             Slider {
                                 id: seekSlider
                                 visible: !App.currentPlayback.is_live && mpv.duration > 0
+                                focusPolicy: Qt.NoFocus
                                 Layout.fillWidth: true
                                 height: 20
                                 leftPadding: 0
@@ -733,8 +1018,18 @@ Item {
                                 bottomPadding: 0
                                 from: 0
                                 to: Math.max(1.0, mpv.duration)
-                                value: pressed ? value : mpv.position
-                                onMoved: mpv.seekAbsolute(value)
+                                value: bottomHud.visible ? (pressed ? value : mpv.position) : 0
+                                onMoved: {
+                                    seekScrubTimer.pendingSec = value;
+                                    if (!seekScrubTimer.running) seekScrubTimer.restart();
+                                }
+                                onPressedChanged: {
+                                    if (!pressed && seekScrubTimer.pendingSec >= 0) {
+                                        seekScrubTimer.stop();
+                                        mpv.seekAbsolute(seekScrubTimer.pendingSec);
+                                        seekScrubTimer.pendingSec = -1;
+                                    }
+                                }
 
                                 background: Item {
                                     Rectangle {
@@ -819,10 +1114,7 @@ Item {
                                         MouseArea {
                                             anchors.fill: parent
                                             cursorShape: Qt.PointingHandCursor
-                                            onClicked: {
-                                                mpv.seekRelative(modelData.d);
-                                                theater.triggerSeekPulse(modelData.d, modelData.d > 0);
-                                            }
+                                            onClicked: theater.performSeekStep(modelData.d)
                                         }
                                     }
                                 }
@@ -830,13 +1122,41 @@ Item {
                                 Text {
                                     text: App.currentPlayback.is_live
                                           ? "\u25CF LIVE"
-                                          : (App.formatDuration(mpv.position) + " / " + App.formatDuration(mpv.duration))
+                                          : (bottomHud.visible ? (App.formatDuration(seekSlider.pressed ? seekSlider.value : mpv.position) + " / " + App.formatDuration(mpv.duration)) : "")
                                     font.family: Theme.fontMono
                                     font.pixelSize: 12
                                     color: App.currentPlayback.is_live ? "#86EFAC" : "#F8FAFC"
                                 }
 
                                 Item { Layout.fillWidth: true }
+
+                                // Brightness Up/Down Popover Trigger
+                                Rectangle {
+                                    Layout.preferredHeight: 30
+                                    Layout.preferredWidth: brBtnTxt.implicitWidth + 18
+                                    radius: 9
+                                    color: theater.brightnessMenuOpen ? Qt.rgba(0.83, 0.69, 0.22, 0.34) : Qt.rgba(1, 1, 1, 0.12)
+                                    border.width: 1
+                                    border.color: Math.abs(mpv.brightness - 100) >= 1 ? Theme.borderGold : Qt.rgba(1, 1, 1, 0.20)
+                                    Text {
+                                        id: brBtnTxt
+                                        anchors.centerIn: parent
+                                        text: "\u2600 " + Math.round(mpv.brightness) + "%"
+                                        font.family: Theme.fontMono
+                                        font.pixelSize: 11
+                                        font.weight: Font.Bold
+                                        color: "#F8FAFC"
+                                    }
+                                    MouseArea {
+                                        anchors.fill: parent
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: {
+                                            theater.audioMenuOpen = false;
+                                            theater.subMenuOpen = false;
+                                            theater.brightnessMenuOpen = !theater.brightnessMenuOpen;
+                                        }
+                                    }
+                                }
 
                                 // Aspect Mode Cycle pill (Android FIT -> FILL -> 16:9)
                                 Rectangle {
@@ -886,6 +1206,7 @@ Item {
                                         cursorShape: Qt.PointingHandCursor
                                         onClicked: {
                                             theater.subMenuOpen = false;
+                                            theater.brightnessMenuOpen = false;
                                             theater.audioMenuOpen = !theater.audioMenuOpen;
                                         }
                                     }
@@ -912,6 +1233,7 @@ Item {
                                         cursorShape: Qt.PointingHandCursor
                                         onClicked: {
                                             theater.audioMenuOpen = false;
+                                            theater.brightnessMenuOpen = false;
                                             theater.subMenuOpen = !theater.subMenuOpen;
                                         }
                                     }
@@ -977,6 +1299,187 @@ Item {
                                         anchors.fill: parent
                                         cursorShape: Qt.PointingHandCursor
                                         onClicked: theater.toggleFullscreen()
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Brightness Up/Down Slider Popover
+                    Rectangle {
+                        visible: theater.brightnessMenuOpen
+                        anchors.right: parent.right
+                        anchors.bottom: bottomHud.top
+                        anchors.rightMargin: 196
+                        anchors.bottomMargin: 8
+                        width: 268
+                        height: brPopCol.implicitHeight + 24
+                        radius: 14
+                        color: Qt.rgba(0.06, 0.07, 0.10, 0.94)
+                        border.width: 1
+                        border.color: Theme.borderGold
+                        z: 20
+
+                        MouseArea { anchors.fill: parent }
+
+                        ColumnLayout {
+                            id: brPopCol
+                            anchors.fill: parent
+                            anchors.margins: 12
+                            spacing: 10
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                Text {
+                                    text: "\u2600 Brightness"
+                                    font.family: Theme.fontSans
+                                    font.pixelSize: 13
+                                    font.weight: Font.Bold
+                                    color: "#F8FAFC"
+                                }
+                                Item { Layout.fillWidth: true }
+                                Text {
+                                    text: Math.round(mpv.brightness) + "%"
+                                    font.family: Theme.fontMono
+                                    font.pixelSize: 12
+                                    font.weight: Font.Bold
+                                    color: Theme.ctaStart
+                                }
+                            }
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 8
+
+                                Rectangle {
+                                    Layout.preferredWidth: 32
+                                    Layout.preferredHeight: 28
+                                    radius: 8
+                                    color: brDownMa.containsMouse ? Qt.rgba(1, 1, 1, 0.22) : Qt.rgba(1, 1, 1, 0.12)
+                                    border.width: 1
+                                    border.color: Qt.rgba(1, 1, 1, 0.22)
+                                    Text {
+                                        anchors.centerIn: parent
+                                        text: "\u25BC"
+                                        font.family: Theme.fontSans
+                                        font.pixelSize: 11
+                                        color: "#F8FAFC"
+                                    }
+                                    MouseArea {
+                                        id: brDownMa
+                                        anchors.fill: parent
+                                        hoverEnabled: true
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: theater.adjustBrightness(-10)
+                                    }
+                                }
+
+                                Slider {
+                                    id: brSlider
+                                    focusPolicy: Qt.NoFocus
+                                    Layout.fillWidth: true
+                                    implicitHeight: 24
+                                    topPadding: 0
+                                    bottomPadding: 0
+                                    from: 10
+                                    to: 150
+                                    stepSize: 1
+                                    value: mpv.brightness
+                                    onMoved: theater.adjustBrightness(value - mpv.brightness)
+
+                                    background: Item {
+                                        Rectangle {
+                                            x: 7
+                                            y: parent.height / 2 - height / 2
+                                            width: Math.max(0, parent.width - 14)
+                                            height: 5
+                                            radius: 2.5
+                                            color: Qt.rgba(1, 1, 1, 0.22)
+                                            clip: true
+
+                                            Rectangle {
+                                                width: Math.max(0, Math.min(parent.width, brSlider.visualPosition * parent.width))
+                                                height: parent.height
+                                                radius: 2.5
+                                                gradient: Gradient {
+                                                    orientation: Gradient.Horizontal
+                                                    GradientStop { position: 0.0; color: Theme.ctaStart }
+                                                    GradientStop { position: 1.0; color: Theme.ctaEnd }
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    handle: Rectangle {
+                                        x: brSlider.visualPosition * Math.max(0, brSlider.availableWidth - width)
+                                        y: brSlider.availableHeight / 2 - height / 2
+                                        width: 14
+                                        height: 14
+                                        radius: 7
+                                        color: Theme.ctaStart
+                                        border.width: 1.5
+                                        border.color: "#141005"
+                                    }
+                                }
+
+                                Rectangle {
+                                    Layout.preferredWidth: 32
+                                    Layout.preferredHeight: 28
+                                    radius: 8
+                                    color: brUpMa.containsMouse ? Qt.rgba(1, 1, 1, 0.22) : Qt.rgba(1, 1, 1, 0.12)
+                                    border.width: 1
+                                    border.color: Qt.rgba(1, 1, 1, 0.22)
+                                    Text {
+                                        anchors.centerIn: parent
+                                        text: "\u25B2"
+                                        font.family: Theme.fontSans
+                                        font.pixelSize: 11
+                                        color: "#F8FAFC"
+                                    }
+                                    MouseArea {
+                                        id: brUpMa
+                                        anchors.fill: parent
+                                        hoverEnabled: true
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: theater.adjustBrightness(10)
+                                    }
+                                }
+                            }
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                Text {
+                                    text: "Drag / Wheel Left Side"
+                                    font.family: Theme.fontSans
+                                    font.pixelSize: 10
+                                    color: "#94A3B8"
+                                }
+                                Item { Layout.fillWidth: true }
+                                Rectangle {
+                                    Layout.preferredWidth: 82
+                                    Layout.preferredHeight: 26
+                                    radius: 8
+                                    color: brResetMa.containsMouse ? Qt.rgba(0.83, 0.69, 0.22, 0.28) : Qt.rgba(1, 1, 1, 0.12)
+                                    border.width: 1
+                                    border.color: Qt.rgba(0.83, 0.69, 0.22, 0.45)
+                                    Text {
+                                        anchors.centerIn: parent
+                                        text: "Reset 100%"
+                                        font.family: Theme.fontSans
+                                        font.pixelSize: 11
+                                        font.weight: Font.Medium
+                                        color: "#F8FAFC"
+                                    }
+                                    MouseArea {
+                                        id: brResetMa
+                                        anchors.fill: parent
+                                        hoverEnabled: true
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: {
+                                            mpv.resetBrightness();
+                                            theater.edgeMeterType = "brightness";
+                                            edgeMeterHideTimer.restart();
+                                        }
                                     }
                                 }
                             }
@@ -1179,6 +1682,13 @@ Item {
                         compact: true
                         onClicked: App.switchMirrorAndReload(mpv.position)
                     }
+
+                    GoldButton {
+                        text: theater.drawerOpen ? "Hide Tracks \u203A" : "\u2039 Tracks & Saved"
+                        variant: "glass"
+                        compact: true
+                        onClicked: theater.drawerOpen = !theater.drawerOpen
+                    }
                 }
             }
         }
@@ -1186,7 +1696,7 @@ Item {
         // Right Frosted Liquid Glass Drawer (Tracks & Downloads)
         GlassPanel {
             visible: !theater.fullscreenActive && theater.drawerOpen
-            Layout.preferredWidth: 296
+            Layout.preferredWidth: theater.width < 1100 ? 256 : 296
             Layout.fillHeight: true
             panelRadius: 20
             strong: true
@@ -1218,16 +1728,63 @@ Item {
                 }
 
                 Flickable {
+                    id: tracksFlick
                     visible: theater.drawerTab === 0
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     contentHeight: trCol.implicitHeight
+                    boundsBehavior: Flickable.StopAtBounds
                     clip: true
+
+                    ScrollBar.vertical: ScrollBar {
+                        policy: ScrollBar.AsNeeded
+                        width: 6
+                    }
+
+                    SmoothScrollBehavior {
+                        anchors.fill: parent
+                        target: tracksFlick
+                        wheelStepPx: 140
+                    }
 
                     Column {
                         id: trCol
                         width: parent.width
                         spacing: 12
+
+                        // Stream Diagnostics Pill
+                        GlassPanel {
+                            visible: !App.currentPlayback.is_live && (mpv.videoInfo !== "" || App.proxy.activeNode !== "")
+                            width: trCol.width
+                            height: diagCol.implicitHeight + 18
+                            panelRadius: 12
+                            lightweight: true
+
+                            Column {
+                                id: diagCol
+                                anchors.fill: parent
+                                anchors.margins: 9
+                                spacing: 3
+                                Text {
+                                    width: parent.width
+                                    text: mpv.videoInfo || "Direct Hardware Pipeline"
+                                    font.family: Theme.fontMono
+                                    font.pixelSize: 11
+                                    font.weight: Font.Bold
+                                    color: Theme.text
+                                    elide: Text.ElideRight
+                                }
+                                Text {
+                                    width: parent.width
+                                    text: (App.proxy.activeNode !== "" ? App.proxy.activeNode : "CDN Direct") +
+                                          (App.proxy.throughputMbps > 0.05 ? (" \u2022 " + App.proxy.throughputMbps.toFixed(1) + " Mbps") : "")
+                                    font.family: Theme.fontMono
+                                    font.pixelSize: 10
+                                    color: Theme.okGreen
+                                    elide: Text.ElideRight
+                                }
+                            }
+                        }
 
                         Column {
                             visible: !!App.currentPlayback.is_live && (App.currentPlayback.live_streams || []).length > 0
@@ -1367,12 +1924,25 @@ Item {
                 }
 
                 ListView {
+                    id: savedDrawerList
                     visible: theater.drawerTab === 1
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     clip: true
                     spacing: 10
+                    boundsBehavior: Flickable.StopAtBounds
                     model: App.downloads.items
+
+                    ScrollBar.vertical: ScrollBar {
+                        policy: ScrollBar.AsNeeded
+                        width: 6
+                    }
+
+                    SmoothScrollBehavior {
+                        anchors.fill: parent
+                        target: savedDrawerList
+                        wheelStepPx: 140
+                    }
 
                     delegate: GlassPanel {
                         width: ListView.view.width

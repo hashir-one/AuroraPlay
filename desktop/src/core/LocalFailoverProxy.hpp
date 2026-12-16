@@ -2,11 +2,13 @@
 
 #include <QHash>
 #include <QMutex>
-#include <QNetworkAccessManager>
 #include <QObject>
 #include <QStringList>
-#include <QTcpServer>
+#include <QThread>
 #include <QUrl>
+#include <atomic>
+
+class ProxyServerWorker;
 
 class LocalFailoverProxy : public QObject {
     Q_OBJECT
@@ -21,10 +23,10 @@ public:
     bool start();
     void stop();
 
-    int port() const { return m_server.serverPort(); }
+    int port() const { return m_port.load(); }
     QString baseUrl() const { return QStringLiteral("http://127.0.0.1:%1").arg(port()); }
-    QString activeNode() const { return m_activeNode; }
-    double throughputMbps() const { return m_throughputMbps; }
+    QString activeNode() const;
+    double throughputMbps() const;
 
     void setMirrorNodes(const QStringList& tier1, const QStringList& overflow, const QStringList& fallbackMirrors);
     QStringList allMirrorRoots() const;
@@ -41,10 +43,9 @@ signals:
     void proxyStarted();
     void telemetryChanged();
 
-private slots:
-    void onNewConnection();
-
 private:
+    friend class ProxyServerWorker;
+
     struct StreamEntry {
         QString originalUrl;
         QStringList candidateUrls;
@@ -53,14 +54,14 @@ private:
         QString localPath;
     };
 
-    void handleClientRequest(class QTcpSocket* socket, const QByteArray& rawRequest);
-    void serveOfflineFile(QTcpSocket* socket, const QString& method, const QString& rangeHdr, const StreamEntry& entry);
-    void proxyUpstreamStream(QTcpSocket* socket, const QString& method, const QString& rangeHdr, const QStringList& candidates, int candidateIdx, qint64 startOffset, qint64 endOffset, bool hasEnd, bool headersSent, qint64 bytesForwarded, qint64 expectedRemaining);
+    bool lookupEntry(const QString& key, StreamEntry* out) const;
     QStringList buildCandidateUrls(const QString& primaryUrl, const QStringList& extras) const;
     void recordTelemetry(const QString& host, qint64 deltaBytes, qint64 elapsedMs);
 
-    QTcpServer m_server;
-    QNetworkAccessManager m_nam;
+    QThread m_workerThread;
+    ProxyServerWorker* m_worker = nullptr;
+    std::atomic<int> m_port{0};
+
     QStringList m_mirrorRoots;
     QHash<QString, StreamEntry> m_entries;
     QString m_activeNode;

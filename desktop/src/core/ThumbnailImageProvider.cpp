@@ -1,5 +1,6 @@
 #include "core/ThumbnailImageProvider.hpp"
 
+#include <QCache>
 #include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
@@ -15,6 +16,37 @@
 #include <QUuid>
 #include <memory>
 
+struct ThumbMemoryCache {
+    QMutex mu;
+    // Budget in KB (~24 MB in-memory LRU cache of scaled QImages for instant scroll/search hits)
+    QCache<QString, QImage> cache{24 * 1024};
+
+    QImage lookup(const QString& key) {
+        QMutexLocker lk(&mu);
+        if (const QImage* hit = cache.object(key)) {
+            return *hit;
+        }
+        return {};
+    }
+
+    void store(const QString& key, const QImage& img) {
+        if (key.isEmpty() || img.isNull()) return;
+        const int costKb = qMax(1, static_cast<int>(img.sizeInBytes() / 1024));
+        QMutexLocker lk(&mu);
+        cache.insert(key, new QImage(img), costKb);
+    }
+
+    int count() {
+        QMutexLocker lk(&mu);
+        return cache.count();
+    }
+
+    void clear() {
+        QMutexLocker lk(&mu);
+        cache.clear();
+    }
+};
+
 namespace {
 struct ThumbResponseBridge {
     QMutex mu;
@@ -29,7 +61,14 @@ struct WorkerRef {
     class ThumbNetworkWorker* worker = nullptr;
 };
 
-void deliverThumbResult(const std::shared_ptr<ThumbResponseBridge>& bridge, const QImage& img, const QString& err) {
+void deliverThumbResult(const std::shared_ptr<ThumbResponseBridge>& bridge,
+                        const std::shared_ptr<ThumbMemoryCache>& memCache,
+                        const QString& memKey,
+                        const QImage& img,
+                        const QString& err) {
+    if (!img.isNull() && memCache && !memKey.isEmpty()) {
+        memCache->store(memKey, img);
+    }
     if (!bridge) return;
     QMutexLocker lk(&bridge->mu);
     if (bridge->cancelled || !bridge->target) return;
@@ -81,8 +120,8 @@ void writeCacheAtomic(const QString& cacheDir, const QString& cachePath, const Q
 class ThumbNetworkWorker : public QObject {
     Q_OBJECT
 public:
-    explicit ThumbNetworkWorker(const QString& cacheDir)
-        : m_cacheDir(cacheDir), m_selfRef(std::make_shared<WorkerRef>()) {
+    explicit ThumbNetworkWorker(const QString& cacheDir, std::shared_ptr<ThumbMemoryCache> memCache)
+        : m_cacheDir(cacheDir), m_memCache(std::move(memCache)), m_selfRef(std::make_shared<WorkerRef>()) {
         m_selfRef->worker = this;
     }
 
@@ -93,20 +132,28 @@ public:
         }
     }
 
-    void enqueueFetch(const QString& url, const QString& cachePath, const QSize& requestedSize,
-                      const QString& authHost, const QString& authToken,
+    void enqueueFetch(const QString& url, const QString& cachePath, const QString& memKey,
+                      const QSize& requestedSize, const QString& authHost, const QString& authToken,
                       const std::shared_ptr<ThumbResponseBridge>& bridge) {
-        PendingReq item{url, cachePath, requestedSize, authHost, authToken, bridge};
+        PendingReq item{url, cachePath, memKey, requestedSize, authHost, authToken, bridge};
         auto selfRef = m_selfRef;
-        QMetaObject::invokeMethod(this, [this, selfRef, item]() {
+        auto memCache = m_memCache;
+        QMetaObject::invokeMethod(this, [this, selfRef, memCache, item]() {
             if (!item.bridge) return;
             {
                 QMutexLocker lk(&item.bridge->mu);
                 if (item.bridge->cancelled) return;
             }
-            // Check disk cache on worker/pool first
+            if (memCache) {
+                const QImage memHit = memCache->lookup(item.memKey);
+                if (!memHit.isNull()) {
+                    deliverThumbResult(item.bridge, nullptr, QString(), memHit, QString());
+                    return;
+                }
+            }
+            // Check disk cache on worker/pool next
             if (QFile::exists(item.cachePath)) {
-                QThreadPool::globalInstance()->start([selfRef, item]() {
+                QThreadPool::globalInstance()->start([selfRef, memCache, item]() {
                     {
                         QMutexLocker lk(&item.bridge->mu);
                         if (item.bridge->cancelled) return;
@@ -114,11 +161,16 @@ public:
                     QImageReader reader(item.cachePath);
                     reader.setAutoTransform(true);
                     if (item.requestedSize.isValid()) {
-                        reader.setScaledSize(item.requestedSize);
+                        const QSize orig = reader.size();
+                        if (orig.isValid()) {
+                            reader.setScaledSize(orig.scaled(item.requestedSize, Qt::KeepAspectRatio));
+                        } else {
+                            reader.setScaledSize(item.requestedSize);
+                        }
                     }
                     const QImage cached = reader.read();
                     if (!cached.isNull()) {
-                        deliverThumbResult(item.bridge, cached, QString());
+                        deliverThumbResult(item.bridge, memCache, item.memKey, cached, QString());
                         return;
                     }
                     QFile::remove(item.cachePath);
@@ -143,6 +195,7 @@ private:
     struct PendingReq {
         QString url;
         QString cachePath;
+        QString memKey;
         QSize requestedSize;
         QString authHost;
         QString authToken;
@@ -202,12 +255,13 @@ private:
             }
 
             if (!err.isEmpty()) {
-                deliverThumbResult(item.bridge, QImage(), err);
+                deliverThumbResult(item.bridge, m_memCache, item.memKey, QImage(), err);
                 return;
             }
 
             const QString cacheDir = m_cacheDir;
-            QThreadPool::globalInstance()->start([cacheDir, item, data]() {
+            auto memCache = m_memCache;
+            QThreadPool::globalInstance()->start([cacheDir, memCache, item, data]() {
                 {
                     QMutexLocker lk(&item.bridge->mu);
                     if (item.bridge->cancelled) return;
@@ -217,12 +271,13 @@ private:
                 if (!img.isNull()) {
                     writeCacheAtomic(cacheDir, item.cachePath, data);
                 }
-                deliverThumbResult(item.bridge, img, decErr);
+                deliverThumbResult(item.bridge, memCache, item.memKey, img, decErr);
             });
         });
     }
 
     QString m_cacheDir;
+    std::shared_ptr<ThumbMemoryCache> m_memCache;
     std::shared_ptr<WorkerRef> m_selfRef;
     QNetworkAccessManager* m_nam = nullptr;
     QQueue<PendingReq> m_queue;
@@ -233,19 +288,32 @@ namespace {
 class CachedThumbResponse : public QQuickImageResponse {
     Q_OBJECT
 public:
-    CachedThumbResponse(const QString& url, const QString& cacheDir, const QSize& requestedSize,
-                        const QString& authHost, const QString& authToken, ThumbNetworkWorker* worker)
+    CachedThumbResponse(const QString& decodedUrl, const QString& cacheDir, const QString& memKey,
+                        const QSize& requestedSize, const QString& authHost, const QString& authToken,
+                        ThumbNetworkWorker* worker, const std::shared_ptr<ThumbMemoryCache>& memCache)
         : m_bridge(std::make_shared<ThumbResponseBridge>()) {
         {
             QMutexLocker lk(&m_bridge->mu);
             m_bridge->target = this;
         }
-        const QString decoded = QUrl::fromPercentEncoding(url.toUtf8()).trimmed();
-        if (decoded.isEmpty() || (!decoded.startsWith(QStringLiteral("http://"), Qt::CaseInsensitive) &&
-                                  !decoded.startsWith(QStringLiteral("https://"), Qt::CaseInsensitive))) {
+        if (decodedUrl.isEmpty() || (!decodedUrl.startsWith(QStringLiteral("http://"), Qt::CaseInsensitive) &&
+                                     !decodedUrl.startsWith(QStringLiteral("https://"), Qt::CaseInsensitive))) {
             m_err = QStringLiteral("Empty or non-HTTP thumbnail URL");
             QMetaObject::invokeMethod(this, &QQuickImageResponse::finished, Qt::QueuedConnection);
             return;
+        }
+        if (memCache) {
+            const QImage hit = memCache->lookup(memKey);
+            if (!hit.isNull()) {
+                m_image = hit;
+                QMetaObject::invokeMethod(this, [this]() {
+                    if (!m_emitted) {
+                        m_emitted = true;
+                        emit finished();
+                    }
+                }, Qt::QueuedConnection);
+                return;
+            }
         }
         if (!worker) {
             m_err = QStringLiteral("Thumbnail worker unavailable");
@@ -253,9 +321,9 @@ public:
             return;
         }
 
-        const QByteArray key = QCryptographicHash::hash(decoded.toUtf8(), QCryptographicHash::Sha256).toHex();
+        const QByteArray key = QCryptographicHash::hash(decodedUrl.toUtf8(), QCryptographicHash::Sha256).toHex();
         const QString cachePath = QDir(cacheDir).filePath(QString::fromLatin1(key) + QStringLiteral(".img"));
-        worker->enqueueFetch(decoded, cachePath, requestedSize, authHost, authToken, m_bridge);
+        worker->enqueueFetch(decodedUrl, cachePath, memKey, requestedSize, authHost, authToken, m_bridge);
     }
 
     ~CachedThumbResponse() override {
@@ -310,9 +378,10 @@ private:
 };
 } // namespace
 
-ThumbnailImageProvider::ThumbnailImageProvider(const QString& cacheDir) : m_cacheDir(cacheDir) {
+ThumbnailImageProvider::ThumbnailImageProvider(const QString& cacheDir)
+    : m_cacheDir(cacheDir), m_memCache(std::make_shared<ThumbMemoryCache>()) {
     QDir().mkpath(m_cacheDir);
-    m_worker = new ThumbNetworkWorker(m_cacheDir);
+    m_worker = new ThumbNetworkWorker(m_cacheDir, m_memCache);
     m_worker->moveToThread(&m_workerThread);
     connect(&m_workerThread, &QThread::finished, m_worker, &QObject::deleteLater);
     m_workerThread.start();
@@ -329,6 +398,27 @@ void ThumbnailImageProvider::setAuthContext(const QString& serverUrl, const QStr
     m_authToken = bearerToken.trimmed();
 }
 
+QString ThumbnailImageProvider::makeCacheKey(const QString& decodedUrl, const QSize& requestedSize) {
+    const QByteArray urlHash = QCryptographicHash::hash(decodedUrl.toUtf8(), QCryptographicHash::Sha256).toHex();
+    const int w = requestedSize.isValid() ? requestedSize.width() : 0;
+    const int h = requestedSize.isValid() ? requestedSize.height() : 0;
+    return QString::fromLatin1(urlHash) + QStringLiteral("@%1x%2").arg(w).arg(h);
+}
+
+void ThumbnailImageProvider::insertInMemoryCacheForTest(const QString& decodedUrl, const QSize& requestedSize, const QImage& image) {
+    if (m_memCache) {
+        m_memCache->store(makeCacheKey(decodedUrl.trimmed(), requestedSize), image);
+    }
+}
+
+int ThumbnailImageProvider::memoryCacheCount() const {
+    return m_memCache ? m_memCache->count() : 0;
+}
+
+void ThumbnailImageProvider::clearMemoryCache() {
+    if (m_memCache) m_memCache->clear();
+}
+
 QQuickImageResponse* ThumbnailImageProvider::requestImageResponse(const QString& id, const QSize& requestedSize) {
     QString host, tok;
     {
@@ -336,7 +426,9 @@ QQuickImageResponse* ThumbnailImageProvider::requestImageResponse(const QString&
         host = m_authHost;
         tok = m_authToken;
     }
-    return new CachedThumbResponse(id, m_cacheDir, requestedSize, host, tok, m_worker);
+    const QString decoded = QUrl::fromPercentEncoding(id.toUtf8()).trimmed();
+    const QString memKey = makeCacheKey(decoded, requestedSize);
+    return new CachedThumbResponse(decoded, m_cacheDir, memKey, requestedSize, host, tok, m_worker, m_memCache);
 }
 
 #include "ThumbnailImageProvider.moc"

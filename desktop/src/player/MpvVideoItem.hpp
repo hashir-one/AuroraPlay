@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QElapsedTimer>
 #include <QMutex>
 #include <QQuickFramebufferObject>
 #include <QTimer>
@@ -29,8 +30,10 @@ class MpvVideoItem : public QQuickFramebufferObject {
     Q_PROPERTY(bool paused READ paused NOTIFY pausedChanged)
     Q_PROPERTY(bool buffering READ buffering NOTIFY bufferingChanged)
     Q_PROPERTY(double volume READ volume WRITE setVolume NOTIFY volumeChanged)
+    Q_PROPERTY(double brightness READ brightness WRITE setBrightness NOTIFY brightnessChanged)
     Q_PROPERTY(double speed READ speed WRITE setSpeed NOTIFY speedChanged)
     Q_PROPERTY(QString aspectMode READ aspectMode WRITE setAspectMode NOTIFY aspectModeChanged)
+    Q_PROPERTY(double cornerRadius READ cornerRadius WRITE setCornerRadius NOTIFY cornerRadiusChanged)
     Q_PROPERTY(QString videoInfo READ videoInfo NOTIFY mediaMetadataChanged)
     Q_PROPERTY(QVariantList audioTracks READ audioTracks NOTIFY tracksChanged)
     Q_PROPERTY(QVariantList subtitleTracks READ subtitleTracks NOTIFY tracksChanged)
@@ -50,8 +53,10 @@ public:
     bool paused() const { return m_paused; }
     bool buffering() const { return m_buffering; }
     double volume() const { return m_volume; }
+    double brightness() const { return m_brightness; }
     double speed() const { return m_speed; }
     QString aspectMode() const { return m_aspectMode; }
+    double cornerRadius() const { return m_cornerRadius; }
     QString videoInfo() const { return m_videoInfo; }
     QVariantList audioTracks() const { return m_audioTracks; }
     QVariantList subtitleTracks() const { return m_subtitleTracks; }
@@ -66,8 +71,11 @@ public:
     Q_INVOKABLE void seekAbsolute(double sec);
     Q_INVOKABLE void seekRelative(double deltaSec);
     Q_INVOKABLE void setVolume(double vol);
+    Q_INVOKABLE void setBrightness(double percent);
+    Q_INVOKABLE void resetBrightness() { setBrightness(100.0); }
     Q_INVOKABLE void setSpeed(double rate);
     Q_INVOKABLE void setAspectMode(const QString& mode);
+    Q_INVOKABLE void setCornerRadius(double radius);
     Q_INVOKABLE void cycleAspectMode();
     Q_INVOKABLE void setAudioTrack(int id);
     Q_INVOKABLE void setSubtitleTrack(int id); // 0 disables subtitles
@@ -86,8 +94,10 @@ signals:
     void pausedChanged();
     void bufferingChanged();
     void volumeChanged();
+    void brightnessChanged();
     void speedChanged();
     void aspectModeChanged();
+    void cornerRadiusChanged();
     void mediaMetadataChanged();
     void tracksChanged();
     void progressReportDue(qint64 positionMs, qint64 durationMs);
@@ -115,8 +125,12 @@ private:
     bool m_paused = true;
     bool m_buffering = false;
     double m_volume = 100.0;
+    double m_brightness = 100.0;
     double m_speed = 1.0;
+    QElapsedTimer m_seekChainClock;
+    double m_seekPendingTarget = -1.0;
     QString m_aspectMode = QStringLiteral("fit");
+    double m_cornerRadius = 0.0;
     QString m_videoInfo;
     int64_t m_videoW = 0;
     int64_t m_videoH = 0;

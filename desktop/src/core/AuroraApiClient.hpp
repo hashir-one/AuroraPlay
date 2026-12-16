@@ -4,6 +4,7 @@
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QObject>
+#include <QPointer>
 #include <QVariantList>
 #include <QVariantMap>
 
@@ -21,6 +22,7 @@ public:
 
     Q_INVOKABLE void fetchHome();
     Q_INVOKABLE void searchCatalog(const QString& query, const QString& mediaType = QString(), const QString& genre = QString(), int limit = 60, int offset = 0);
+    Q_INVOKABLE void quickSearchCatalog(const QString& query, int limit = 24);
     Q_INVOKABLE void fetchTitleDetail(qint64 titleId);
 
     Q_INVOKABLE void saveProgress(qint64 titleId, int msgId, qint64 positionMs, qint64 durationMs);
@@ -52,6 +54,7 @@ signals:
 
     void homeReceived(const QVariantMap& homeData, const QString& error);
     void catalogReceived(const QVariantList& items, int total, int offset, const QString& error);
+    void quickSearchReceived(const QVariantList& items, int total, const QString& error);
     void titleDetailReceived(qint64 titleId, const QVariantMap& detail, const QString& error);
 
     void watchlistUpdated(qint64 titleId, bool inMyList, const QString& error);
@@ -74,6 +77,12 @@ private:
 
     AppConfigStore* m_config = nullptr;
     QNetworkAccessManager m_nam;
+    quint64 m_catalogReqSeq = 0;
+    quint64 m_quickSearchReqSeq = 0;
+    quint64 m_detailReqSeq = 0;
     quint64 m_liveReqSeq = 0;
+    QPointer<QNetworkReply> m_activeCatalogReply;
+    QPointer<QNetworkReply> m_activeQuickSearchReply;
+    QPointer<QNetworkReply> m_activeDetailReply;
     QString m_baseUrlOverride;
 };

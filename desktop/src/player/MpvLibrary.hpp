@@ -29,6 +29,7 @@ struct MpvApiTable {
 
     decltype(&::mpv_render_context_create) render_context_create = nullptr;
     decltype(&::mpv_render_context_set_update_callback) render_context_set_update_callback = nullptr;
+    decltype(&::mpv_render_context_update) render_context_update = nullptr;
     decltype(&::mpv_render_context_render) render_context_render = nullptr;
     decltype(&::mpv_render_context_report_swap) render_context_report_swap = nullptr;
     decltype(&::mpv_render_context_free) render_context_free = nullptr;

@@ -16,6 +16,7 @@
 #include "core/DownloadManager.hpp"
 #include "core/LocalFailoverProxy.hpp"
 #include "core/ThumbnailImageProvider.hpp"
+#include "player/PlayerMath.hpp"
 
 void AuroraCoreTests::configStorePersistenceAndNormalization() {
     QTemporaryDir tmp;
@@ -363,6 +364,322 @@ void AuroraCoreTests::profileSwitchDisablesAutoSelectUntilResumed() {
     // 3) Returning via cancelProfileSwitch restores active profile cleanly
     ctrl.cancelProfileSwitch();
     QCOMPARE(ctrl.profileSelected(), true);
+}
+
+void AuroraCoreTests::catalogAndQuickSearchIsolationAndSequence() {
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+
+    QTcpServer srv;
+    QVERIFY(srv.listen(QHostAddress::LocalHost, 0));
+    connect(&srv, &QTcpServer::newConnection, &srv, [&]() {
+        QTcpSocket* s = srv.nextPendingConnection();
+        auto* buf = new QByteArray();
+        connect(s, &QTcpSocket::readyRead, s, [&, s, buf]() {
+            buf->append(s->readAll());
+            if (!buf->contains("\r\n\r\n")) return;
+            const QByteArray req = *buf;
+            delete buf;
+            const bool isOldQuick = req.contains("q=old");
+            const bool isFreshQuick = req.contains("q=fresh");
+            const int delayMs = isOldQuick ? 220 : 10;
+            QTimer::singleShot(delayMs, s, [s, isOldQuick, isFreshQuick]() {
+                if (s->state() != QAbstractSocket::ConnectedState) {
+                    s->deleteLater();
+                    return;
+                }
+                QByteArray json = R"({"total":1,"items":[{"id":10,"title":"Catalog Movie","media_type":"movie"}]})";
+                if (isOldQuick) {
+                    json = R"({"total":1,"items":[{"id":20,"title":"Old Stale Search","media_type":"movie"}]})";
+                } else if (isFreshQuick) {
+                    json = R"({"total":2,"items":[{"id":30,"title":"Fresh Fast Result","media_type":"series"}]})";
+                }
+                const QByteArray resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " +
+                                        QByteArray::number(json.size()) + "\r\nConnection: close\r\n\r\n" + json;
+                s->write(resp);
+                s->disconnectFromHost();
+            });
+        });
+        connect(s, &QTcpSocket::disconnected, s, &QObject::deleteLater);
+    });
+
+    AppConfigStore cfg(tmp.path());
+    cfg.setAuthToken(QStringLiteral("tok_test"));
+    AuroraApiClient api(&cfg);
+    api.setBaseUrlOverrideForTest(QStringLiteral("http://127.0.0.1:%1").arg(srv.serverPort()));
+
+    AppController ctrl(&cfg, &api, nullptr, nullptr, nullptr, nullptr);
+    QSignalSpy catSpy(&ctrl, &AppController::catalogDataChanged);
+    QSignalSpy quickSpy(&ctrl, &AppController::quickSearchDataChanged);
+
+    // 1) Load main CatalogPage dataset
+    ctrl.searchCatalog(QString(), QStringLiteral("movie"), QString(), 60, 0, false);
+    QTRY_VERIFY_WITH_TIMEOUT(catSpy.count() >= 1, 3000);
+    QCOMPARE(ctrl.catalogItems().size(), 1);
+    QCOMPARE(ctrl.catalogItems().first().toMap().value(QStringLiteral("title")).toString(), QStringLiteral("Catalog Movie"));
+
+    // 2) Rapid typing in QuickSearch: "old" arrives late, "fresh" arrives fast
+    ctrl.quickSearch(QStringLiteral("old"), 20);
+    ctrl.quickSearch(QStringLiteral("fresh"), 20);
+    QTRY_VERIFY_WITH_TIMEOUT(quickSpy.count() >= 1, 3000);
+    QTest::qWait(320);
+
+    QCOMPARE(ctrl.quickSearchItems().size(), 1);
+    QCOMPARE(ctrl.quickSearchTotal(), 2);
+    QCOMPARE(ctrl.quickSearchItems().first().toMap().value(QStringLiteral("title")).toString(), QStringLiteral("Fresh Fast Result"));
+
+    // CatalogPage state must stay intact!
+    QCOMPARE(ctrl.catalogItems().size(), 1);
+    QCOMPARE(ctrl.catalogItems().first().toMap().value(QStringLiteral("title")).toString(), QStringLiteral("Catalog Movie"));
+
+    // 3) Clearing QuickSearch clears quickSearchItems only
+    ctrl.clearQuickSearch();
+    QCOMPARE(ctrl.quickSearchItems().size(), 0);
+    QCOMPARE(ctrl.quickSearchTotal(), 0);
+    QCOMPARE(ctrl.catalogItems().size(), 1);
+}
+
+void AuroraCoreTests::titleDetailSequenceClearsStaleMetadata() {
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+
+    QTcpServer srv;
+    QVERIFY(srv.listen(QHostAddress::LocalHost, 0));
+    connect(&srv, &QTcpServer::newConnection, &srv, [&]() {
+        QTcpSocket* s = srv.nextPendingConnection();
+        auto* buf = new QByteArray();
+        connect(s, &QTcpSocket::readyRead, s, [&, s, buf]() {
+            buf->append(s->readAll());
+            if (!buf->contains("\r\n\r\n")) return;
+            const QByteArray req = *buf;
+            delete buf;
+            const bool isSlow101 = req.contains("/api/app/title/101");
+            const int delayMs = isSlow101 ? 220 : 10;
+            QTimer::singleShot(delayMs, s, [s, isSlow101]() {
+                if (s->state() != QAbstractSocket::ConnectedState) {
+                    s->deleteLater();
+                    return;
+                }
+                const QByteArray json = isSlow101
+                    ? R"({"title":{"id":101,"title":"Slow Title 101"},"files":[],"seasons":[]})"
+                    : R"({"title":{"id":202,"title":"Fast Title 202"},"files":[],"seasons":[]})";
+                const QByteArray resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " +
+                                        QByteArray::number(json.size()) + "\r\nConnection: close\r\n\r\n" + json;
+                s->write(resp);
+                s->disconnectFromHost();
+            });
+        });
+        connect(s, &QTcpSocket::disconnected, s, &QObject::deleteLater);
+    });
+
+    AppConfigStore cfg(tmp.path());
+    cfg.setAuthToken(QStringLiteral("tok_test"));
+    AuroraApiClient api(&cfg);
+    api.setBaseUrlOverrideForTest(QStringLiteral("http://127.0.0.1:%1").arg(srv.serverPort()));
+
+    AppController ctrl(&cfg, &api, nullptr, nullptr, nullptr, nullptr);
+    ctrl.openTitleDetail(101);
+    ctrl.openTitleDetail(202);
+    QTRY_COMPARE_WITH_TIMEOUT(ctrl.currentDetail().value(QStringLiteral("title")).toMap().value(QStringLiteral("id")).toLongLong(), qint64(202), 3000);
+    QTest::qWait(320); // Let slow 101 complete cleanly — must not overwrite 202!
+    QCOMPARE(ctrl.currentDetail().value(QStringLiteral("title")).toMap().value(QStringLiteral("id")).toLongLong(), qint64(202));
+    QCOMPARE(ctrl.currentDetail().value(QStringLiteral("title")).toMap().value(QStringLiteral("title")).toString(), QStringLiteral("Fast Title 202"));
+
+    // Opening another title immediately clears stale 202 payload while loading
+    ctrl.openTitleDetail(101);
+    QVERIFY(ctrl.currentDetail().isEmpty());
+}
+
+void AuroraCoreTests::thumbnailProviderMemoryLruServesInstantHits() {
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+
+    const QByteArray tinyPng = QByteArray::fromBase64(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==");
+
+    int networkHits = 0;
+    QTcpServer srv;
+    QVERIFY(srv.listen(QHostAddress::LocalHost, 0));
+    connect(&srv, &QTcpServer::newConnection, &srv, [&]() {
+        QTcpSocket* s = srv.nextPendingConnection();
+        auto* buf = new QByteArray();
+        connect(s, &QTcpSocket::readyRead, s, [&, s, buf]() {
+            buf->append(s->readAll());
+            if (!buf->contains("\r\n\r\n")) return;
+            ++networkHits;
+            delete buf;
+            QByteArray resp = "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: " +
+                              QByteArray::number(tinyPng.size()) + "\r\nConnection: close\r\n\r\n" + tinyPng;
+            s->write(resp);
+            s->disconnectFromHost();
+        });
+        connect(s, &QTcpSocket::disconnected, s, &QObject::deleteLater);
+    });
+
+    ThumbnailImageProvider provider(tmp.path());
+    const QString url = QStringLiteral("http://127.0.0.1:%1/poster.png").arg(srv.serverPort());
+    const QString encoded = QString::fromUtf8(QUrl::toPercentEncoding(url));
+
+    // 1) Initial fetch populates both memory LRU and disk cache
+    QQuickImageResponse* r1 = provider.requestImageResponse(encoded, QSize(320, 480));
+    QSignalSpy spy1(r1, &QQuickImageResponse::finished);
+    QVERIFY(spy1.wait(3000));
+    QVERIFY(r1->errorString().isEmpty());
+    QCOMPARE(networkHits, 1);
+    QCOMPARE(provider.memoryCacheCount(), 1);
+    delete r1;
+
+    // Remove disk file too, proving second request serves strictly from in-memory LRU!
+    QDir cacheDir(tmp.path());
+    for (const QString& f : cacheDir.entryList({QStringLiteral("*.img")}, QDir::Files)) {
+        cacheDir.remove(f);
+    }
+
+    QQuickImageResponse* r2 = provider.requestImageResponse(encoded, QSize(320, 480));
+    QSignalSpy spy2(r2, &QQuickImageResponse::finished);
+    QVERIFY(spy2.wait(1000));
+    QVERIFY(r2->errorString().isEmpty());
+    auto* tf = r2->textureFactory();
+    QVERIFY(tf != nullptr);
+    delete tf;
+    delete r2;
+    QCOMPARE(networkHits, 1);
+
+    provider.clearMemoryCache();
+    QCOMPARE(provider.memoryCacheCount(), 0);
+}
+
+void AuroraCoreTests::playerCumulativeSeekAndBrightnessClamping() {
+    // Rapid right arrow accumulation (+10s -> +20s -> +30s) even when currentPosSec lags behind
+    const double s1 = PlayerMath::computeCumulativeSeekTarget(100.0, -1.0, -1, 10.0, 600.0);
+    QCOMPARE(s1, 110.0);
+    const double s2 = PlayerMath::computeCumulativeSeekTarget(100.5, s1, 120, 10.0, 600.0);
+    QCOMPARE(s2, 120.0);
+    const double s3 = PlayerMath::computeCumulativeSeekTarget(101.0, s2, 240, 10.0, 600.0);
+    QCOMPARE(s3, 130.0);
+
+    // Quick left undo steps cleanly backward from pending 130.0 -> 120.0
+    const double undo = PlayerMath::computeCumulativeSeekTarget(101.0, s3, 300, -10.0, 600.0);
+    QCOMPARE(undo, 120.0);
+
+    // Expired tap window (>850ms) uses fresh settled currentPosSec
+    const double fresh = PlayerMath::computeCumulativeSeekTarget(155.0, undo, 1200, -10.0, 600.0);
+    QCOMPARE(fresh, 145.0);
+
+    // Clamping at [0.0, duration]
+    QCOMPARE(PlayerMath::computeCumulativeSeekTarget(4.0, -1.0, -1, -10.0, 600.0), 0.0);
+    QCOMPARE(PlayerMath::computeCumulativeSeekTarget(595.0, -1.0, -1, 10.0, 600.0), 600.0);
+
+    // Brightness clamping and mpv equalizer scale mapping
+    QCOMPARE(PlayerMath::clampBrightnessPercent(-20.0), 10.0);
+    QCOMPARE(PlayerMath::clampBrightnessPercent(250.0), 150.0);
+    QCOMPARE(PlayerMath::mapBrightnessToMpv(100.0), 0.0);
+    QCOMPARE(PlayerMath::mapBrightnessToMpv(10.0), -67.5);
+    QCOMPARE(PlayerMath::mapBrightnessToMpv(150.0), 30.0);
+}
+
+void AuroraCoreTests::configStoreVolumeDebounceDoesNotDropFinalValue() {
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    {
+        AppConfigStore store(tmp.path());
+        store.setAuthToken(QStringLiteral("tok_persist"));
+        QVERIFY(QFile::exists(store.configPath()));
+        for (int i = 0; i < 40; ++i) {
+            store.setVolume(50.0 + i);
+        }
+        store.setVolume(122.5);
+        // Before debounce timer fires, file on disk has not yet been spammed 41 times; destructor flushes 122.5 cleanly
+    }
+    AppConfigStore reloaded(tmp.path());
+    QVERIFY(qAbs(reloaded.volume() - 122.5) < 0.01);
+}
+
+void AuroraCoreTests::downloadManagerOffThreadSegmentPlanAndState() {
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+
+    const QByteArray payload(128 * 1024, 'A');
+    QTcpServer srv;
+    QVERIFY(srv.listen(QHostAddress::LocalHost, 0));
+    connect(&srv, &QTcpServer::newConnection, &srv, [&srv, payload]() {
+        QTcpSocket* sock = srv.nextPendingConnection();
+        if (!sock) return;
+        auto* buf = new QByteArray();
+        connect(sock, &QTcpSocket::readyRead, sock, [sock, buf, payload]() {
+            buf->append(sock->readAll());
+            if (!buf->contains("\r\n\r\n")) return;
+            const QByteArray req = *buf;
+            delete buf;
+            if (req.contains("Range: bytes=0-0")) {
+                QByteArray h = "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-0/" +
+                               QByteArray::number(payload.size()) + "\r\nContent-Length: 1\r\nConnection: close\r\n\r\n";
+                sock->write(h + payload.left(1));
+            } else {
+                QByteArray h = "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-" +
+                               QByteArray::number(payload.size() - 1) + "/" +
+                               QByteArray::number(payload.size()) + "\r\nContent-Length: " +
+                               QByteArray::number(payload.size()) + "\r\nConnection: close\r\n\r\n";
+                sock->write(h + payload);
+            }
+            sock->disconnectFromHost();
+        });
+        connect(sock, &QTcpSocket::disconnected, sock, &QObject::deleteLater);
+    });
+
+    AppConfigStore cfg(tmp.path());
+    cfg.setDownloadDir(tmp.path() + QStringLiteral("/dl"));
+    LocalFailoverProxy proxy;
+    DownloadManager dm(&cfg, &proxy);
+    QSignalSpy doneSpy(&dm, &DownloadManager::downloadCompleted);
+
+    const QString url = QStringLiteral("http://127.0.0.1:%1/sample.mkv").arg(srv.serverPort());
+    const QString taskId = dm.enqueue(42, 7, QStringLiteral("Sample Movie"), QStringLiteral("sample.mkv"),
+                                      QStringLiteral("1080p"), QString(), url);
+    QVERIFY(!taskId.isEmpty());
+    QVERIFY(doneSpy.wait(5000));
+    QCOMPARE(dm.completedCount(), 1);
+    const QString savedPath = dm.completedPathForTitle(42, 7);
+    QVERIFY(!savedPath.isEmpty());
+    QFile outF(savedPath);
+    QVERIFY(outF.open(QIODevice::ReadOnly));
+    QCOMPARE(outF.size(), payload.size());
+    outF.close();
+
+    dm.cancelAndDelete(taskId);
+    QTRY_VERIFY(!QFile::exists(savedPath));
+}
+
+void AuroraCoreTests::serverInfoUpdatesMusicAvailabilityAndUrl() {
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+
+    AppConfigStore cfg(tmp.path());
+    AuroraApiClient api(&cfg);
+    LocalFailoverProxy proxy;
+    DownloadManager dm(&cfg, &proxy);
+    VlcLauncher vlc;
+    DesktopUpdater updater(&cfg);
+    AppController app(&cfg, &api, &proxy, &dm, &vlc, &updater);
+
+    QCOMPARE(app.musicEnabled(), true);
+    QCOMPARE(app.musicWebUrl(), QStringLiteral("https://play.hxdev.in/music/"));
+
+    app.applyServerInfo({
+        {QStringLiteral("music_enabled"), false},
+        {QStringLiteral("music_url"), QStringLiteral("/music/")},
+        {QStringLiteral("desktop_version"), QStringLiteral("1.0.2")}
+    });
+    QCOMPARE(app.musicEnabled(), false);
+    QCOMPARE(app.musicWebUrl(), QStringLiteral("https://play.hxdev.in/music/"));
+
+    app.applyServerInfo({
+        {QStringLiteral("music_enabled"), true},
+        {QStringLiteral("public_url"), QStringLiteral("https://play.hxdev.in/")}
+    });
+    QCOMPARE(app.musicEnabled(), true);
+    QCOMPARE(app.musicWebUrl(), QStringLiteral("https://play.hxdev.in/music/"));
+    QCOMPARE(DesktopUpdater::compareVersions(QStringLiteral("1.0.1"), QStringLiteral("1.0.2")), -1);
 }
 
 QTEST_MAIN(AuroraCoreTests)

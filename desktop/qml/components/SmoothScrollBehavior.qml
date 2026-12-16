@@ -7,7 +7,13 @@ Item {
     property real wheelStepPx: 165
     property real smoothingRate: 17.5
     property bool enabled: true
+    readonly property bool scrolling: scrollFrame.running || scrollCooldown.running
     property real _targetY: 0
+
+    Timer {
+        id: scrollCooldown
+        interval: 110
+    }
 
     function stopScrollAnim() {
         if (scrollFrame.running) scrollFrame.stop();
@@ -72,6 +78,7 @@ Item {
                 var pxNext = Math.max(minY, Math.min(maxY, flick.contentY - event.pixelDelta.y));
                 flick.contentY = pxNext;
                 scroller._targetY = pxNext;
+                scrollCooldown.restart();
                 event.accepted = true;
                 return;
             }
@@ -97,6 +104,7 @@ Item {
             if (!scrollFrame.running) {
                 scrollFrame.start();
             }
+            scrollCooldown.restart();
             event.accepted = true;
         }
     }
@@ -114,6 +122,7 @@ Item {
             if (Math.abs(diff) < 0.35) {
                 flick.contentY = scroller._targetY;
                 stop();
+                scrollCooldown.restart();
                 return;
             }
             var dt = Math.min(0.05, Math.max(0.001, frameTime));

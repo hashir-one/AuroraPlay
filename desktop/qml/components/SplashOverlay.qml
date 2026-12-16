@@ -36,25 +36,16 @@ Item {
         color: Theme.dark ? "#040509" : "#F3EFE6"
     }
 
-    // Northern-Lights Aurora Waves + Ambient Halo
+    // Static one-shot Aurora curtain + radial halo Canvases (painted once, scaled via GPU transform - zero 60Hz Canvas repaints)
     Canvas {
         id: bgWaves
         anchors.fill: parent
         antialiasing: true
+        onWidthChanged: requestPaint()
+        onHeightChanged: requestPaint()
         onPaint: {
             var ctx = getContext("2d");
             ctx.clearRect(0, 0, width, height);
-            var cx = width * 0.5;
-            var cy = height * 0.44;
-            var r = Math.min(width, height) * 0.65 * splash.ambientPulse;
-
-            var gRad = ctx.createRadialGradient(cx, cy, 4, cx, cy, Math.max(20, r));
-            gRad.addColorStop(0.0, Theme.dark ? "rgba(52, 211, 153, 0.18)" : "rgba(56, 189, 248, 0.16)");
-            gRad.addColorStop(0.38, Theme.dark ? "rgba(56, 189, 248, 0.14)" : "rgba(212, 175, 55, 0.22)");
-            gRad.addColorStop(0.70, Theme.dark ? "rgba(212, 175, 55, 0.10)" : "rgba(250, 227, 156, 0.10)");
-            gRad.addColorStop(1.0, "rgba(0, 0, 0, 0.0)");
-            ctx.fillStyle = gRad;
-            ctx.fillRect(0, 0, width, height);
 
             // Aurora Curtain 1
             ctx.beginPath();
@@ -84,11 +75,36 @@ Item {
         }
     }
 
-    onAmbientPulseChanged: if (splash.visible) bgWaves.requestPaint()
+    Canvas {
+        id: radialHalo
+        anchors.horizontalCenter: parent.horizontalCenter
+        anchors.verticalCenter: parent.verticalCenter
+        anchors.verticalCenterOffset: -Math.round(parent.height * 0.06)
+        readonly property real haloDim: Math.min(760, Math.round(Math.min(parent.width, parent.height) * 0.92))
+        width: haloDim
+        height: haloDim
+        scale: splash.ambientPulse
+        onWidthChanged: requestPaint()
+        Component.onCompleted: requestPaint()
+        onPaint: {
+            var ctx = getContext("2d");
+            ctx.clearRect(0, 0, width, height);
+            var cx = width * 0.5;
+            var cy = height * 0.5;
+            var r = width * 0.5;
+            var gRad = ctx.createRadialGradient(cx, cy, 4, cx, cy, Math.max(20, r));
+            gRad.addColorStop(0.0, Theme.dark ? "rgba(52, 211, 153, 0.18)" : "rgba(56, 189, 248, 0.16)");
+            gRad.addColorStop(0.38, Theme.dark ? "rgba(56, 189, 248, 0.14)" : "rgba(212, 175, 55, 0.22)");
+            gRad.addColorStop(0.70, Theme.dark ? "rgba(212, 175, 55, 0.08)" : "rgba(250, 227, 156, 0.08)");
+            gRad.addColorStop(1.0, "rgba(0, 0, 0, 0.0)");
+            ctx.fillStyle = gRad;
+            ctx.fillRect(0, 0, width, height);
+        }
+    }
 
     NumberAnimation on ambientPulse {
         running: splash.visible && !splash.dismissing
-        from: 0.88; to: 1.12; duration: 2200
+        from: 0.92; to: 1.08; duration: 1800
         loops: Animation.Infinite
         easing.type: Easing.InOutSine
     }
@@ -148,7 +164,7 @@ Item {
                 AuroraCrest {
                     anchors.centerIn: parent
                     emblemSize: 94
-                    animatedSheen: splash.visible && !splash.dismissing
+                    animatedSheen: false
                 }
             }
         }
@@ -232,33 +248,33 @@ Item {
         NumberAnimation { target: splash; property: "emblemOpacity"; to: 1.0; duration: 380; easing.type: Easing.OutCubic }
         NumberAnimation { target: splash; property: "emblemScale"; to: 1.0; duration: 540; easing.type: Easing.OutBack }
         SequentialAnimation {
-            PauseAnimation { duration: 160 }
+            PauseAnimation { duration: 70 }
             ParallelAnimation {
-                NumberAnimation { target: splash; property: "wordOpacity"; to: 1.0; duration: 420; easing.type: Easing.OutCubic }
-                NumberAnimation { target: splash; property: "wordOffsetY"; to: 0; duration: 460; easing.type: Easing.OutCubic }
-                NumberAnimation { target: splash; property: "wordSpacing"; to: 0.6; duration: 640; easing.type: Easing.OutCubic }
+                NumberAnimation { target: splash; property: "wordOpacity"; to: 1.0; duration: 300; easing.type: Easing.OutCubic }
+                NumberAnimation { target: splash; property: "wordOffsetY"; to: 0; duration: 320; easing.type: Easing.OutCubic }
+                NumberAnimation { target: splash; property: "wordSpacing"; to: 0.6; duration: 420; easing.type: Easing.OutCubic }
             }
         }
         SequentialAnimation {
-            PauseAnimation { duration: 340 }
-            NumberAnimation { target: splash; property: "subtitleOpacity"; to: 1.0; duration: 380; easing.type: Easing.OutCubic }
+            PauseAnimation { duration: 150 }
+            NumberAnimation { target: splash; property: "subtitleOpacity"; to: 1.0; duration: 280; easing.type: Easing.OutCubic }
         }
         SequentialAnimation {
-            PauseAnimation { duration: 180 }
-            NumberAnimation { target: splash; property: "loadProgress"; to: 1.0; duration: 1050; easing.type: Easing.InOutCubic }
+            PauseAnimation { duration: 100 }
+            NumberAnimation { target: splash; property: "loadProgress"; to: 1.0; duration: 680; easing.type: Easing.InOutCubic }
         }
     }
 
     Timer {
-        interval: 1380
+        interval: 820
         running: true
         onTriggered: splash.dismissNow()
     }
 
     ParallelAnimation {
         id: fadeOutAnim
-        NumberAnimation { target: splash; property: "opacity"; to: 0.0; duration: 360; easing.type: Easing.InOutCubic }
-        NumberAnimation { target: splash; property: "scale"; to: 1.04; duration: 360; easing.type: Easing.InOutCubic }
+        NumberAnimation { target: splash; property: "opacity"; to: 0.0; duration: 240; easing.type: Easing.InOutCubic }
+        NumberAnimation { target: splash; property: "scale"; to: 1.03; duration: 240; easing.type: Easing.InOutCubic }
         onFinished: {
             splash.visible = false;
             splash.finished();

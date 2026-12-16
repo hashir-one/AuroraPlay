@@ -9,6 +9,7 @@
 #include <QQmlContext>
 #include <QQuickStyle>
 #include <QQuickWindow>
+#include <QSize>
 #include <QStandardPaths>
 #include <QSurfaceFormat>
 #include <QTextStream>
@@ -42,16 +43,20 @@ const char* msgLevelTag(QtMsgType type) {
 
 void desktopLogHandler(QtMsgType type, const QMessageLogContext&, const QString& msg) {
     if (type == QtDebugMsg) return;
-    static const QString logDir = []() {
+    QMutexLocker lk(&logMutex());
+    static QFile* logFile = []() {
         QString d = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
         if (d.isEmpty()) d = QDir::tempPath();
         QDir().mkpath(d);
-        return d;
+        auto* f = new QFile(QDir(d).filePath(QStringLiteral("desktop.log")));
+        f->open(QIODevice::WriteOnly | QIODevice::Append | QIODevice::Text);
+        return f;
     }();
-    QMutexLocker lk(&logMutex());
-    QFile f(QDir(logDir).filePath(QStringLiteral("desktop.log")));
-    if (f.open(QIODevice::WriteOnly | QIODevice::Append | QIODevice::Text)) {
-        QTextStream ts(&f);
+    if (!logFile->isOpen()) {
+        logFile->open(QIODevice::WriteOnly | QIODevice::Append | QIODevice::Text);
+    }
+    if (logFile->isOpen()) {
+        QTextStream ts(logFile);
         ts << '[' << QDateTime::currentDateTime().toString(QStringLiteral("yyyy-MM-dd HH:mm:ss"))
            << "] [" << msgLevelTag(type) << "] " << msg << '\n';
         if (type == QtCriticalMsg || type == QtFatalMsg) {
@@ -77,7 +82,16 @@ int main(int argc, char* argv[]) {
     app.setApplicationName(QStringLiteral("AuroraPlay Desktop"));
     app.setOrganizationName(QStringLiteral("AuroraPlay"));
     app.setApplicationVersion(QStringLiteral(AURORAPLAY_DESKTOP_VERSION));
-    app.setWindowIcon(QIcon(QStringLiteral(":/qt/qml/AuroraPlayDesktop/resources/icons/auroraplay.svg")));
+    {
+        QIcon appIcon;
+        for (const int sz : {16, 24, 32, 48, 64, 128, 256}) {
+            appIcon.addFile(
+                QStringLiteral(":/qt/qml/AuroraPlayDesktop/resources/icons/auroraplay_%1.png").arg(sz),
+                QSize(sz, sz));
+        }
+        appIcon.addFile(QStringLiteral(":/qt/qml/AuroraPlayDesktop/resources/icons/auroraplay.svg"));
+        app.setWindowIcon(appIcon);
+    }
 
     qmlRegisterType<MpvVideoItem>("AuroraPlayDesktop", 1, 0, "MpvVideoItem");
 

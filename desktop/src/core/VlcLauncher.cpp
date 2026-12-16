@@ -1,11 +1,24 @@
 #include "core/VlcLauncher.hpp"
 
 #include <QFile>
+#include <QMetaObject>
+#include <QPointer>
 #include <QProcess>
 #include <QSettings>
+#include <QThreadPool>
 
 VlcLauncher::VlcLauncher(QObject* parent) : QObject(parent) {
-    refreshDetection();
+    // Run disk/registry VLC probe off the startup critical path
+    QPointer<VlcLauncher> guard(this);
+    QThreadPool::globalInstance()->start([guard]() {
+        const QString detected = detectInstalledVlc();
+        if (!guard) return;
+        QMetaObject::invokeMethod(guard, [guard, detected]() {
+            if (!guard || guard->m_vlcPath == detected) return;
+            guard->m_vlcPath = detected;
+            emit guard->vlcPathChanged();
+        }, Qt::QueuedConnection);
+    });
 }
 
 void VlcLauncher::refreshDetection() {

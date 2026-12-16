@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(AuroraPlayDesktop VERSION 1.0.0 LANGUAGES CXX)
+project(AuroraPlayDesktop VERSION 1.0.2 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -116,7 +116,9 @@ qt_add_qml_module(AuroraPlay
         qml/components/SmoothScrollBehavior.qml
         qml/components/PosterCard.qml
         qml/components/ContinueCard.qml
+        qml/components/HorizontalShelf.qml
         qml/components/QuickSearchModal.qml
+        qml/components/RoundedSurface.qml
         qml/components/SidebarRail.qml
         qml/components/TitleBar.qml
         qml/pages/LoginPage.qml
@@ -130,6 +132,13 @@ qt_add_qml_module(AuroraPlay
         qml/pages/SettingsPage.qml
     RESOURCES
         resources/icons/auroraplay.svg
+        resources/icons/auroraplay_16.png
+        resources/icons/auroraplay_24.png
+        resources/icons/auroraplay_32.png
+        resources/icons/auroraplay_48.png
+        resources/icons/auroraplay_64.png
+        resources/icons/auroraplay_128.png
+        resources/icons/auroraplay_256.png
 )
 
 # Copy bundled libmpv-2.dll beside built AuroraPlay.exe for local testing if available

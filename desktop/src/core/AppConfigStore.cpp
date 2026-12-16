@@ -26,6 +26,14 @@ AppConfigStore::AppConfigStore(const QString& customDir, QObject* parent) : QObj
     }
     m_downloadDir = QDir::cleanPath(m_downloadDir + QStringLiteral("/AuroraPlay"));
     load();
+
+    m_saveTimer.setSingleShot(true);
+    m_saveTimer.setInterval(350);
+    connect(&m_saveTimer, &QTimer::timeout, this, &AppConfigStore::flushSave);
+}
+
+AppConfigStore::~AppConfigStore() {
+    flushSave();
 }
 
 QString AppConfigStore::configPath() const {
@@ -63,28 +71,29 @@ void AppConfigStore::setServerUrl(const QString& /*url*/) {
     // Cluster server URL is pinned like Android BuildConfig.DEFAULT_SERVER_URL.
     if (m_serverUrl != fixedServerUrl()) {
         m_serverUrl = fixedServerUrl();
-        save();
+        flushSave();
     }
 }
 
 void AppConfigStore::setAuthToken(const QString& token) {
     if (m_authToken != token) {
         m_authToken = token;
-        save();
+        m_dirty = true;
+        flushSave();
     }
 }
 
 void AppConfigStore::setUsername(const QString& username) {
     if (m_username != username) {
         m_username = username;
-        save();
+        scheduleSave();
     }
 }
 
 void AppConfigStore::setDisplayName(const QString& displayName) {
     if (m_displayName != displayName) {
         m_displayName = displayName;
-        save();
+        scheduleSave();
     }
 }
 
@@ -92,14 +101,15 @@ void AppConfigStore::setBrandName(const QString& brandName) {
     const QString trimmed = brandName.trimmed();
     if (!trimmed.isEmpty() && m_brandName != trimmed) {
         m_brandName = trimmed;
-        save();
+        scheduleSave();
     }
 }
 
 void AppConfigStore::setActiveProfileId(int profileId) {
     if (m_activeProfileId != profileId) {
         m_activeProfileId = profileId;
-        save();
+        m_dirty = true;
+        flushSave();
     }
 }
 
@@ -107,7 +117,7 @@ void AppConfigStore::setThemeMode(const QString& mode) {
     const QString norm = (mode == QStringLiteral("dark")) ? QStringLiteral("dark") : QStringLiteral("light");
     if (m_themeMode != norm) {
         m_themeMode = norm;
-        save();
+        scheduleSave();
     }
 }
 
@@ -116,7 +126,8 @@ void AppConfigStore::setDownloadDir(const QString& dir) {
     if (!clean.isEmpty() && m_downloadDir != clean) {
         m_downloadDir = clean;
         QDir().mkpath(m_downloadDir);
-        save();
+        m_dirty = true;
+        flushSave();
     }
 }
 
@@ -124,7 +135,8 @@ void AppConfigStore::setPlayerEngine(const QString& engine) {
     const QString norm = (engine == QStringLiteral("vlc")) ? QStringLiteral("vlc") : QStringLiteral("mpv");
     if (m_playerEngine != norm) {
         m_playerEngine = norm;
-        save();
+        m_dirty = true;
+        flushSave();
     }
 }
 
@@ -132,7 +144,7 @@ void AppConfigStore::setVolume(double v) {
     const double clamped = qBound(0.0, v, 150.0);
     if (!qFuzzyCompare(m_volume, clamped)) {
         m_volume = clamped;
-        save();
+        scheduleSave();
     }
 }
 
@@ -141,7 +153,21 @@ void AppConfigStore::clearSession() {
     m_username.clear();
     m_displayName.clear();
     m_activeProfileId = 0;
-    save();
+    m_dirty = true;
+    flushSave();
+}
+
+void AppConfigStore::scheduleSave() {
+    m_dirty = true;
+    m_saveTimer.start();
+}
+
+void AppConfigStore::flushSave() {
+    m_saveTimer.stop();
+    if (m_dirty) {
+        m_dirty = false;
+        save();
+    }
 }
 
 void AppConfigStore::load() {

@@ -22,6 +22,19 @@ ApplicationWindow {
     property string prevPageBeforeDetail: "home"
     property bool fullscreenTheater: false
     property bool wasMaximizedBeforeFullscreen: false
+    property bool sidebarUserCollapsed: false
+
+    // Active catalog filter state preserved cleanly before CatalogPage initializes
+    property string catalogTypeState: ""
+    property string catalogGenreState: ""
+    property string catalogQueryState: ""
+    property bool hasPendingCatalogFilter: false
+
+    function stopTheaterIfLoaded() {
+        if (theaterLoader.item) {
+            theaterLoader.item.stopPlaybackOnly();
+        }
+    }
 
     onCurrentPageChanged: {
         if (lastPage === "theater" && currentPage !== "theater") {
@@ -30,55 +43,84 @@ ApplicationWindow {
                 if (win.wasMaximizedBeforeFullscreen) win.showMaximized();
                 else win.showNormal();
             }
-            theaterPage.stopPlaybackOnly();
+            stopTheaterIfLoaded();
+            theaterCleanupTimer.restart();
         }
         lastPage = currentPage;
     }
 
+    Timer {
+        id: theaterCleanupTimer
+        interval: 220
+        onTriggered: {
+            if (win.currentPage !== "theater") {
+                theaterLoader.activated = false;
+                WindowHelper.releaseGpuResources();
+            }
+        }
+    }
+
     onClosing: function() {
-        theaterPage.stopPlaybackOnly();
+        stopTheaterIfLoaded();
     }
 
     function openDetail(titleObj) {
         if (!titleObj || !titleObj.id) return;
-        prevPageBeforeDetail = currentPage;
+        if (currentPage !== "detail" && currentPage !== "theater") {
+            prevPageBeforeDetail = currentPage;
+        } else if (prevPageBeforeDetail === "theater") {
+            prevPageBeforeDetail = "home";
+        }
+        detailLoader.activated = true;
         App.openTitleDetail(titleObj.id);
         currentPage = "detail";
     }
 
+    function openCatalogWithFilters(mt, genre, q) {
+        catalogTypeState = mt || "";
+        catalogGenreState = genre || "";
+        catalogQueryState = q || "";
+        catalogLoader.activated = true;
+        if (catalogLoader.item) {
+            catalogLoader.item.applyFilters(catalogTypeState, catalogGenreState, catalogQueryState);
+        } else {
+            hasPendingCatalogFilter = true;
+        }
+        currentPage = "catalog";
+    }
+
     function applyPageNav(key) {
+        if (key === "music") {
+            App.openMusicPlatform();
+            return;
+        }
         if (key === "profiles") {
             App.switchProfileRequest();
             return;
         }
         if (key === "movies") {
-            catalogPage.activeType = "movie";
-            catalogPage.activeGenre = "";
-            catalogPage.searchQuery = "";
-            catalogPage.reload();
-            currentPage = "catalog";
+            openCatalogWithFilters("movie", "", "");
             return;
         }
         if (key === "series") {
-            catalogPage.activeType = "series";
-            catalogPage.activeGenre = "";
-            catalogPage.searchQuery = "";
-            catalogPage.reload();
-            currentPage = "catalog";
+            openCatalogWithFilters("series", "", "");
             return;
         }
         if (key === "mylist") {
-            catalogPage.activeType = "mylist";
-            catalogPage.activeGenre = "";
-            currentPage = "catalog";
+            openCatalogWithFilters("mylist", "", "");
             return;
         }
+        if (key === "livetv") liveLoader.activated = true;
+        else if (key === "downloads") downloadsLoader.activated = true;
+        else if (key === "settings") settingsLoader.activated = true;
         currentPage = key;
     }
 
     Connections {
         target: App
         function onTheaterRequested(pb) {
+            theaterCleanupTimer.stop();
+            theaterLoader.activated = true;
             win.currentPage = "theater";
         }
         function onSessionChanged() {
@@ -88,7 +130,7 @@ ApplicationWindow {
                     if (win.wasMaximizedBeforeFullscreen) win.showMaximized();
                     else win.showNormal();
                 }
-                theaterPage.stopPlaybackOnly();
+                win.stopTheaterIfLoaded();
                 if (win.currentPage === "theater") {
                     win.currentPage = "home";
                 }
@@ -110,7 +152,10 @@ ApplicationWindow {
     Shortcut {
         sequences: ["Ctrl+K", "Ctrl+F"]
         enabled: App.profileSelected && !win.fullscreenTheater
-        onActivated: searchModal.openModal()
+        onActivated: {
+            if (searchModal.visible) searchModal.closeModal();
+            else searchModal.openModal();
+        }
     }
 
     // Cached Smoked / Ivory Studio Liquid Glass Backdrop (home.html .ambient-stage)
@@ -122,7 +167,7 @@ ApplicationWindow {
         // Blurred soft aura orbs cached cleanly in a compact GPU layer (1/9th fullscreen fill cost)
         Item {
             anchors.fill: parent
-            visible: win.currentPage !== "theater"
+            visible: win.currentPage !== "theater" && (!startupSplash.visible || startupSplash.dismissing)
             layer.enabled: true
             layer.textureSize: Qt.size(640, 360)
 
@@ -168,30 +213,37 @@ ApplicationWindow {
             }
         }
 
-        // Batched crisp 1px architectural grid mesh (zero full-screen Canvas FBO allocation)
-        Item {
+        // Single lightweight cached Canvas mesh (zero dynamic Repeater allocation on resize, hidden during Theater)
+        Canvas {
+            id: meshCanvas
             anchors.fill: parent
-            visible: win.currentPage !== "theater"
-
-            Repeater {
-                model: Math.max(0, Math.ceil(parent.width / 56))
-                Rectangle {
-                    x: index * 56
-                    y: 0
-                    width: 1
-                    height: parent.height
-                    color: Theme.meshLine
-                }
+            visible: win.currentPage !== "theater" && (!startupSplash.visible || startupSplash.dismissing)
+            property color lineCol: Theme.meshLine
+            onLineColChanged: meshPaintTimer.restart()
+            onWidthChanged: meshPaintTimer.restart()
+            onHeightChanged: meshPaintTimer.restart()
+            onVisibleChanged: if (visible) meshPaintTimer.restart()
+            Component.onCompleted: meshPaintTimer.restart()
+            Timer {
+                id: meshPaintTimer
+                interval: 80
+                onTriggered: if (meshCanvas.visible) meshCanvas.requestPaint()
             }
-            Repeater {
-                model: Math.max(0, Math.ceil(parent.height / 56))
-                Rectangle {
-                    x: 0
-                    y: index * 56
-                    width: parent.width
-                    height: 1
-                    color: Theme.meshLine
+            onPaint: {
+                var ctx = getContext("2d");
+                ctx.clearRect(0, 0, width, height);
+                ctx.strokeStyle = lineCol;
+                ctx.lineWidth = 1;
+                ctx.beginPath();
+                for (var x = 0; x < width; x += 56) {
+                    ctx.moveTo(x + 0.5, 0);
+                    ctx.lineTo(x + 0.5, height);
                 }
+                for (var y = 0; y < height; y += 56) {
+                    ctx.moveTo(0, y + 0.5);
+                    ctx.lineTo(width, y + 0.5);
+                }
+                ctx.stroke();
             }
         }
     }
@@ -207,7 +259,7 @@ ApplicationWindow {
             theaterTitle: App.currentPlayback.title || ""
             isMaximized: (win.visibility === Window.Maximized)
             onOpenSearch: searchModal.openModal()
-            onGoBack: theaterPage.stopAndLeave()
+            onGoBack: if (theaterLoader.item) theaterLoader.item.stopAndLeave()
             onOpenProfilePicker: App.switchProfileRequest()
             onMinimizeRequested: win.showMinimized()
             onMaximizeRequested: WindowHelper.toggleMaximizeRestore()
@@ -218,130 +270,164 @@ ApplicationWindow {
             Layout.fillWidth: true
             Layout.fillHeight: true
 
-            LoginPage {
+            Loader {
                 anchors.fill: parent
+                active: !App.authenticated
                 opacity: !App.authenticated ? 1.0 : 0.0
-                visible: opacity > 0.01
-                Behavior on opacity { NumberAnimation { duration: 240; easing.type: Easing.OutCubic } }
+                visible: active && opacity > 0.01
+                Behavior on opacity { NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
+                sourceComponent: LoginPage {}
             }
 
-            ProfilePickerPage {
+            Loader {
                 anchors.fill: parent
+                active: App.authenticated && !App.profileSelected
                 opacity: (App.authenticated && !App.profileSelected) ? 1.0 : 0.0
-                visible: opacity > 0.01
-                Behavior on opacity { NumberAnimation { duration: 240; easing.type: Easing.OutCubic } }
+                visible: active && opacity > 0.01
+                Behavior on opacity { NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
+                sourceComponent: ProfilePickerPage {}
             }
 
             RowLayout {
                 anchors.fill: parent
                 opacity: (App.authenticated && App.profileSelected) ? 1.0 : 0.0
                 visible: opacity > 0.01
-                Behavior on opacity { NumberAnimation { duration: 240; easing.type: Easing.OutCubic } }
+                Behavior on opacity { NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
                 spacing: 0
 
                 SidebarRail {
                     visible: !win.fullscreenTheater
                     Layout.fillHeight: true
                     currentPage: win.currentPage === "catalog"
-                                 ? (catalogPage.activeType === "movie" ? "movies"
-                                    : (catalogPage.activeType === "series" ? "series"
-                                       : (catalogPage.activeType === "mylist" ? "mylist" : "home")))
+                                 ? (win.catalogTypeState === "movie" ? "movies"
+                                    : (win.catalogTypeState === "series" ? "series"
+                                       : (win.catalogTypeState === "mylist" ? "mylist" : "home")))
                                  : win.currentPage
-                    collapsed: win.currentPage === "theater"
+                    userCollapsed: win.sidebarUserCollapsed
+                    collapsed: win.currentPage === "theater" || win.sidebarUserCollapsed || win.width < 1140
                     onNavigate: function(key) { win.applyPageNav(key); }
+                    onToggleCollapsedRequested: win.sidebarUserCollapsed = !win.sidebarUserCollapsed
                 }
 
                 Item {
                     Layout.fillWidth: true
                     Layout.fillHeight: true
 
-                    HomePage {
+                    Loader {
+                        id: homeLoader
                         anchors.fill: parent
+                        active: App.authenticated && App.profileSelected
                         opacity: win.currentPage === "home" ? 1.0 : 0.0
-                        visible: opacity > 0.01
-                        Behavior on opacity { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
-                        onOpenTitle: function(t) { win.openDetail(t); }
-                        onOpenGenre: function(g) {
-                            catalogPage.activeType = "";
-                            catalogPage.activeGenre = g;
-                            catalogPage.searchQuery = "";
-                            catalogPage.reload();
-                            win.currentPage = "catalog";
-                        }
-                        onBrowseSection: function(mt) {
-                            catalogPage.activeType = mt;
-                            catalogPage.activeGenre = "";
-                            catalogPage.searchQuery = "";
-                            catalogPage.reload();
-                            win.currentPage = "catalog";
+                        visible: active && opacity > 0.01
+                        Behavior on opacity { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
+                        sourceComponent: HomePage {
+                            onOpenTitle: function(t) { win.openDetail(t); }
+                            onOpenGenre: function(g) { win.openCatalogWithFilters("", g, ""); }
+                            onBrowseSection: function(mt) { win.openCatalogWithFilters(mt, "", ""); }
                         }
                     }
 
-                    CatalogPage {
-                        id: catalogPage
+                    Loader {
+                        id: catalogLoader
+                        property bool activated: false
                         anchors.fill: parent
+                        active: (App.authenticated && App.profileSelected) && (activated || win.currentPage === "catalog")
                         opacity: win.currentPage === "catalog" ? 1.0 : 0.0
-                        visible: opacity > 0.01
-                        Behavior on opacity { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
-                        onOpenTitle: function(t) { win.openDetail(t); }
+                        visible: active && opacity > 0.01
+                        Behavior on opacity { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
+                        sourceComponent: CatalogPage {
+                            onOpenTitle: function(t) { win.openDetail(t); }
+                        }
+                        onLoaded: {
+                            if (item) {
+                                item.activeTypeChanged.connect(function() { win.catalogTypeState = item.activeType; });
+                                if (win.hasPendingCatalogFilter) {
+                                    win.hasPendingCatalogFilter = false;
+                                    item.applyFilters(win.catalogTypeState, win.catalogGenreState, win.catalogQueryState);
+                                }
+                            }
+                        }
                     }
 
-                    TitleDetailPage {
+                    Loader {
+                        id: detailLoader
+                        property bool activated: false
                         anchors.fill: parent
+                        active: (App.authenticated && App.profileSelected) && (win.currentPage === "detail" || opacity > 0.01)
                         opacity: win.currentPage === "detail" ? 1.0 : 0.0
-                        visible: opacity > 0.01
-                        Behavior on opacity { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
-                        onGoBack: win.currentPage = win.prevPageBeforeDetail
-                        onOpenTitle: function(t) { win.openDetail(t); }
+                        visible: active && opacity > 0.01
+                        Behavior on opacity { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
+                        sourceComponent: TitleDetailPage {
+                            onGoBack: win.currentPage = win.prevPageBeforeDetail
+                            onOpenTitle: function(t) { win.openDetail(t); }
+                        }
                     }
 
-                    TheaterPlayerPage {
-                        id: theaterPage
+                    Loader {
+                        id: theaterLoader
+                        property bool activated: false
                         anchors.fill: parent
+                        focus: win.currentPage === "theater"
+                        active: App.authenticated && (activated || win.currentPage === "theater")
                         opacity: win.currentPage === "theater" ? 1.0 : 0.0
-                        visible: opacity > 0.01
-                        Behavior on opacity { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
-                        fullscreenActive: win.fullscreenTheater
-                        onExitTheater: {
-                            if (win.fullscreenTheater) {
-                                win.fullscreenTheater = false;
-                                if (win.wasMaximizedBeforeFullscreen) win.showMaximized();
-                                else win.showNormal();
+                        visible: active && opacity > 0.01
+                        Behavior on opacity { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
+                        sourceComponent: TheaterPlayerPage {
+                            fullscreenActive: win.fullscreenTheater
+                            theaterActive: win.currentPage === "theater" && !searchModal.visible
+                            onExitTheater: {
+                                if (win.fullscreenTheater) {
+                                    win.fullscreenTheater = false;
+                                    if (win.wasMaximizedBeforeFullscreen) win.showMaximized();
+                                    else win.showNormal();
+                                }
+                                win.currentPage = win.prevPageBeforeDetail === "theater" ? "home" : win.prevPageBeforeDetail;
                             }
-                            win.currentPage = win.prevPageBeforeDetail === "theater" ? "home" : win.prevPageBeforeDetail;
-                        }
-                        onToggleFullscreen: {
-                            if (!win.fullscreenTheater) {
-                                win.wasMaximizedBeforeFullscreen = (win.visibility === Window.Maximized);
-                                win.fullscreenTheater = true;
-                                win.showFullScreen();
-                            } else {
-                                win.fullscreenTheater = false;
-                                if (win.wasMaximizedBeforeFullscreen) win.showMaximized();
-                                else win.showNormal();
+                            onToggleFullscreen: {
+                                if (!win.fullscreenTheater) {
+                                    win.wasMaximizedBeforeFullscreen = (win.visibility === Window.Maximized);
+                                    win.fullscreenTheater = true;
+                                    win.showFullScreen();
+                                } else {
+                                    win.fullscreenTheater = false;
+                                    if (win.wasMaximizedBeforeFullscreen) win.showMaximized();
+                                    else win.showNormal();
+                                }
                             }
                         }
                     }
 
-                    LiveTvPage {
+                    Loader {
+                        id: liveLoader
+                        property bool activated: false
                         anchors.fill: parent
+                        active: (App.authenticated && App.profileSelected) && (win.currentPage === "livetv" || opacity > 0.01)
                         opacity: win.currentPage === "livetv" ? 1.0 : 0.0
-                        visible: opacity > 0.01
-                        Behavior on opacity { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
+                        visible: active && opacity > 0.01
+                        Behavior on opacity { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
+                        sourceComponent: LiveTvPage {}
                     }
 
-                    DownloadsPage {
+                    Loader {
+                        id: downloadsLoader
+                        property bool activated: false
                         anchors.fill: parent
+                        active: (App.authenticated && App.profileSelected) && (win.currentPage === "downloads" || opacity > 0.01)
                         opacity: win.currentPage === "downloads" ? 1.0 : 0.0
-                        visible: opacity > 0.01
-                        Behavior on opacity { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
+                        visible: active && opacity > 0.01
+                        Behavior on opacity { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
+                        sourceComponent: DownloadsPage {}
                     }
 
-                    SettingsPage {
+                    Loader {
+                        id: settingsLoader
+                        property bool activated: false
                         anchors.fill: parent
+                        active: (App.authenticated && App.profileSelected) && (win.currentPage === "settings" || opacity > 0.01)
                         opacity: win.currentPage === "settings" ? 1.0 : 0.0
-                        visible: opacity > 0.01
-                        Behavior on opacity { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
+                        visible: active && opacity > 0.01
+                        Behavior on opacity { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
+                        sourceComponent: SettingsPage {}
                     }
                 }
             }
@@ -351,6 +437,7 @@ ApplicationWindow {
     QuickSearchModal {
         id: searchModal
         onTitleSelected: function(t) { win.openDetail(t); }
+        onBrowseAllRequested: function(q) { win.openCatalogWithFilters("", "", q); }
     }
 
     // Floating Pure Glass Toast Notification

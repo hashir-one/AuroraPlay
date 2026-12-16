@@ -4,9 +4,13 @@ import "../theme"
 Item {
     id: card
     property var itemData: ({})
+    property real cardWidth: 180
+    property bool hoverEnabled: true
     signal openDetail(var titleObj)
     signal quickPlay(var titleObj)
 
+    readonly property bool isHovered: hoverEnabled && hoverArea.containsMouse
+    readonly property int posterHeight: Math.round(cardWidth * 1.355)
     readonly property string rawTitle: itemData.title || "Untitled"
     readonly property string qBadge: {
         var q = String(itemData.best_quality_label || "").toUpperCase();
@@ -21,18 +25,18 @@ Item {
         return rawTitle.slice(0, 2).toUpperCase();
     }
 
-    width: 180
-    height: 318
+    width: cardWidth
+    height: posterHeight + 74
 
-    scale: hoverArea.containsMouse ? 1.028 : 1.0
-    Behavior on scale { NumberAnimation { duration: 170; easing.type: Easing.OutCubic } }
+    scale: isHovered ? 1.028 : 1.0
+    Behavior on scale { NumberAnimation { duration: 150; easing.type: Easing.OutCubic } }
 
     GlassPanel {
         id: frame
         anchors.fill: parent
         panelRadius: 16
         lightweight: true
-        highlighted: hoverArea.containsMouse
+        highlighted: card.isHovered
         strong: true
 
         Item {
@@ -41,7 +45,7 @@ Item {
             anchors.right: parent.right
             anchors.top: parent.top
             anchors.margins: 7
-            height: 244
+            height: card.posterHeight
 
             Rectangle {
                 anchors.fill: parent
@@ -113,7 +117,7 @@ Item {
 
                 // Top-right Watchlist Bookmark Pill (matching Android PosterCard!)
                 Rectangle {
-                    visible: (card.itemData.id || 0) > 0 && (hoverArea.containsMouse || !!card.itemData.in_my_list)
+                    visible: (card.itemData.id || 0) > 0 && (card.isHovered || !!card.itemData.in_my_list)
                     anchors.right: parent.right
                     anchors.top: parent.top
                     anchors.margins: 8
@@ -171,7 +175,7 @@ Item {
 
                 // Quick Play button on hover
                 Rectangle {
-                    opacity: hoverArea.containsMouse && (card.itemData.best_stream_url || "") !== "" ? 1.0 : 0.0
+                    opacity: card.isHovered && (card.itemData.best_stream_url || "") !== "" ? 1.0 : 0.0
                     visible: opacity > 0.01
                     Behavior on opacity { NumberAnimation { duration: 150 } }
                     anchors.centerIn: parent

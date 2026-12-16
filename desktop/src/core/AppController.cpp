@@ -27,18 +27,7 @@ AppController::AppController(AppConfigStore* config,
       m_updater(updater) {
     connect(m_api, &AuroraApiClient::serverInfoReceived, this, [this](const QVariantMap& info, const QString& err) {
         if (!err.isEmpty()) return;
-        m_authError.clear();
-        emit authErrorChanged();
-        m_signupEnabled = info.value(QStringLiteral("signup_enabled"), true).toBool();
-        m_liveTvEnabled = info.value(QStringLiteral("live_tv_enabled"), true).toBool();
-        const QString brand = info.value(QStringLiteral("brand_name")).toString().trimmed();
-        if (!brand.isEmpty() && m_config) {
-            m_config->setBrandName(brand);
-            emit settingsChanged();
-        }
-        if (m_updater) m_updater->applyFromAppInfo(info);
-        emit serverInfoChanged();
-        emit homeDataChanged();
+        applyServerInfo(info);
     });
 
     connect(m_api, &AuroraApiClient::syncCompleted, this, [this](int indexed, int duplicates, const QString& err) {
@@ -180,7 +169,22 @@ AppController::AppController(AppConfigStore* config,
         emit catalogDataChanged();
     });
 
-    connect(m_api, &AuroraApiClient::titleDetailReceived, this, [this](qint64, const QVariantMap& detail, const QString& err) {
+    connect(m_api, &AuroraApiClient::quickSearchReceived, this, [this](const QVariantList& items, int total, const QString& err) {
+        m_quickSearchLoading = false;
+        emit busyChanged();
+        if (!err.isEmpty()) {
+            showToast(err);
+            return;
+        }
+        m_quickSearchItems = items;
+        m_quickSearchTotal = total;
+        emit quickSearchDataChanged();
+    });
+
+    connect(m_api, &AuroraApiClient::titleDetailReceived, this, [this](qint64 titleId, const QVariantMap& detail, const QString& err) {
+        if (m_pendingDetailId > 0 && titleId != m_pendingDetailId) {
+            return;
+        }
         m_detailLoading = false;
         emit busyChanged();
         if (!err.isEmpty()) {
@@ -362,8 +366,16 @@ void AppController::logout() {
     m_recentlyAdded.clear();
     m_movies.clear();
     m_series.clear();
+    m_catalogItems.clear();
+    m_catalogTotal = 0;
+    m_quickSearchItems.clear();
+    m_quickSearchTotal = 0;
+    m_currentDetail.clear();
     emit sessionChanged();
     emit homeDataChanged();
+    emit catalogDataChanged();
+    emit quickSearchDataChanged();
+    emit detailDataChanged();
 }
 
 void AppController::toggleTheme() {
@@ -487,10 +499,66 @@ void AppController::searchCatalog(const QString& query, const QString& mediaType
     m_api->searchCatalog(query, mediaType, genre, limit, offset);
 }
 
+void AppController::quickSearch(const QString& query, int limit) {
+    const QString trimmed = query.trimmed();
+    if (trimmed.isEmpty()) {
+        clearQuickSearch();
+        return;
+    }
+    m_quickSearchLoading = true;
+    emit busyChanged();
+    m_api->quickSearchCatalog(trimmed, limit);
+}
+
+void AppController::clearQuickSearch() {
+    const bool changed = !m_quickSearchItems.isEmpty() || m_quickSearchTotal != 0;
+    m_quickSearchLoading = false;
+    m_quickSearchItems.clear();
+    m_quickSearchTotal = 0;
+    // Also bump client sequence via empty call only if something might be in flight
+    if (m_api) m_api->quickSearchCatalog(QString(), 1);
+    emit busyChanged();
+    if (changed) emit quickSearchDataChanged();
+}
+
 void AppController::openTitleDetail(qint64 titleId) {
+    m_pendingDetailId = titleId;
+    const qint64 loadedId = m_currentDetail.value(QStringLiteral("title")).toMap().value(QStringLiteral("id")).toLongLong();
+    if (loadedId != titleId && !m_currentDetail.isEmpty()) {
+        m_currentDetail.clear();
+        emit detailDataChanged();
+    }
     m_detailLoading = true;
     emit busyChanged();
     m_api->fetchTitleDetail(titleId);
+}
+
+bool AppController::playTitleQuick(const QVariantMap& titleObj) {
+    const QString streamUrl = titleObj.value(QStringLiteral("best_stream_url")).toString().trimmed();
+    if (streamUrl.isEmpty()) {
+        return false;
+    }
+    const qint64 titleId = titleObj.value(QStringLiteral("id")).toLongLong();
+    const int msgId = titleObj.value(QStringLiteral("best_msg_id")).toInt();
+    const QString title = titleObj.value(QStringLiteral("title")).toString().isEmpty()
+                              ? QStringLiteral("AuroraPlay")
+                              : titleObj.value(QStringLiteral("title")).toString();
+    const QString qualityLabel = titleObj.value(QStringLiteral("best_quality_label")).toString();
+    const QString fileName = titleObj.value(QStringLiteral("best_file_name")).toString().isEmpty()
+                                 ? QStringLiteral("video.mkv")
+                                 : titleObj.value(QStringLiteral("best_file_name")).toString();
+    playMedia(
+        titleId,
+        msgId,
+        title,
+        qualityLabel,
+        streamUrl,
+        titleObj.value(QStringLiteral("best_download_url")).toString(),
+        fileName,
+        qualityLabel,
+        titleObj.value(QStringLiteral("card_image")).toString(),
+        titleObj.value(QStringLiteral("resume_position_ms")).toDouble() / 1000.0);
+    return true;
 }
 
 void AppController::toggleWatchlist(qint64 titleId, bool currentlyInList) {
@@ -715,9 +783,63 @@ QString AppController::formatDuration(double seconds) const {
     return QStringLiteral("%1:%2").arg(m).arg(s, 2, 10, QChar('0'));
 }
 
+void AppController::applyServerInfo(const QVariantMap& info) {
+    m_authError.clear();
+    emit authErrorChanged();
+    m_signupEnabled = info.value(QStringLiteral("signup_enabled"), true).toBool();
+    m_liveTvEnabled = info.value(QStringLiteral("live_tv_enabled"), true).toBool();
+    m_musicEnabled = info.value(QStringLiteral("music_enabled"), true).toBool();
+
+    QString resolvedMusicUrl = AppConfigStore::musicPlatformUrl();
+    const QString rawMusicUrl = info.value(QStringLiteral("music_url")).toString().trimmed();
+    if (!rawMusicUrl.isEmpty()) {
+        if (rawMusicUrl.startsWith('/')) {
+            resolvedMusicUrl = AppConfigStore::fixedPublicWebUrl() + rawMusicUrl;
+        } else {
+            const QUrl u(rawMusicUrl);
+            if (u.isValid() && !u.host().isEmpty() &&
+                (u.scheme().compare(QStringLiteral("https"), Qt::CaseInsensitive) == 0 ||
+                 u.scheme().compare(QStringLiteral("http"), Qt::CaseInsensitive) == 0)) {
+                resolvedMusicUrl = rawMusicUrl;
+            }
+        }
+    } else {
+        QString pubUrl = info.value(QStringLiteral("public_url")).toString().trimmed();
+        while (pubUrl.endsWith('/')) pubUrl.chop(1);
+        const QUrl pu(pubUrl);
+        if (!pubUrl.isEmpty() && pu.isValid() && !pu.host().isEmpty() &&
+            (pu.scheme().compare(QStringLiteral("https"), Qt::CaseInsensitive) == 0 ||
+             pu.scheme().compare(QStringLiteral("http"), Qt::CaseInsensitive) == 0)) {
+            resolvedMusicUrl = pubUrl + QStringLiteral("/music/");
+        }
+    }
+    m_musicWebUrl = resolvedMusicUrl;
+
+    const QString brand = info.value(QStringLiteral("brand_name")).toString().trimmed();
+    if (!brand.isEmpty() && m_config) {
+        m_config->setBrandName(brand);
+        emit settingsChanged();
+    }
+    if (m_updater) m_updater->applyFromAppInfo(info);
+    emit serverInfoChanged();
+    emit homeDataChanged();
+}
+
 void AppController::showToast(const QString& message) {
     m_toastMessage = message;
     emit toastChanged();
+}
+
+void AppController::openMusicPlatform() {
+    if (!m_musicEnabled) {
+        showToast(QStringLiteral("Aurora Music is currently disabled on this cluster"));
+        return;
+    }
+    const QString target = m_musicWebUrl.trimmed().isEmpty()
+                               ? AppConfigStore::musicPlatformUrl()
+                               : m_musicWebUrl.trimmed();
+    openExternalUrl(target);
+    showToast(QStringLiteral("Opening Aurora Music Studio in your browser..."));
 }
 
 void AppController::openExternalUrl(const QString& url) const {

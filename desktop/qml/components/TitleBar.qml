@@ -15,7 +15,7 @@ Item {
     signal maximizeRequested()
     signal closeRequested()
 
-    height: 58
+    height: 54
 
     // Frosted glass backdrop bar floating along top edge
     Rectangle {
@@ -80,7 +80,7 @@ Item {
 
             GoldButton {
                 visible: bar.isTheaterMode
-                text: "\u2190 Back to Library"
+                text: bar.width < 1100 ? "\u2190 Back" : "\u2190 Back to Library"
                 variant: "glass"
                 compact: true
                 anchors.verticalCenter: parent.verticalCenter
@@ -96,7 +96,7 @@ Item {
             GlassPanel {
                 visible: !bar.isTheaterMode && App.profileSelected
                 anchors.centerIn: parent
-                width: Math.min(440, parent.width - 28)
+                width: Math.max(180, Math.min(440, parent.width - 16))
                 height: 36
                 panelRadius: 18
                 strong: true
@@ -134,7 +134,7 @@ Item {
 
                     Text {
                         Layout.fillWidth: true
-                        text: "Search movies, series, Live TV..."
+                        text: bar.width < 1120 ? "Search..." : "Search movies, series, Live TV..."
                         font.family: Theme.fontSans
                         font.pixelSize: 13
                         color: Theme.muted
@@ -142,6 +142,7 @@ Item {
                     }
 
                     Rectangle {
+                        visible: bar.width >= 1060
                         radius: 7
                         height: 22
                         width: kbdTxt.implicitWidth + 14
@@ -232,7 +233,7 @@ Item {
                     }
 
                     Text {
-                        text: App.clusterWorkers + " Bots Live"
+                        text: bar.width < 1120 ? String(App.clusterWorkers) : (App.clusterWorkers + " Bots Live")
                         font.family: Theme.fontMono
                         font.pixelSize: 11
                         font.weight: Font.Bold
@@ -295,6 +296,7 @@ Item {
                     }
 
                     Text {
+                        visible: bar.width >= 1080
                         text: App.activeProfile.name || "Main"
                         font.family: Theme.fontSans
                         font.pixelSize: 12

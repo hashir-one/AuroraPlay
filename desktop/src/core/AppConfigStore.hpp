@@ -2,11 +2,13 @@
 
 #include <QObject>
 #include <QString>
+#include <QTimer>
 
 class AppConfigStore : public QObject {
     Q_OBJECT
 public:
     explicit AppConfigStore(const QString& customDir = QString(), QObject* parent = nullptr);
+    ~AppConfigStore() override;
 
     QString configDir() const { return m_dir; }
     QString configPath() const;
@@ -14,6 +16,8 @@ public:
     QString thumbCacheDir() const;
 
     static QString fixedServerUrl() { return QStringLiteral("https://oracle.hxdev.in"); }
+    static QString fixedPublicWebUrl() { return QStringLiteral("https://play.hxdev.in"); }
+    static QString musicPlatformUrl() { return QStringLiteral("https://play.hxdev.in/music/"); }
     QString serverUrl() const { return fixedServerUrl(); }
     void setServerUrl(const QString& url);
 
@@ -46,10 +50,15 @@ public:
 
     void clearSession();
     void load();
+    void scheduleSave();
+    void flushSave();
     bool save() const;
 
 private:
     static QString normalizeBaseUrl(const QString& raw);
+
+    QTimer m_saveTimer;
+    bool m_dirty = false;
 
     QString m_dir;
     QString m_serverUrl = QStringLiteral("https://oracle.hxdev.in");

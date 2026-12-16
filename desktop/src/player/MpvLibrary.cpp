@@ -50,6 +50,7 @@ const MpvApiTable& loadMpvApi() {
 
         api.render_context_create = reinterpret_cast<decltype(&::mpv_render_context_create)>(sym("mpv_render_context_create"));
         api.render_context_set_update_callback = reinterpret_cast<decltype(&::mpv_render_context_set_update_callback)>(sym("mpv_render_context_set_update_callback"));
+        api.render_context_update = reinterpret_cast<decltype(&::mpv_render_context_update)>(sym("mpv_render_context_update"));
         api.render_context_render = reinterpret_cast<decltype(&::mpv_render_context_render)>(sym("mpv_render_context_render"));
         api.render_context_report_swap = reinterpret_cast<decltype(&::mpv_render_context_report_swap)>(sym("mpv_render_context_report_swap"));
         api.render_context_free = reinterpret_cast<decltype(&::mpv_render_context_free)>(sym("mpv_render_context_free"));

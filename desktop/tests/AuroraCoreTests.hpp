@@ -13,6 +13,13 @@ private slots:
     void versionComparisonLogic();
     void localFailoverProxyRecoversOnMidStreamDrop();
     void thumbnailProviderHandlesConcurrentCancelAndAtomicCache();
+    void thumbnailProviderMemoryLruServesInstantHits();
     void liveChannelSequenceDropsStaleResponse();
+    void catalogAndQuickSearchIsolationAndSequence();
+    void titleDetailSequenceClearsStaleMetadata();
     void profileSwitchDisablesAutoSelectUntilResumed();
+    void playerCumulativeSeekAndBrightnessClamping();
+    void configStoreVolumeDebounceDoesNotDropFinalValue();
+    void downloadManagerOffThreadSegmentPlanAndState();
+    void serverInfoUpdatesMusicAvailabilityAndUrl();
 };

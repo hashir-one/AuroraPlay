@@ -1,15 +1,18 @@
 import QtQuick
+import QtQuick.Controls
 import QtQuick.Layouts
 import "../theme"
 
-// Floating Pure Liquid Glass Dock Rail
+// Floating Pure Liquid Glass Dock Rail with semantic groups & collapsed hover tooltips
 Item {
     id: rail
     property string currentPage: "home"
     property bool collapsed: false
+    property bool userCollapsed: false
     signal navigate(string page)
+    signal toggleCollapsedRequested()
 
-    readonly property int targetWidth: collapsed ? 76 : 234
+    readonly property int targetWidth: collapsed ? 74 : 226
     Layout.preferredWidth: targetWidth
     implicitWidth: targetWidth
     Behavior on Layout.preferredWidth { NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
@@ -17,7 +20,7 @@ Item {
     GlassPanel {
         anchors.fill: parent
         anchors.leftMargin: 12
-        anchors.topMargin: 12
+        anchors.topMargin: 10
         anchors.bottomMargin: 12
         anchors.rightMargin: 2
         panelRadius: 20
@@ -26,28 +29,113 @@ Item {
         ColumnLayout {
             anchors.fill: parent
             anchors.margins: rail.collapsed ? 10 : 12
-            spacing: 6
+            spacing: 4
+
+            // Sidebar collapse/expand header strip
+            RowLayout {
+                Layout.fillWidth: true
+                Layout.preferredHeight: 28
+                spacing: 6
+
+                Text {
+                    visible: !rail.collapsed
+                    Layout.fillWidth: true
+                    Layout.leftMargin: 8
+                    text: "DISCOVER"
+                    font.family: Theme.fontMono
+                    font.pixelSize: 10
+                    font.weight: Font.Bold
+                    font.letterSpacing: 1.1
+                    color: Theme.muted
+                }
+
+                Item { visible: rail.collapsed; Layout.fillWidth: true }
+
+                Rectangle {
+                    width: 26
+                    height: 26
+                    radius: 8
+                    color: collapseMouse.containsMouse ? Theme.glassHover : Theme.glass
+                    border.width: 1
+                    border.color: collapseMouse.containsMouse ? Theme.borderGold : Theme.borderSoft
+
+                    Text {
+                        anchors.centerIn: parent
+                        text: rail.collapsed ? "\u203A" : "\u2039"
+                        font.family: Theme.fontSans
+                        font.pixelSize: 15
+                        font.weight: Font.Bold
+                        color: collapseMouse.containsMouse ? Theme.goldBright : Theme.textSub
+                    }
+
+                    MouseArea {
+                        id: collapseMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: rail.toggleCollapsedRequested()
+                    }
+                }
+
+                Item { visible: rail.collapsed; Layout.fillWidth: true }
+            }
 
             Repeater {
                 model: [
-                    { key: "home", label: "Home", icon: "\u2302" },
-                    { key: "movies", label: "Movies", icon: "\u25B6" },
-                    { key: "series", label: "TV Series", icon: "\u25A3" },
-                    { key: "livetv", label: "Live TV", icon: "\u25C9", showLiveDot: true },
-                    { key: "mylist", label: "My List", icon: "\u2605" },
-                    { key: "downloads", label: "Saved", icon: "\u2193", badgeCount: true },
-                    { key: "profiles", label: "Profiles", icon: "\u25CE" },
-                    { key: "settings", label: "Profile & App", icon: "\u2699" }
+                    { key: "home", label: "Home", section: "" },
+                    { key: "movies", label: "Movies", section: "" },
+                    { key: "series", label: "TV Series", section: "" },
+                    { key: "livetv", label: "Live TV", section: "", showLiveDot: true },
+                    { key: "music", label: "Aurora Music", section: "", isExternalMusic: true },
+                    { key: "mylist", label: "My List", section: "YOUR VAULT", myListBadge: true },
+                    { key: "downloads", label: "Saved", section: "", badgeCount: true },
+                    { key: "profiles", label: "Profiles", section: "ACCOUNT" },
+                    { key: "settings", label: "Profile & App", section: "" }
                 ]
 
-                delegate: Item {
-                    id: navWrap
+                delegate: ColumnLayout {
+                    id: navGroup
                     readonly property bool isActive: rail.currentPage === modelData.key
-                    visible: modelData.key !== "livetv" || App.liveTvEnabled
+                    visible: (modelData.key !== "livetv" || App.liveTvEnabled) && (modelData.key !== "music" || App.musicEnabled)
                     Layout.fillWidth: true
-                    height: 42
+                    spacing: 4
 
-                    Rectangle {
+                    // Semantic section divider & label
+                    Item {
+                        visible: modelData.section !== ""
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: rail.collapsed ? 10 : 24
+
+                        Rectangle {
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.top: parent.top
+                            anchors.topMargin: 4
+                            height: 1
+                            color: Theme.borderSoft
+                        }
+
+                        Text {
+                            visible: !rail.collapsed
+                            anchors.left: parent.left
+                            anchors.leftMargin: 8
+                            anchors.bottom: parent.bottom
+                            anchors.bottomMargin: 2
+                            text: modelData.section
+                            font.family: Theme.fontMono
+                            font.pixelSize: 10
+                            font.weight: Font.Bold
+                            font.letterSpacing: 1.1
+                            color: Theme.muted
+                        }
+                    }
+
+                    Item {
+                        id: navWrap
+                        Layout.fillWidth: true
+                        height: 40
+
+                        Rectangle {
                         anchors.fill: parent
                         radius: 13
                         border.width: 1
@@ -114,7 +202,7 @@ Item {
                                 height: 18
                                 antialiasing: true
                                 property string keyName: modelData.key
-                                property color col: isActive ? Theme.goldBright : Theme.textSub
+                                property color col: (isActive || (!!modelData.isExternalMusic && navMouse.containsMouse)) ? Theme.goldBright : Theme.textSub
                                 scale: isActive ? 1.08 : 1.0
                                 Behavior on scale { NumberAnimation { duration: 150; easing.type: Easing.OutBack } }
                                 onColChanged: requestPaint()
@@ -172,6 +260,21 @@ Item {
                                         ctx.beginPath();
                                         ctx.arc(9, 9, 7.8, Math.PI - 0.75, Math.PI + 0.75);
                                         ctx.stroke();
+                                    } else if (keyName === "music") {
+                                        ctx.beginPath();
+                                        ctx.arc(5.3, 13.3, 2.1, 0, Math.PI * 2);
+                                        ctx.fill();
+                                        ctx.beginPath();
+                                        ctx.arc(12.7, 11.7, 2.1, 0, Math.PI * 2);
+                                        ctx.fill();
+                                        ctx.beginPath();
+                                        ctx.moveTo(7.1, 13.0);
+                                        ctx.lineTo(7.1, 4.4);
+                                        ctx.lineTo(14.5, 3.0);
+                                        ctx.lineTo(14.5, 11.4);
+                                        ctx.moveTo(7.1, 6.8);
+                                        ctx.lineTo(14.5, 5.4);
+                                        ctx.stroke();
                                     } else if (keyName === "mylist") {
                                         ctx.beginPath();
                                         ctx.moveTo(5, 3);
@@ -222,11 +325,49 @@ Item {
                         }
 
                         Rectangle {
+                            visible: !rail.collapsed && !!modelData.isExternalMusic
+                            radius: 8
+                            Layout.preferredHeight: 19
+                            Layout.preferredWidth: webTxt.implicitWidth + 12
+                            color: Qt.rgba(0.83, 0.69, 0.22, Theme.dark ? 0.16 : 0.14)
+                            border.width: 1
+                            border.color: Theme.borderGold
+                            Text {
+                                id: webTxt
+                                anchors.centerIn: parent
+                                text: "WEB \u2197"
+                                font.family: Theme.fontMono
+                                font.pixelSize: 9
+                                font.weight: Font.Bold
+                                color: Theme.goldBright
+                            }
+                        }
+
+                        Rectangle {
                             visible: !rail.collapsed && !!modelData.showLiveDot
                             width: 7
                             height: 7
                             radius: 4
                             color: Theme.okGreen
+                        }
+
+                        Rectangle {
+                            visible: !rail.collapsed && !!modelData.myListBadge && App.myList.length > 0
+                            radius: 8
+                            Layout.preferredHeight: 18
+                            Layout.preferredWidth: Math.max(20, mlTxt.implicitWidth + 10)
+                            color: Theme.glass
+                            border.width: 1
+                            border.color: Theme.borderSoft
+                            Text {
+                                id: mlTxt
+                                anchors.centerIn: parent
+                                text: String(App.myList.length)
+                                font.family: Theme.fontMono
+                                font.pixelSize: 10
+                                font.weight: Font.Bold
+                                color: Theme.muted
+                            }
                         }
 
                         Rectangle {
@@ -258,7 +399,12 @@ Item {
                         cursorShape: Qt.PointingHandCursor
                         onClicked: rail.navigate(modelData.key)
                     }
+
+                    ToolTip.visible: rail.collapsed && navMouse.containsMouse
+                    ToolTip.delay: 250
+                    ToolTip.text: !!modelData.isExternalMusic ? "Aurora Music Studio (Browser)" : modelData.label
                 }
+            }
             }
 
             Item { Layout.fillHeight: true }
@@ -297,7 +443,7 @@ Item {
 
                     Text {
                         width: parent.width
-                        text: "Desktop v" + App.updater.currentVersion + " \u2022 Auto Proxy"
+                        text: "Desktop v" + App.updater.currentVersion + " \u2022 " + (App.clusterWorkers > 0 ? (App.clusterWorkers + " Bots Ready") : "Auto Proxy")
                         font.family: Theme.fontMono
                         font.pixelSize: 10
                         color: Theme.muted

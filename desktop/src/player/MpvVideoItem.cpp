@@ -1,10 +1,14 @@
 #include "player/MpvVideoItem.hpp"
+#include "player/PlayerMath.hpp"
 
 #include <QMetaObject>
 #include <QOpenGLContext>
+#include <QOpenGLBuffer>
 #include <QOpenGLFramebufferObject>
 #include <QOpenGLFramebufferObjectFormat>
 #include <QOpenGLFunctions>
+#include <QOpenGLShaderProgram>
+#include <QOpenGLVertexArrayObject>
 #include <QQuickOpenGLUtils>
 #include <QQuickWindow>
 #include <QUrl>
@@ -64,6 +68,9 @@ public:
           m_renderActive(item ? item->m_renderActive : nullptr) {}
 
     ~MpvRenderer() override {
+        m_cornerVao.destroy();
+        m_cornerVbo.destroy();
+        m_cornerProgram.reset();
         if (m_renderCtx && m_api.render_context_free) {
             m_api.render_context_set_update_callback(m_renderCtx, nullptr, nullptr);
             m_api.render_context_free(m_renderCtx);
@@ -100,11 +107,18 @@ public:
 
     void synchronize(QQuickFramebufferObject* item) override {
         m_window = item ? item->window() : nullptr;
+        if (auto* v = qobject_cast<MpvVideoItem*>(item)) {
+            const qreal dpr = m_window ? m_window->effectiveDevicePixelRatio() : 1.0;
+            m_cornerRadiusPx = static_cast<float>(qMax(0.0, v->cornerRadius()) * dpr);
+        }
     }
 
     void render() override {
         QOpenGLFramebufferObject* fbo = framebufferObject();
         if (!fbo) return;
+        if (m_renderCtx && m_api.render_context_update) {
+            m_api.render_context_update(m_renderCtx);
+        }
         if (!m_renderCtx || !m_api.render_context_render || !m_renderActive || !m_renderActive->load()) {
             if (QOpenGLContext* ctx = QOpenGLContext::currentContext()) {
                 if (QOpenGLFunctions* fn = ctx->functions()) {
@@ -113,6 +127,7 @@ public:
                     fn->glClear(GL_COLOR_BUFFER_BIT);
                 }
             }
+            applyRoundedCornersGL(fbo->width(), fbo->height(), m_cornerRadiusPx);
             QQuickOpenGLUtils::resetOpenGLState();
             return;
         }
@@ -123,18 +138,118 @@ public:
             0,
         };
         int flipY = 0;
+        int blockTargetTime = 0;
         mpv_render_param params[] = {
             {MPV_RENDER_PARAM_OPENGL_FBO, &mpvFbo},
             {MPV_RENDER_PARAM_FLIP_Y, &flipY},
+            {MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME, &blockTargetTime},
             {MPV_RENDER_PARAM_INVALID, nullptr},
         };
         m_api.render_context_render(m_renderCtx, params);
+        fbo->bind();
+        applyRoundedCornersGL(fbo->width(), fbo->height(), m_cornerRadiusPx);
         QQuickOpenGLUtils::resetOpenGLState();
     }
 
 private:
+    void applyRoundedCornersGL(int w, int h, float radiusPx) {
+        if (radiusPx <= 0.5f || w <= 2 || h <= 2) return;
+        QOpenGLContext* ctx = QOpenGLContext::currentContext();
+        if (!ctx) return;
+        QOpenGLFunctions* fn = ctx->functions();
+        if (!fn) return;
+
+        if (!m_cornerProgram) {
+            auto prog = std::make_unique<QOpenGLShaderProgram>();
+            const bool core = (ctx->format().profile() == QSurfaceFormat::CoreProfile);
+            const char* vsrc = core
+                ? "#version 150\nin vec2 aPos;\nin vec2 aUv;\nout vec2 vUv;\nvoid main(){ gl_Position = vec4(aPos, 0.0, 1.0); vUv = aUv; }\n"
+                : "attribute vec2 aPos;\nattribute vec2 aUv;\nvarying vec2 vUv;\nvoid main(){ gl_Position = vec4(aPos, 0.0, 1.0); vUv = aUv; }\n";
+            const char* fsrc = core
+                ? "#version 150\nin vec2 vUv;\nuniform float uRadius;\nout vec4 fragOut;\nvoid main(){ float d = length(vUv) * uRadius; float cov = 1.0 - smoothstep(uRadius - 0.85, uRadius + 0.85, d); fragOut = vec4(cov, cov, cov, cov); }\n"
+                : "varying vec2 vUv;\nuniform float uRadius;\nvoid main(){ float d = length(vUv) * uRadius; float cov = 1.0 - smoothstep(uRadius - 0.85, uRadius + 0.85, d); gl_FragColor = vec4(cov, cov, cov, cov); }\n";
+            if (!prog->addShaderFromSourceCode(QOpenGLShader::Vertex, vsrc) ||
+                !prog->addShaderFromSourceCode(QOpenGLShader::Fragment, fsrc)) {
+                return;
+            }
+            prog->bindAttributeLocation("aPos", 0);
+            prog->bindAttributeLocation("aUv", 1);
+            if (!prog->link()) return;
+            m_cornerProgram = std::move(prog);
+        }
+
+        const float rx = qMin(radiusPx, static_cast<float>(w) * 0.5f);
+        const float ry = qMin(radiusPx, static_cast<float>(h) * 0.5f);
+        const float dx = (2.0f * rx) / static_cast<float>(w);
+        const float dy = (2.0f * ry) / static_cast<float>(h);
+
+        // 4 small corner quads in NDC where uv=(0,0) sits at arc center and uv=(1,1) sits at outer corner tip
+        const float verts[] = {
+            // Top-left (-1.. -1+dx, 1-dy .. 1)
+            -1.0f,       1.0f,        1.0f, 1.0f,
+            -1.0f + dx,  1.0f,        0.0f, 1.0f,
+            -1.0f + dx,  1.0f - dy,   0.0f, 0.0f,
+            -1.0f,       1.0f,        1.0f, 1.0f,
+            -1.0f + dx,  1.0f - dy,   0.0f, 0.0f,
+            -1.0f,       1.0f - dy,   1.0f, 0.0f,
+            // Top-right (1-dx..1, 1-dy..1)
+             1.0f - dx,  1.0f,        0.0f, 1.0f,
+             1.0f,       1.0f,        1.0f, 1.0f,
+             1.0f,       1.0f - dy,   1.0f, 0.0f,
+             1.0f - dx,  1.0f,        0.0f, 1.0f,
+             1.0f,       1.0f - dy,   1.0f, 0.0f,
+             1.0f - dx,  1.0f - dy,   0.0f, 0.0f,
+            // Bottom-left (-1..-1+dx, -1..-1+dy)
+            -1.0f,      -1.0f + dy,   1.0f, 0.0f,
+            -1.0f + dx, -1.0f + dy,   0.0f, 0.0f,
+            -1.0f + dx, -1.0f,        0.0f, 1.0f,
+            -1.0f,      -1.0f + dy,   1.0f, 0.0f,
+            -1.0f + dx, -1.0f,        0.0f, 1.0f,
+            -1.0f,      -1.0f,        1.0f, 1.0f,
+            // Bottom-right (1-dx..1, -1..-1+dy)
+             1.0f - dx, -1.0f + dy,   0.0f, 0.0f,
+             1.0f,      -1.0f + dy,   1.0f, 0.0f,
+             1.0f,      -1.0f,        1.0f, 1.0f,
+             1.0f - dx, -1.0f + dy,   0.0f, 0.0f,
+             1.0f,      -1.0f,        1.0f, 1.0f,
+             1.0f - dx, -1.0f,        0.0f, 1.0f,
+        };
+
+        fn->glViewport(0, 0, w, h);
+        fn->glDisable(GL_DEPTH_TEST);
+        fn->glDisable(GL_SCISSOR_TEST);
+        fn->glEnable(GL_BLEND);
+        fn->glBlendFunc(GL_ZERO, GL_SRC_COLOR);
+
+        if (!m_cornerVao.isCreated()) m_cornerVao.create();
+        QOpenGLVertexArrayObject::Binder vaoBind(&m_cornerVao);
+        if (!m_cornerVbo.isCreated()) {
+            m_cornerVbo.create();
+            m_cornerVbo.setUsagePattern(QOpenGLBuffer::DynamicDraw);
+        }
+        m_cornerVbo.bind();
+        m_cornerVbo.allocate(verts, sizeof(verts));
+
+        m_cornerProgram->bind();
+        m_cornerProgram->setUniformValue("uRadius", radiusPx);
+        fn->glEnableVertexAttribArray(0);
+        fn->glEnableVertexAttribArray(1);
+        fn->glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), nullptr);
+        fn->glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), reinterpret_cast<const void*>(2 * sizeof(float)));
+        fn->glDrawArrays(GL_TRIANGLES, 0, 24);
+        fn->glDisableVertexAttribArray(0);
+        fn->glDisableVertexAttribArray(1);
+        m_cornerVbo.release();
+        m_cornerProgram->release();
+        fn->glDisable(GL_BLEND);
+    }
+
     MpvVideoItem* m_item = nullptr;
     QQuickWindow* m_window = nullptr;
+    float m_cornerRadiusPx = 0.0f;
+    QOpenGLVertexArrayObject m_cornerVao;
+    QOpenGLBuffer m_cornerVbo{QOpenGLBuffer::VertexBuffer};
+    std::unique_ptr<QOpenGLShaderProgram> m_cornerProgram;
     MpvApiTable m_api;
     std::shared_ptr<MpvHandleOwner> m_session;
     std::shared_ptr<std::atomic<bool>> m_alive;
@@ -166,12 +281,31 @@ MpvVideoItem::MpvVideoItem(QQuickItem* parent)
     }
 
     m_api.set_option_string(rawMpv, "vo", "libmpv");
-    m_api.set_option_string(rawMpv, "hwdec", "auto-copy");
+    m_api.set_option_string(rawMpv, "profile", "fast");
+    m_api.set_option_string(rawMpv, "hwdec", "auto-safe");
+    m_api.set_option_string(rawMpv, "vd-lavc-dr", "no");
+    m_api.set_option_string(rawMpv, "vd-lavc-threads", "0");
+    m_api.set_option_string(rawMpv, "opengl-pbo", "yes");
+    m_api.set_option_string(rawMpv, "fbo-format", "rgba8");
+    m_api.set_option_string(rawMpv, "scale", "bilinear");
+    m_api.set_option_string(rawMpv, "cscale", "bilinear");
+    m_api.set_option_string(rawMpv, "dscale", "bilinear");
+    m_api.set_option_string(rawMpv, "hdr-compute-peak", "no");
+    m_api.set_option_string(rawMpv, "tone-mapping", "hable");
+    m_api.set_option_string(rawMpv, "dither", "no");
+    m_api.set_option_string(rawMpv, "deband", "no");
+    m_api.set_option_string(rawMpv, "video-timing-offset", "0");
+    m_api.set_option_string(rawMpv, "framedrop", "vo");
     m_api.set_option_string(rawMpv, "keep-open", "no");
     m_api.set_option_string(rawMpv, "ytdl", "no");
     m_api.set_option_string(rawMpv, "cache", "yes");
+    m_api.set_option_string(rawMpv, "cache-secs", "20");
     m_api.set_option_string(rawMpv, "demuxer-max-bytes", "67108864");
-    m_api.set_option_string(rawMpv, "demuxer-max-back-bytes", "33554432");
+    m_api.set_option_string(rawMpv, "demuxer-max-back-bytes", "16777216");
+    m_api.set_option_string(rawMpv, "demuxer-readahead-secs", "15");
+    m_api.set_option_string(rawMpv, "cache-pause-wait", "2");
+    m_api.set_option_string(rawMpv, "hr-seek", "yes");
+    m_api.set_option_string(rawMpv, "hr-seek-framedrop", "yes");
     m_api.set_option_string(rawMpv, "network-timeout", "12");
     m_api.set_option_string(rawMpv, "tls-verify", "no");
     m_api.set_option_string(rawMpv, "sub-auto", "fuzzy");
@@ -263,6 +397,8 @@ void MpvVideoItem::loadMedia(const QString& url, double resumeSec, const QVarian
     if (!m_mpv || url.trimmed().isEmpty()) return;
 
     if (m_renderActive) m_renderActive->store(false);
+    m_seekPendingTarget = -1.0;
+    m_seekChainClock.invalidate();
     m_pendingResumeSec = isLive ? 0.0 : (resumeSec > 1.0 ? resumeSec : 0.0);
     m_pendingSubtitles = isLive ? QVariantList{} : sidecarSubtitles;
     const bool wasPaused = m_paused;
@@ -315,6 +451,14 @@ void MpvVideoItem::issueLoadFile(const QString& url, const QString& userAgent, c
     int flag = m_paused ? 1 : 0;
     m_api.set_property_async(m_mpv, 0, "pause", MPV_FORMAT_FLAG, &flag);
 
+    double brVal = PlayerMath::mapBrightnessToMpv(m_brightness);
+    m_api.set_property_async(m_mpv, 0, "brightness", MPV_FORMAT_DOUBLE, &brVal);
+
+    int64_t fwdBytes = isLive ? 16777216 : 67108864;
+    int64_t backBytes = isLive ? 4194304 : 16777216;
+    m_api.set_property_async(m_mpv, 0, "demuxer-max-bytes", MPV_FORMAT_INT64, &fwdBytes);
+    m_api.set_property_async(m_mpv, 0, "demuxer-max-back-bytes", MPV_FORMAT_INT64, &backBytes);
+
     const QByteArray urlUtf8 = url.trimmed().toUtf8();
     const char* cmd[] = {"loadfile", urlUtf8.constData(), "replace", nullptr};
     m_api.command_async(m_mpv, 0, cmd);
@@ -322,6 +466,8 @@ void MpvVideoItem::issueLoadFile(const QString& url, const QString& userAgent, c
 
 void MpvVideoItem::stopMedia() {
     if (m_renderActive) m_renderActive->store(false);
+    m_seekPendingTarget = -1.0;
+    m_seekChainClock.invalidate();
     m_pendingResumeSec = 0.0;
     m_pendingSubtitles.clear();
     m_deferredUrl.clear();
@@ -378,14 +524,30 @@ void MpvVideoItem::setPaused(bool pause) {
 
 void MpvVideoItem::seekAbsolute(double sec) {
     if (!m_mpv) return;
-    double target = qMax(0.0, sec);
+    double target = (m_duration > 0.0) ? qBound(0.0, sec, m_duration) : qMax(0.0, sec);
+    m_seekPendingTarget = target;
+    m_seekChainClock.restart();
+    m_position = target;
+    emit positionChanged();
     m_api.set_property_async(m_mpv, 0, "time-pos", MPV_FORMAT_DOUBLE, &target);
 }
 
 void MpvVideoItem::seekRelative(double deltaSec) {
     if (!m_mpv) return;
+    if (m_duration > 1.0) {
+        const qint64 elapsed = m_seekChainClock.isValid() ? m_seekChainClock.elapsed() : -1;
+        const double target = PlayerMath::computeCumulativeSeekTarget(m_position, m_seekPendingTarget, elapsed, deltaSec, m_duration, 850);
+        m_seekPendingTarget = target;
+        m_seekChainClock.restart();
+        m_position = target;
+        emit positionChanged();
+        const QByteArray targetStr = QByteArray::number(target, 'f', 3);
+        const char* cmd[] = {"seek", targetStr.constData(), "absolute+exact", nullptr};
+        m_api.command_async(m_mpv, 0, cmd);
+        return;
+    }
     const QByteArray val = QByteArray::number(deltaSec, 'f', 2);
-    const char* cmd[] = {"seek", val.constData(), "relative", nullptr};
+    const char* cmd[] = {"seek", val.constData(), "relative+exact", nullptr};
     m_api.command_async(m_mpv, 0, cmd);
 }
 
@@ -395,6 +557,17 @@ void MpvVideoItem::setVolume(double vol) {
         m_api.set_property_async(m_mpv, 0, "volume", MPV_FORMAT_DOUBLE, &m_volume);
     }
     emit volumeChanged();
+}
+
+void MpvVideoItem::setBrightness(double percent) {
+    const double clamped = PlayerMath::clampBrightnessPercent(percent);
+    if (qAbs(m_brightness - clamped) < 0.01) return;
+    m_brightness = clamped;
+    if (m_mpv) {
+        double mpvVal = PlayerMath::mapBrightnessToMpv(m_brightness);
+        m_api.set_property_async(m_mpv, 0, "brightness", MPV_FORMAT_DOUBLE, &mpvVal);
+    }
+    emit brightnessChanged();
 }
 
 void MpvVideoItem::setSpeed(double rate) {
@@ -418,6 +591,14 @@ void MpvVideoItem::setAspectMode(const QString& mode) {
         m_api.set_property_async(m_mpv, 0, "video-aspect-override", MPV_FORMAT_STRING, &aspectStr);
     }
     emit aspectModeChanged();
+}
+
+void MpvVideoItem::setCornerRadius(double radius) {
+    const double clamped = qMax(0.0, radius);
+    if (qAbs(m_cornerRadius - clamped) < 0.01) return;
+    m_cornerRadius = clamped;
+    emit cornerRadiusChanged();
+    update();
 }
 
 void MpvVideoItem::cycleAspectMode() {
@@ -555,8 +736,16 @@ void MpvVideoItem::handlePropertyChange(mpv_event_property* prop) {
     if (!prop || !prop->name) return;
     const QByteArray name(prop->name);
     if (name == "time-pos" && prop->format == MPV_FORMAT_DOUBLE) {
-        m_position = *static_cast<double*>(prop->data);
-        emit positionChanged();
+        const double nextPos = *static_cast<double*>(prop->data);
+        // Ignore stale pre-seek time-pos frames for up to 260ms until mpv finishes seeking near target
+        if (m_seekChainClock.isValid() && m_seekChainClock.elapsed() < 260 &&
+            m_seekPendingTarget >= 0.0 && qAbs(nextPos - m_seekPendingTarget) > 1.5) {
+            return;
+        }
+        if (qAbs(nextPos - m_position) >= 0.25 || nextPos < m_position) {
+            m_position = nextPos;
+            emit positionChanged();
+        }
     } else if (name == "duration" && prop->format == MPV_FORMAT_DOUBLE) {
         m_duration = *static_cast<double*>(prop->data);
         emit durationChanged();
@@ -593,6 +782,9 @@ void MpvVideoItem::handlePropertyChange(mpv_event_property* prop) {
     } else if (name == "hwdec-current" && prop->format == MPV_FORMAT_STRING && prop->data) {
         const char* s = *static_cast<const char**>(prop->data);
         m_hwdecCurrent = (s && qstrcmp(s, "no") != 0) ? QString::fromUtf8(s).toUpper() : QString();
+        qInfo("[MPV] video=%lldx%lld codec=%s hwdec=%s",
+              static_cast<long long>(m_videoW), static_cast<long long>(m_videoH),
+              qPrintable(m_videoCodec), m_hwdecCurrent.isEmpty() ? "SW" : qPrintable(m_hwdecCurrent));
         emitUpdatedVideoInfo();
     }
 }
@@ -600,8 +792,15 @@ void MpvVideoItem::handlePropertyChange(mpv_event_property* prop) {
 void MpvVideoItem::emitUpdatedVideoInfo() {
     QStringList parts;
     if (m_videoW > 0 && m_videoH > 0) parts << QStringLiteral("%1x%2").arg(m_videoW).arg(m_videoH);
-    if (!m_videoCodec.isEmpty()) parts << m_videoCodec;
-    if (!m_hwdecCurrent.isEmpty()) parts << m_hwdecCurrent;
+    if (!m_videoCodec.isEmpty()) {
+        QString c = m_videoCodec;
+        if (c.contains(QStringLiteral("HEVC")) || c.contains(QStringLiteral("H.265"))) c = QStringLiteral("HEVC");
+        else if (c.contains(QStringLiteral("AVC")) || c.contains(QStringLiteral("H.264"))) c = QStringLiteral("H.264");
+        else if (c.contains(QStringLiteral("AV1"))) c = QStringLiteral("AV1");
+        else if (c.contains(QStringLiteral("VP9"))) c = QStringLiteral("VP9");
+        parts << c;
+    }
+    parts << (m_hwdecCurrent.isEmpty() ? QStringLiteral("SW") : m_hwdecCurrent);
     const QString nextInfo = parts.join(QStringLiteral(u" \u2022 "));
     if (m_videoInfo != nextInfo) {
         m_videoInfo = nextInfo;

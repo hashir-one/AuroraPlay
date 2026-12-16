@@ -45,10 +45,25 @@ Item {
         }
     }
 
-    ColumnLayout {
-        anchors.centerIn: parent
-        width: Math.min(860, parent.width - 48)
-        spacing: 24
+    Flickable {
+        id: pickerFlick
+        anchors.fill: parent
+        clip: true
+        boundsBehavior: Flickable.StopAtBounds
+        contentWidth: width
+        contentHeight: Math.max(height, profileCol.implicitHeight + 56)
+
+        ScrollBar.vertical: ScrollBar {
+            policy: ScrollBar.AsNeeded
+            width: 8
+        }
+
+        ColumnLayout {
+            id: profileCol
+            x: Math.round((pickerFlick.width - width) * 0.5)
+            y: Math.max(28, Math.round((pickerFlick.height - implicitHeight) * 0.5))
+            width: Math.min(860, pickerFlick.width - 48)
+            spacing: 24
 
         Column {
             Layout.alignment: Qt.AlignHCenter
@@ -333,39 +348,46 @@ Item {
             }
         }
 
-        Row {
-            Layout.alignment: Qt.AlignHCenter
-            spacing: 12
+            Flow {
+                Layout.alignment: Qt.AlignHCenter
+                Layout.fillWidth: true
+                spacing: 12
 
-            GoldButton {
-                visible: !!(App.activeProfile && (App.activeProfile.id || 0) > 0)
-                text: "\u2190 Continue as " + ((App.activeProfile && App.activeProfile.name) || "Viewer")
-                variant: "gold"
-                compact: true
-                onClicked: {
-                    pickerPage.editMode = false;
-                    pickerPage.pendingDeleteId = 0;
-                    App.cancelProfileSwitch();
+                GoldButton {
+                    visible: !!(App.activeProfile && (App.activeProfile.id || 0) > 0)
+                    text: "\u2190 Continue as " + ((App.activeProfile && App.activeProfile.name) || "Viewer")
+                    variant: "gold"
+                    compact: true
+                    onClicked: {
+                        pickerPage.editMode = false;
+                        pickerPage.pendingDeleteId = 0;
+                        App.cancelProfileSwitch();
+                    }
                 }
-            }
 
-            GoldButton {
-                text: pickerPage.editMode ? "Done Managing" : "Manage Profiles"
-                variant: "glass"
-                compact: true
-                onClicked: {
-                    pickerPage.pendingDeleteId = 0;
-                    pickerPage.editMode = !pickerPage.editMode;
+                GoldButton {
+                    text: pickerPage.editMode ? "Done Managing" : "Manage Profiles"
+                    variant: "glass"
+                    compact: true
+                    onClicked: {
+                        pickerPage.pendingDeleteId = 0;
+                        pickerPage.editMode = !pickerPage.editMode;
+                    }
                 }
-            }
 
-            GoldButton {
-                text: "Sign Out"
-                variant: "danger"
-                compact: true
-                onClicked: App.logout()
+                GoldButton {
+                    text: "Sign Out"
+                    variant: "danger"
+                    compact: true
+                    onClicked: App.logout()
+                }
             }
         }
+    }
+
+    SmoothScrollBehavior {
+        anchors.fill: pickerFlick
+        target: pickerFlick
     }
 
     // PIN verification popup

@@ -1,6 +1,7 @@
 #include "platform/FramelessWindowHelper.hpp"
 
 #include <QCoreApplication>
+#include <QQuickWindow>
 
 #ifdef Q_OS_WIN
 #include <windows.h>
@@ -71,6 +72,12 @@ void FramelessWindowHelper::toggleMaximizeRestore() {
         m_window->showNormal();
     } else {
         m_window->showMaximized();
+    }
+}
+
+void FramelessWindowHelper::releaseGpuResources() {
+    if (auto* qw = qobject_cast<QQuickWindow*>(m_window)) {
+        qw->releaseResources();
     }
 }
 

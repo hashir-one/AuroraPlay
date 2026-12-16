@@ -16,8 +16,10 @@ Item {
         return App.formatDuration(rem) + " left";
     }
 
-    width: 306
-    height: 214
+    readonly property int watchedPct: durSec > 0 ? Math.max(1, Math.min(100, Math.round((posSec / durSec) * 100))) : 0
+
+    width: 290
+    height: 202
 
     scale: hoverArea.containsMouse ? 1.024 : 1.0
     Behavior on scale { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
@@ -35,7 +37,7 @@ Item {
             anchors.right: parent.right
             anchors.top: parent.top
             anchors.margins: 7
-            height: 152
+            height: 142
 
             Rectangle {
                 anchors.fill: parent
@@ -111,16 +113,45 @@ Item {
                     }
                 }
 
-                // Gold Progress Filament
+                // Watched percentage pill bottom-left
+                Rectangle {
+                    visible: card.watchedPct > 0
+                    anchors.left: parent.left
+                    anchors.bottom: parent.bottom
+                    anchors.leftMargin: 8
+                    anchors.bottomMargin: 14
+                    radius: 6
+                    height: 19
+                    width: pctTxt.implicitWidth + 10
+                    color: Qt.rgba(0.04, 0.05, 0.08, 0.80)
+                    border.width: 1
+                    border.color: Qt.rgba(1, 1, 1, 0.18)
+                    Text {
+                        id: pctTxt
+                        anchors.centerIn: parent
+                        text: card.watchedPct + "%"
+                        font.family: Theme.fontMono
+                        font.pixelSize: 10
+                        font.weight: Font.Bold
+                        color: Theme.ctaStart
+                    }
+                }
+
+                // Glowing Inset Gold Progress Filament
                 Rectangle {
                     anchors.left: parent.left
                     anchors.right: parent.right
                     anchors.bottom: parent.bottom
+                    anchors.leftMargin: 7
+                    anchors.rightMargin: 7
+                    anchors.bottomMargin: 6
                     height: 4
-                    color: Qt.rgba(1, 1, 1, 0.24)
+                    radius: 2
+                    color: Qt.rgba(1, 1, 1, 0.22)
 
                     Rectangle {
                         height: parent.height
+                        radius: 2
                         width: parent.width * card.ratio
                         gradient: Gradient {
                             orientation: Gradient.Horizontal

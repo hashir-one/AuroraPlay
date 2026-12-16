@@ -4,6 +4,9 @@ import os
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 ASSETS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets")
+MASTER_ICON_PATH = os.path.normpath(
+    os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "resources", "icons", "auroraplay_master.png")
+)
 os.makedirs(ASSETS_DIR, exist_ok=True)
 
 
@@ -28,7 +31,13 @@ def draw_radial_glow(canvas: Image.Image, cx: int, cy: int, rad: int, rgb: tuple
 
 
 def draw_aurora_crest(base: Image.Image, cx: int, cy: int, size: int, dark_bg: bool):
-    # Render crisp 2x supersampled framed Aurora Ribbon Crest matching AuroraCrest.qml
+    # Prefer crisp 1024px Obsidian Aurora Prism master icon for exact 1:1 desktop/EXE brand parity
+    if os.path.exists(MASTER_ICON_PATH):
+        icon = Image.open(MASTER_ICON_PATH).convert("RGBA").resize((size, size), Image.Resampling.LANCZOS)
+        base.paste(icon, (cx - size // 2, cy - size // 2), icon)
+        return
+
+    # Vector fallback if master icon raster is unavailable
     scale = 2
     box = size * scale
     tile = Image.new("RGBA", (box, box), (0, 0, 0, 0))
@@ -213,7 +222,7 @@ def build_sidebar(out_name: str, dark: bool):
 def build_header_badge(out_name: str, dark: bool):
     size = 110
     img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
-    draw_aurora_crest(img, size // 2, size // 2, 84, dark)
+    draw_aurora_crest(img, size // 2, size // 2, 92, dark)
     img.save(os.path.join(ASSETS_DIR, out_name), "PNG")
 
 

@@ -19,38 +19,80 @@ Item {
 
     ColumnLayout {
         anchors.fill: parent
-        anchors.margins: 24
-        spacing: 16
+        anchors.margins: 22
+        spacing: 14
 
         GlassPanel {
             Layout.fillWidth: true
-            Layout.preferredHeight: 78
+            Layout.preferredHeight: hdrFlow.implicitHeight + 28
             panelRadius: 18
             strong: true
             accentRim: true
 
-            RowLayout {
+            Flow {
+                id: hdrFlow
                 anchors.fill: parent
-                anchors.margins: 16
+                anchors.margins: 14
                 spacing: 12
 
                 Column {
-                    Layout.fillWidth: true
-                    spacing: 3
+                    width: Math.max(240, hdrFlow.width - 360)
+                    spacing: 4
                     Text {
-                        text: "Offline Downloads & Queue (" + App.downloads.items.length + ")"
+                        width: parent.width
+                        text: "Offline Downloads & Vault (" + App.downloads.items.length + ")"
                         font.family: Theme.fontSans
                         font.pixelSize: 20
                         font.weight: Font.Black
                         color: Theme.text
+                        elide: Text.ElideRight
                     }
                     Text {
+                        width: parent.width
                         text: "Save Folder: " + App.downloadDir
                         font.family: Theme.fontMono
-                        font.pixelSize: 12
+                        font.pixelSize: 11
                         color: Theme.muted
                         elide: Text.ElideMiddle
-                        width: parent.width
+                    }
+                }
+
+                Row {
+                    spacing: 8
+                    Rectangle {
+                        height: 30
+                        width: stDoneTxt.implicitWidth + 18
+                        radius: 15
+                        color: Theme.glass
+                        border.width: 1
+                        border.color: Theme.borderSoft
+                        Text {
+                            id: stDoneTxt
+                            anchors.centerIn: parent
+                            text: App.downloads.completedCount + " Ready \u2022 " + App.formatBytes(App.downloads.offlineBytes)
+                            font.family: Theme.fontMono
+                            font.pixelSize: 11
+                            font.weight: Font.Bold
+                            color: Theme.okGreen
+                        }
+                    }
+                    Rectangle {
+                        visible: App.downloads.activeCount > 0
+                        height: 30
+                        width: stActTxt.implicitWidth + 18
+                        radius: 15
+                        color: Theme.glass
+                        border.width: 1
+                        border.color: Theme.borderGold
+                        Text {
+                            id: stActTxt
+                            anchors.centerIn: parent
+                            text: App.downloads.activeCount + " Active"
+                            font.family: Theme.fontMono
+                            font.pixelSize: 11
+                            font.weight: Font.Bold
+                            color: Theme.goldBright
+                        }
                     }
                 }
 
@@ -70,7 +112,13 @@ Item {
             clip: true
             cacheBuffer: 800
             spacing: 10
+            boundsBehavior: Flickable.StopAtBounds
             model: App.downloads.items
+
+            ScrollBar.vertical: ScrollBar {
+                policy: ScrollBar.AsNeeded
+                width: 8
+            }
 
             SmoothScrollBehavior {
                 anchors.fill: parent
@@ -78,20 +126,24 @@ Item {
             }
 
             delegate: GlassPanel {
-                width: ListView.view.width
-                height: 94
+                width: ListView.view.width - 8
+                height: rowBody.implicitHeight + 24
                 panelRadius: 16
                 lightweight: true
                 strong: true
 
                 RowLayout {
-                    anchors.fill: parent
+                    id: rowBody
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.top: parent.top
                     anchors.margins: 12
                     spacing: 14
 
                     Rectangle {
-                        width: 48
-                        height: 68
+                        Layout.preferredWidth: 52
+                        Layout.preferredHeight: 74
+                        Layout.alignment: Qt.AlignTop
                         radius: 9
                         color: Theme.dark ? "#13141B" : "#E5E0D5"
                         clip: true
@@ -107,16 +159,40 @@ Item {
 
                     ColumnLayout {
                         Layout.fillWidth: true
-                        spacing: 5
+                        spacing: 6
 
-                        Text {
+                        RowLayout {
                             Layout.fillWidth: true
-                            text: (modelData.title || modelData.file_name) + (modelData.quality_label ? " \u2022 " + modelData.quality_label : "")
-                            font.family: Theme.fontSans
-                            font.pixelSize: 14
-                            font.weight: Font.Bold
-                            color: Theme.text
-                            elide: Text.ElideRight
+                            spacing: 8
+
+                            Text {
+                                Layout.fillWidth: true
+                                text: modelData.title || modelData.file_name || "Download"
+                                font.family: Theme.fontSans
+                                font.pixelSize: 14
+                                font.weight: Font.Bold
+                                color: Theme.text
+                                elide: Text.ElideRight
+                            }
+
+                            Rectangle {
+                                visible: (modelData.quality_label || "") !== ""
+                                height: 22
+                                width: dlQTxt.implicitWidth + 14
+                                radius: 7
+                                color: Theme.glassStrong
+                                border.width: 1
+                                border.color: Theme.borderGold
+                                Text {
+                                    id: dlQTxt
+                                    anchors.centerIn: parent
+                                    text: modelData.quality_label || ""
+                                    font.family: Theme.fontMono
+                                    font.pixelSize: 10
+                                    font.weight: Font.Bold
+                                    color: Theme.goldBright
+                                }
+                            }
                         }
 
                         Text {
@@ -144,7 +220,7 @@ Item {
                             Rectangle {
                                 height: parent.height
                                 radius: 3
-                                width: parent.width * (modelData.progress || 0)
+                                width: parent.width * Math.max(0.0, Math.min(1.0, modelData.progress || 0))
                                 gradient: Gradient {
                                     orientation: Gradient.Horizontal
                                     GradientStop { position: 0.0; color: Theme.ctaStart }
@@ -152,41 +228,43 @@ Item {
                                 }
                             }
                         }
-                    }
 
-                    Row {
-                        spacing: 8
-                        GoldButton {
-                            visible: modelData.status === "downloading"
-                            text: "Pause"
-                            variant: "glass"
-                            compact: true
-                            onClicked: App.downloads.pause(modelData.id)
-                        }
-                        GoldButton {
-                            visible: modelData.status === "paused" || modelData.status === "failed"
-                            text: "Resume"
-                            variant: "glass"
-                            compact: true
-                            onClicked: App.downloads.resume(modelData.id)
-                        }
-                        GoldButton {
-                            visible: modelData.status === "completed"
-                            text: "\u25B6 Play Offline"
-                            compact: true
-                            onClicked: App.playOfflineFile(modelData.id)
-                        }
-                        GoldButton {
-                            text: "Reveal Folder"
-                            variant: "glass"
-                            compact: true
-                            onClicked: App.downloads.revealInExplorer(modelData.id)
-                        }
-                        GoldButton {
-                            text: "Delete"
-                            variant: "danger"
-                            compact: true
-                            onClicked: App.downloads.cancelAndDelete(modelData.id)
+                        Flow {
+                            Layout.fillWidth: true
+                            spacing: 8
+
+                            GoldButton {
+                                visible: modelData.status === "downloading"
+                                text: "Pause"
+                                variant: "glass"
+                                compact: true
+                                onClicked: App.downloads.pause(modelData.id)
+                            }
+                            GoldButton {
+                                visible: modelData.status === "paused" || modelData.status === "failed"
+                                text: "Resume"
+                                variant: "glass"
+                                compact: true
+                                onClicked: App.downloads.resume(modelData.id)
+                            }
+                            GoldButton {
+                                visible: modelData.status === "completed"
+                                text: "\u25B6 Play Offline"
+                                compact: true
+                                onClicked: App.playOfflineFile(modelData.id)
+                            }
+                            GoldButton {
+                                text: "Reveal Folder"
+                                variant: "glass"
+                                compact: true
+                                onClicked: App.downloads.revealInExplorer(modelData.id)
+                            }
+                            GoldButton {
+                                text: "Delete"
+                                variant: "danger"
+                                compact: true
+                                onClicked: App.downloads.cancelAndDelete(modelData.id)
+                            }
                         }
                     }
                 }

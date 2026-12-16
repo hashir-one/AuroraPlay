@@ -19,6 +19,19 @@ Item {
     readonly property var similarList: detail.similar_titles || []
     readonly property bool isSeries: seasonsList.length > 0 || titleObj.media_type === "series"
 
+    readonly property var activeEpisodes: {
+        if (seasonsList.length === 0) return [];
+        var s = seasonsList[Math.min(selectedSeasonIdx, seasonsList.length - 1)];
+        return s.episodes || [];
+    }
+
+    onDetailChanged: {
+        selectedSeasonIdx = 0;
+        if (detailScroll.contentItem) {
+            detailScroll.contentItem.contentY = 0;
+        }
+    }
+
     function playFile(fileObj, resumeSec, nextEp) {
         if (!fileObj || !fileObj.stream_url) return;
         var subText = fileObj.quality_label || "";
@@ -65,6 +78,7 @@ Item {
         contentWidth: availableWidth
         contentHeight: detailCol.implicitHeight + 24
         clip: true
+        ScrollBar.vertical.policy: ScrollBar.AsNeeded
 
         ColumnLayout {
             id: detailCol
@@ -83,64 +97,126 @@ Item {
                     onClicked: detailPage.goBack()
                 }
                 Item { Layout.fillWidth: true }
+                Text {
+                    visible: App.detailLoading
+                    text: "Loading metadata..."
+                    font.family: Theme.fontMono
+                    font.pixelSize: 12
+                    color: Theme.goldBright
+                }
             }
 
-            // Hero Backdrop & Details Liquid Glass Card
+            // Loading state placeholder when navigating cleanly between titles
             GlassPanel {
+                visible: App.detailLoading && !(titleObj && titleObj.title)
                 Layout.fillWidth: true
-                Layout.preferredHeight: Math.max(340, heroRow.implicitHeight + 52)
+                Layout.preferredHeight: 340
                 panelRadius: 22
                 strong: true
                 accentRim: true
 
-                Rectangle {
+                Column {
+                    anchors.centerIn: parent
+                    spacing: 10
+                    Text {
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        text: "Loading Title Details..."
+                        font.family: Theme.fontSans
+                        font.pixelSize: 18
+                        font.weight: Font.Bold
+                        color: Theme.text
+                    }
+                    Text {
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        text: "Fetching editions, stream mirrors, and subtitles"
+                        font.family: Theme.fontSans
+                        font.pixelSize: 13
+                        color: Theme.muted
+                    }
+                }
+            }
+
+            // Hero Backdrop & Details Liquid Glass Card (responsive poster & buttons)
+            GlassPanel {
+                visible: !!(titleObj && titleObj.title)
+                Layout.fillWidth: true
+                Layout.preferredHeight: Math.max(328, heroGrid.implicitHeight + 52)
+                panelRadius: 22
+                strong: true
+                accentRim: true
+
+                Item {
                     anchors.fill: parent
                     anchors.margins: 8
-                    radius: 16
-                    color: "#0C0D12"
-                    clip: true
 
-                    Image {
+                    RoundedSurface {
                         anchors.fill: parent
-                        source: App.thumbSource(titleObj.hero_image || titleObj.card_image || "")
-                        fillMode: Image.PreserveAspectCrop
-                        asynchronous: true
-                        sourceSize.width: 1280
-                        sourceSize.height: 720
-                    }
+                        cornerRadius: 14
 
-                    Rectangle {
-                        anchors.fill: parent
-                        gradient: Gradient {
-                            orientation: Gradient.Horizontal
-                            GradientStop { position: 0.0; color: Qt.rgba(0.03, 0.04, 0.06, 0.94) }
-                            GradientStop { position: 0.65; color: Qt.rgba(0.03, 0.04, 0.06, 0.80) }
-                            GradientStop { position: 1.0; color: Qt.rgba(0.03, 0.04, 0.06, 0.50) }
+                        Rectangle {
+                            anchors.fill: parent
+                            color: "#0C0D12"
+                        }
+
+                        Image {
+                            anchors.fill: parent
+                            source: App.thumbSource(titleObj.hero_image || titleObj.card_image || "")
+                            fillMode: Image.PreserveAspectCrop
+                            asynchronous: true
+                            sourceSize.width: 1280
+                            sourceSize.height: 720
+                        }
+
+                        Rectangle {
+                            anchors.fill: parent
+                            gradient: Gradient {
+                                orientation: Gradient.Horizontal
+                                GradientStop { position: 0.0; color: Qt.rgba(0.03, 0.04, 0.06, 0.94) }
+                                GradientStop { position: 0.65; color: Qt.rgba(0.03, 0.04, 0.06, 0.80) }
+                                GradientStop { position: 1.0; color: Qt.rgba(0.03, 0.04, 0.06, 0.50) }
+                            }
                         }
                     }
 
-                    RowLayout {
-                        id: heroRow
+                    GridLayout {
+                        id: heroGrid
                         anchors.fill: parent
-                        anchors.margins: 24
-                        spacing: 22
+                        anchors.margins: 22
+                        columns: detailCol.width < 720 ? 1 : 2
+                        columnSpacing: 22
+                        rowSpacing: 16
 
-                        Rectangle {
-                            width: 185
-                            height: 274
-                            radius: 14
-                            color: "#161822"
-                            clip: true
-                            border.width: 1
-                            border.color: Qt.rgba(1, 1, 1, 0.28)
+                        Item {
+                            readonly property int posterW: detailCol.width < 720 ? 140 : 185
+                            Layout.preferredWidth: posterW
+                            Layout.preferredHeight: Math.round(posterW * 1.48)
+                            Layout.alignment: detailCol.width < 720 ? Qt.AlignHCenter : Qt.AlignTop
 
-                            Image {
+                            RoundedSurface {
                                 anchors.fill: parent
-                                source: App.thumbSource(titleObj.card_image || "")
-                                fillMode: Image.PreserveAspectCrop
-                                asynchronous: true
-                                sourceSize.width: 380
-                                sourceSize.height: 560
+                                cornerRadius: 14
+
+                                Rectangle {
+                                    anchors.fill: parent
+                                    color: "#161822"
+                                }
+
+                                Image {
+                                    anchors.fill: parent
+                                    source: App.thumbSource(titleObj.card_image || "")
+                                    fillMode: Image.PreserveAspectCrop
+                                    asynchronous: true
+                                    sourceSize.width: 380
+                                    sourceSize.height: 560
+                                }
+                            }
+
+                            Rectangle {
+                                anchors.fill: parent
+                                radius: 14
+                                color: "transparent"
+                                border.width: 1
+                                border.color: Qt.rgba(1, 1, 1, 0.28)
                             }
                         }
 
@@ -148,8 +224,10 @@ Item {
                             Layout.fillWidth: true
                             spacing: 10
 
-                            Row {
+                            Flow {
+                                Layout.fillWidth: true
                                 spacing: 8
+
                                 Rectangle {
                                     height: 24
                                     width: mtTxt.implicitWidth + 14
@@ -179,7 +257,7 @@ Item {
                                 Layout.fillWidth: true
                                 text: titleObj.title || ""
                                 font.family: Theme.fontSans
-                                font.pixelSize: 30
+                                font.pixelSize: detailCol.width < 720 ? 24 : 30
                                 font.weight: Font.Black
                                 color: "#FFFFFF"
                                 wrapMode: Text.WordWrap
@@ -187,10 +265,12 @@ Item {
 
                             Text {
                                 visible: (titleObj.genres || "") !== ""
+                                Layout.fillWidth: true
                                 text: String(titleObj.genres || "")
                                 font.family: Theme.fontSans
                                 font.pixelSize: 13
                                 color: Theme.ctaStart
+                                wrapMode: Text.WordWrap
                             }
 
                             Text {
@@ -251,13 +331,26 @@ Item {
                 }
             }
 
-            // Seasons & Episodes
+            // Seasons & Virtualized Episodes ListView
             ColumnLayout {
                 visible: detailPage.seasonsList.length > 0
                 Layout.fillWidth: true
                 spacing: 12
 
-                Row {
+                RowLayout {
+                    Layout.fillWidth: true
+                    Text {
+                        text: "Episodes (" + detailPage.activeEpisodes.length + ")"
+                        font.family: Theme.fontSans
+                        font.pixelSize: 18
+                        font.weight: Font.Black
+                        color: Theme.text
+                    }
+                    Item { Layout.fillWidth: true }
+                }
+
+                Flow {
+                    Layout.fillWidth: true
                     spacing: 8
                     Repeater {
                         model: detailPage.seasonsList
@@ -265,25 +358,48 @@ Item {
                             text: "Season " + modelData.season
                             variant: detailPage.selectedSeasonIdx === index ? "gold" : "glass"
                             compact: true
-                            onClicked: detailPage.selectedSeasonIdx = index
+                            onClicked: {
+                                detailPage.selectedSeasonIdx = index;
+                                epList.contentY = 0;
+                            }
                         }
                     }
                 }
 
-                Repeater {
-                    model: {
-                        if (detailPage.seasonsList.length === 0) return [];
-                        var s = detailPage.seasonsList[Math.min(detailPage.selectedSeasonIdx, detailPage.seasonsList.length - 1)];
-                        return s.episodes || [];
+                ListView {
+                    id: epList
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: detailPage.activeEpisodes.length > 0
+                                            ? Math.min(470, detailPage.activeEpisodes.length * 94 - 8)
+                                            : 0
+                    clip: true
+                    spacing: 8
+                    cacheBuffer: 420
+                    boundsBehavior: Flickable.StopAtBounds
+                    model: detailPage.activeEpisodes
+
+                    ScrollBar.vertical: ScrollBar {
+                        policy: ScrollBar.AsNeeded
+                        width: 6
                     }
+
+                    SmoothScrollBehavior {
+                        anchors.fill: parent
+                        target: epList
+                        wheelStepPx: 140
+                    }
+
                     delegate: GlassPanel {
-                        Layout.fillWidth: true
-                        Layout.preferredHeight: 86
+                        width: ListView.view.width - (detailPage.activeEpisodes.length > 5 ? 10 : 0)
+                        height: 86
                         panelRadius: 15
                         lightweight: true
                         strong: true
 
                         readonly property var epFile: modelData.best_file || ((modelData.editions && modelData.editions.length > 0) ? modelData.editions[0] : ({}))
+                        readonly property double epPosMs: Number(modelData.resume_position_ms || 0)
+                        readonly property double epDurMs: Number(modelData.resume_duration_ms || 0)
+                        readonly property double epProg: epPosMs > 5000 ? (epDurMs > 0 ? Math.min(1.0, Math.max(0.05, epPosMs / epDurMs)) : 0.15) : 0.0
 
                         RowLayout {
                             anchors.fill: parent
@@ -291,20 +407,33 @@ Item {
                             spacing: 14
 
                             Rectangle {
-                                width: 44
-                                height: 44
+                                width: 46
+                                height: 46
                                 radius: 11
                                 gradient: Gradient {
                                     GradientStop { position: 0.0; color: Theme.ctaStart }
                                     GradientStop { position: 1.0; color: Theme.ctaEnd }
                                 }
-                                Text {
+                                Column {
                                     anchors.centerIn: parent
-                                    text: "E" + modelData.episode
-                                    font.family: Theme.fontMono
-                                    font.pixelSize: 13
-                                    font.weight: Font.Bold
-                                    color: Theme.ctaInk
+                                    spacing: 0
+                                    Text {
+                                        anchors.horizontalCenter: parent.horizontalCenter
+                                        text: "S" + String(detailPage.selectedSeasonIdx + 1)
+                                        font.family: Theme.fontMono
+                                        font.pixelSize: 9
+                                        font.weight: Font.Bold
+                                        color: Theme.ctaInk
+                                        opacity: 0.78
+                                    }
+                                    Text {
+                                        anchors.horizontalCenter: parent.horizontalCenter
+                                        text: "E" + modelData.episode
+                                        font.family: Theme.fontMono
+                                        font.pixelSize: 13
+                                        font.weight: Font.Black
+                                        color: Theme.ctaInk
+                                    }
                                 }
                             }
 
@@ -339,17 +468,41 @@ Item {
                             }
 
                             GoldButton {
-                                text: "Play"
+                                text: epProg > 0 ? "Resume" : "Play"
                                 iconGlyph: "\u25B6"
                                 compact: true
                                 onClicked: detailPage.playFile(epFile, (modelData.resume_position_ms || 0) / 1000.0, ({}))
+                            }
+                        }
+
+                        // Subtle bottom resume filament for partially watched episodes
+                        Rectangle {
+                            visible: epProg > 0
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.bottom: parent.bottom
+                            anchors.leftMargin: 12
+                            anchors.rightMargin: 12
+                            anchors.bottomMargin: 4
+                            height: 3
+                            radius: 1.5
+                            color: Theme.borderSoft
+                            Rectangle {
+                                height: parent.height
+                                radius: 1.5
+                                width: parent.width * epProg
+                                gradient: Gradient {
+                                    orientation: Gradient.Horizontal
+                                    GradientStop { position: 0.0; color: Theme.ctaStart }
+                                    GradientStop { position: 1.0; color: Theme.ctaEnd }
+                                }
                             }
                         }
                     }
                 }
             }
 
-            // Available Movie Editions
+            // Virtualized Responsive 2-Column Editions Grid
             ColumnLayout {
                 visible: detailPage.seasonsList.length === 0 && detailPage.filesList.length > 0
                 Layout.fillWidth: true
@@ -363,114 +516,125 @@ Item {
                     color: Theme.text
                 }
 
-                Repeater {
+                GridView {
+                    id: edGrid
+                    Layout.fillWidth: true
+                    readonly property int colsCount: detailCol.width >= 820 ? 2 : 1
+                    readonly property int rowsCount: Math.max(1, Math.ceil(detailPage.filesList.length / colsCount))
+                    Layout.preferredHeight: detailPage.filesList.length > 0
+                                            ? Math.min(392, rowsCount * 98)
+                                            : 0
+                    clip: true
+                    cellWidth: Math.max(280, Math.floor((width - 8) / colsCount))
+                    cellHeight: 98
+                    boundsBehavior: Flickable.StopAtBounds
                     model: detailPage.filesList
-                    delegate: GlassPanel {
-                        Layout.fillWidth: true
-                        Layout.preferredHeight: 68
-                        panelRadius: 15
-                        lightweight: true
-                        strong: true
-                        accentRim: index === 0
 
-                        RowLayout {
+                    ScrollBar.vertical: ScrollBar {
+                        policy: ScrollBar.AsNeeded
+                        width: 6
+                    }
+
+                    SmoothScrollBehavior {
+                        anchors.fill: parent
+                        target: edGrid
+                        wheelStepPx: 140
+                    }
+
+                    delegate: Item {
+                        width: edGrid.cellWidth
+                        height: edGrid.cellHeight
+
+                        GlassPanel {
                             anchors.fill: parent
-                            anchors.margins: 12
-                            spacing: 12
+                            anchors.margins: 4
+                            panelRadius: 15
+                            lightweight: true
+                            strong: true
+                            accentRim: index === 0
 
-                            Rectangle {
-                                height: 28
-                                width: edQTxt.implicitWidth + 18
-                                radius: 9
-                                gradient: Gradient {
-                                    GradientStop { position: 0.0; color: Theme.ctaStart }
-                                    GradientStop { position: 1.0; color: Theme.ctaEnd }
-                                }
-                                Text {
-                                    id: edQTxt
-                                    anchors.centerIn: parent
-                                    text: modelData.quality_label || modelData.resolution || "Stream"
-                                    font.family: Theme.fontMono
-                                    font.pixelSize: 11
-                                    font.weight: Font.Bold
-                                    color: Theme.ctaInk
-                                }
-                            }
+                            ColumnLayout {
+                                anchors.fill: parent
+                                anchors.margins: 11
+                                spacing: 7
 
-                            Column {
-                                Layout.fillWidth: true
-                                spacing: 2
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 8
+
+                                    Rectangle {
+                                        height: 24
+                                        width: edQTxt.implicitWidth + 16
+                                        radius: 8
+                                        gradient: Gradient {
+                                            GradientStop { position: 0.0; color: Theme.ctaStart }
+                                            GradientStop { position: 1.0; color: Theme.ctaEnd }
+                                        }
+                                        Text {
+                                            id: edQTxt
+                                            anchors.centerIn: parent
+                                            text: modelData.quality_label || modelData.resolution || "Stream"
+                                            font.family: Theme.fontMono
+                                            font.pixelSize: 11
+                                            font.weight: Font.Bold
+                                            color: Theme.ctaInk
+                                        }
+                                    }
+
+                                    Text {
+                                        Layout.fillWidth: true
+                                        text: App.formatBytes(modelData.size || 0) + (modelData.duration_sec > 0 ? " \u2022 " + App.formatDuration(modelData.duration_sec) : "")
+                                        font.family: Theme.fontMono
+                                        font.pixelSize: 11
+                                        color: Theme.muted
+                                        elide: Text.ElideRight
+                                    }
+
+                                    GoldButton {
+                                        visible: App.vlc.available
+                                        text: "VLC"
+                                        variant: "glass"
+                                        compact: true
+                                        onClicked: App.openUrlInVlc(modelData.stream_url, titleObj.title)
+                                    }
+
+                                    GoldButton {
+                                        text: "\u2193"
+                                        variant: "glass"
+                                        compact: true
+                                        onClicked: App.enqueueDownload(titleObj.id, modelData.msg_id, titleObj.title, modelData.file_name, modelData.quality_label, titleObj.card_image, modelData.download_url)
+                                    }
+
+                                    GoldButton {
+                                        text: "Play"
+                                        iconGlyph: "\u25B6"
+                                        compact: true
+                                        onClicked: detailPage.playFile(modelData, 0.0, ({}))
+                                    }
+                                }
+
                                 Text {
-                                    width: parent.width
+                                    Layout.fillWidth: true
                                     text: modelData.file_name || ""
                                     font.family: Theme.fontSans
-                                    font.pixelSize: 13
-                                    font.weight: Font.DemiBold
-                                    color: Theme.text
-                                    elide: Text.ElideRight
-                                }
-                                Text {
-                                    text: App.formatBytes(modelData.size || 0) + (modelData.duration_sec > 0 ? " \u2022 " + App.formatDuration(modelData.duration_sec) : "")
-                                    font.family: Theme.fontMono
                                     font.pixelSize: 12
-                                    color: Theme.muted
+                                    font.weight: Font.Medium
+                                    color: Theme.textSub
+                                    elide: Text.ElideMiddle
                                 }
-                            }
-
-                            GoldButton {
-                                visible: App.vlc.available
-                                text: "VLC"
-                                variant: "glass"
-                                compact: true
-                                onClicked: App.openUrlInVlc(modelData.stream_url, titleObj.title)
-                            }
-
-                            GoldButton {
-                                text: "Download"
-                                iconGlyph: "\u2193"
-                                variant: "glass"
-                                compact: true
-                                onClicked: App.enqueueDownload(titleObj.id, modelData.msg_id, titleObj.title, modelData.file_name, modelData.quality_label, titleObj.card_image, modelData.download_url)
-                            }
-
-                            GoldButton {
-                                text: "Play"
-                                iconGlyph: "\u25B6"
-                                compact: true
-                                onClicked: detailPage.playFile(modelData, 0.0, ({}))
                             }
                         }
                     }
                 }
             }
 
-            // More Like This
-            ColumnLayout {
-                visible: detailPage.similarList.length > 0
-                Layout.fillWidth: true
-                spacing: 12
-
-                Text {
-                    text: "More Like This"
-                    font.family: Theme.fontSans
-                    font.pixelSize: 18
-                    font.weight: Font.Black
-                    color: Theme.text
-                }
-
-                ListView {
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: 322
-                    orientation: ListView.Horizontal
-                    spacing: 14
-                    clip: true
-                    cacheBuffer: 960
-                    model: detailPage.similarList
-                    delegate: PosterCard {
-                        itemData: modelData
-                        onOpenDetail: function(t) { detailPage.openTitle(t); }
-                        onQuickPlay: function(t) { detailPage.openTitle(t); }
-                    }
+            // More Like This with functional Quick Play & horizontal steppers
+            HorizontalShelf {
+                title: "More Like This"
+                items: detailPage.similarList
+                onOpenTitle: function(t) { detailPage.openTitle(t); }
+                onQuickPlay: function(t) {
+                    if (!App.playTitleQuick(t)) detailPage.openTitle(t);
                 }
             }
 

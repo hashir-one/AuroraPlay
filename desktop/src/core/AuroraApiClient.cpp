@@ -321,7 +321,9 @@ void AuroraApiClient::fetchHome() {
 }
 
 void AuroraApiClient::searchCatalog(const QString& query, const QString& mediaType, const QString& genre, int limit, int offset) {
-    const QString base = m_config ? m_config->serverUrl() : QStringLiteral("https://oracle.hxdev.in");
+    const QString base = !m_baseUrlOverride.isEmpty()
+                             ? m_baseUrlOverride
+                             : (m_config ? m_config->serverUrl() : QStringLiteral("https://oracle.hxdev.in"));
     QUrlQuery q;
     if (!query.trimmed().isEmpty()) q.addQueryItem(QStringLiteral("q"), query.trimmed());
     if (!mediaType.trimmed().isEmpty()) q.addQueryItem(QStringLiteral("type"), mediaType.trimmed());
@@ -329,8 +331,19 @@ void AuroraApiClient::searchCatalog(const QString& query, const QString& mediaTy
     q.addQueryItem(QStringLiteral("limit"), QString::number(qMax(1, limit)));
     q.addQueryItem(QStringLiteral("offset"), QString::number(qMax(0, offset)));
     const QString path = QStringLiteral("/api/app/catalog?") + q.toString(QUrl::FullyEncoded);
+    const quint64 seq = ++m_catalogReqSeq;
+    if (offset == 0 && m_activeCatalogReply) {
+        m_activeCatalogReply->abort();
+    }
     QNetworkReply* reply = m_nam.get(makeRequest(path));
-    connect(reply, &QNetworkReply::finished, this, [this, reply, base, offset]() {
+    if (offset == 0) {
+        m_activeCatalogReply = reply;
+    }
+    connect(reply, &QNetworkReply::finished, this, [this, reply, base, offset, seq]() {
+        if (seq != m_catalogReqSeq) {
+            reply->deleteLater();
+            return;
+        }
         const QByteArray body = reply->readAll();
         const QJsonDocument doc = QJsonDocument::fromJson(body);
         if (reply->error() != QNetworkReply::NoError || !doc.isObject()) {
@@ -344,10 +357,59 @@ void AuroraApiClient::searchCatalog(const QString& query, const QString& mediaTy
     });
 }
 
+void AuroraApiClient::quickSearchCatalog(const QString& query, int limit) {
+    const QString base = !m_baseUrlOverride.isEmpty()
+                             ? m_baseUrlOverride
+                             : (m_config ? m_config->serverUrl() : QStringLiteral("https://oracle.hxdev.in"));
+    const QString trimmed = query.trimmed();
+    const quint64 seq = ++m_quickSearchReqSeq;
+    if (m_activeQuickSearchReply) {
+        m_activeQuickSearchReply->abort();
+    }
+    if (trimmed.isEmpty()) {
+        emit quickSearchReceived({}, 0, QString());
+        return;
+    }
+    QUrlQuery q;
+    q.addQueryItem(QStringLiteral("q"), trimmed);
+    q.addQueryItem(QStringLiteral("limit"), QString::number(qBound(1, limit, 60)));
+    q.addQueryItem(QStringLiteral("offset"), QStringLiteral("0"));
+    const QString path = QStringLiteral("/api/app/catalog?") + q.toString(QUrl::FullyEncoded);
+    QNetworkReply* reply = m_nam.get(makeRequest(path));
+    m_activeQuickSearchReply = reply;
+    connect(reply, &QNetworkReply::finished, this, [this, reply, base, seq]() {
+        if (seq != m_quickSearchReqSeq) {
+            reply->deleteLater();
+            return;
+        }
+        const QByteArray body = reply->readAll();
+        const QJsonDocument doc = QJsonDocument::fromJson(body);
+        if (reply->error() != QNetworkReply::NoError || !doc.isObject()) {
+            emit quickSearchReceived({}, 0, extractError(body, reply));
+            reply->deleteLater();
+            return;
+        }
+        const QJsonObject obj = doc.object();
+        emit quickSearchReceived(normalizeTitleArray(obj.value(QStringLiteral("items")).toArray(), base), obj.value(QStringLiteral("total")).toInt(), QString());
+        reply->deleteLater();
+    });
+}
+
 void AuroraApiClient::fetchTitleDetail(qint64 titleId) {
-    const QString base = m_config ? m_config->serverUrl() : QStringLiteral("https://oracle.hxdev.in");
+    const QString base = !m_baseUrlOverride.isEmpty()
+                             ? m_baseUrlOverride
+                             : (m_config ? m_config->serverUrl() : QStringLiteral("https://oracle.hxdev.in"));
+    const quint64 seq = ++m_detailReqSeq;
+    if (m_activeDetailReply) {
+        m_activeDetailReply->abort();
+    }
     QNetworkReply* reply = m_nam.get(makeRequest(QStringLiteral("/api/app/title/%1").arg(titleId)));
-    connect(reply, &QNetworkReply::finished, this, [this, reply, base, titleId]() {
+    m_activeDetailReply = reply;
+    connect(reply, &QNetworkReply::finished, this, [this, reply, base, titleId, seq]() {
+        if (seq != m_detailReqSeq) {
+            reply->deleteLater();
+            return;
+        }
         const QByteArray body = reply->readAll();
         if (reply->error() != QNetworkReply::NoError) {
             emit titleDetailReceived(titleId, {}, extractError(body, reply));

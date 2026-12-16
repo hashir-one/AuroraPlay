@@ -1,23 +1,30 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none">
   <defs>
-    <linearGradient id="bg" x1="16" y1="12" x2="112" y2="116" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#FBE8A6"/>
-      <stop offset="50%" stop-color="#DFC053"/>
+    <linearGradient id="tileBg" x1="16" y1="10" x2="112" y2="118" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1A1E28"/>
+      <stop offset="55%" stop-color="#0C0F16"/>
+      <stop offset="100%" stop-color="#05060A"/>
+    </linearGradient>
+    <linearGradient id="goldRim" x1="12" y1="10" x2="116" y2="118" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFF7D6" stop-opacity="0.82"/>
+      <stop offset="50%" stop-color="#D4AF37" stop-opacity="0.58"/>
+      <stop offset="100%" stop-color="#825D0D" stop-opacity="0.65"/>
+    </linearGradient>
+    <linearGradient id="auroraTop" x1="28" y1="24" x2="96" y2="62" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="55%" stop-color="#34D399"/>
+      <stop offset="100%" stop-color="#F6DF8A"/>
+    </linearGradient>
+    <linearGradient id="goldWing" x1="32" y1="42" x2="96" y2="96" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFF7D6"/>
+      <stop offset="55%" stop-color="#E6C35A"/>
       <stop offset="100%" stop-color="#B5891D"/>
     </linearGradient>
-    <linearGradient id="ribbonTop" x1="30" y1="30" x2="98" y2="56" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#FFF7D6"/>
-      <stop offset="100%" stop-color="#E2BC48"/>
-    </linearGradient>
-    <linearGradient id="ribbonLow" x1="30" y1="74" x2="98" y2="100" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#1A1508"/>
-      <stop offset="100%" stop-color="#3E2D08"/>
-    </linearGradient>
   </defs>
-  <rect x="8" y="8" width="112" height="112" rx="30" fill="url(#bg)"/>
-  <rect x="8.5" y="8.5" width="111" height="111" rx="29.5" stroke="#FFFFFF" stroke-opacity="0.72" stroke-width="1.5"/>
-  <path d="M32 34C54 20 80 30 100 56C82 47 58 42 40 49Z" fill="url(#ribbonTop)"/>
-  <path d="M40 36L98 64L40 92C46 75 46 53 40 36Z" fill="#141005"/>
-  <path d="M32 94C54 108 80 98 100 72C82 81 58 86 40 79Z" fill="url(#ribbonLow)" opacity="0.28"/>
-  <path d="M49 48L82 64L49 80Z" fill="#FBE8A6"/>
+  <rect x="6" y="6" width="116" height="116" rx="29" fill="url(#tileBg)"/>
+  <rect x="7" y="7" width="114" height="114" rx="28" stroke="url(#goldRim)" stroke-width="2"/>
+  <path d="M35 30C53 19 79 29 97 56C81 48 59 42 41 47Z" fill="url(#auroraTop)"/>
+  <path d="M40 38L96 64L40 94C46 76 46 54 40 38Z" fill="url(#goldWing)"/>
+  <path d="M48 50L75 64L48 78Z" fill="#090B10"/>
+  <path d="M40 38L96 64L89 64L41.5 41.5Z" fill="#FFFFFF" fill-opacity="0.30"/>
 </svg>

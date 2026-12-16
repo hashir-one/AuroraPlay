@@ -30,6 +30,8 @@ class AppController : public QObject {
 
     Q_PROPERTY(bool signupEnabled READ signupEnabled NOTIFY serverInfoChanged)
     Q_PROPERTY(bool liveTvEnabled READ liveTvEnabled NOTIFY homeDataChanged)
+    Q_PROPERTY(bool musicEnabled READ musicEnabled NOTIFY serverInfoChanged)
+    Q_PROPERTY(QString musicWebUrl READ musicWebUrl NOTIFY serverInfoChanged)
     Q_PROPERTY(int clusterWorkers READ clusterWorkers NOTIFY homeDataChanged)
     Q_PROPERTY(QStringList clusterNodes READ clusterNodes NOTIFY homeDataChanged)
 
@@ -37,6 +39,7 @@ class AppController : public QObject {
     Q_PROPERTY(QString authError READ authError NOTIFY authErrorChanged)
     Q_PROPERTY(bool homeLoading READ homeLoading NOTIFY busyChanged)
     Q_PROPERTY(bool catalogLoading READ catalogLoading NOTIFY busyChanged)
+    Q_PROPERTY(bool quickSearchLoading READ quickSearchLoading NOTIFY busyChanged)
     Q_PROPERTY(bool detailLoading READ detailLoading NOTIFY busyChanged)
     Q_PROPERTY(bool liveLoading READ liveLoading NOTIFY busyChanged)
     Q_PROPERTY(bool syncingCatalog READ syncingCatalog NOTIFY busyChanged)
@@ -52,6 +55,8 @@ class AppController : public QObject {
 
     Q_PROPERTY(QVariantList catalogItems READ catalogItems NOTIFY catalogDataChanged)
     Q_PROPERTY(int catalogTotal READ catalogTotal NOTIFY catalogDataChanged)
+    Q_PROPERTY(QVariantList quickSearchItems READ quickSearchItems NOTIFY quickSearchDataChanged)
+    Q_PROPERTY(int quickSearchTotal READ quickSearchTotal NOTIFY quickSearchDataChanged)
     Q_PROPERTY(QVariantMap currentDetail READ currentDetail NOTIFY detailDataChanged)
 
     Q_PROPERTY(QVariantList profiles READ profiles NOTIFY profilesDataChanged)
@@ -95,6 +100,8 @@ public:
 
     bool signupEnabled() const { return m_signupEnabled; }
     bool liveTvEnabled() const { return m_liveTvEnabled; }
+    bool musicEnabled() const { return m_musicEnabled; }
+    QString musicWebUrl() const { return m_musicWebUrl; }
     int clusterWorkers() const { return m_clusterWorkers; }
     QStringList clusterNodes() const { return m_clusterNodes; }
 
@@ -102,6 +109,7 @@ public:
     QString authError() const { return m_authError; }
     bool homeLoading() const { return m_homeLoading; }
     bool catalogLoading() const { return m_catalogLoading; }
+    bool quickSearchLoading() const { return m_quickSearchLoading; }
     bool detailLoading() const { return m_detailLoading; }
     bool liveLoading() const { return m_liveLoading; }
     bool syncingCatalog() const { return m_syncingCatalog; }
@@ -117,6 +125,8 @@ public:
 
     QVariantList catalogItems() const { return m_catalogItems; }
     int catalogTotal() const { return m_catalogTotal; }
+    QVariantList quickSearchItems() const { return m_quickSearchItems; }
+    int quickSearchTotal() const { return m_quickSearchTotal; }
     QVariantMap currentDetail() const { return m_currentDetail; }
 
     QVariantList profiles() const { return m_profiles; }
@@ -159,7 +169,10 @@ public:
 
     Q_INVOKABLE void refreshHome();
     Q_INVOKABLE void searchCatalog(const QString& query, const QString& mediaType = QString(), const QString& genre = QString(), int limit = 60, int offset = 0, bool append = false);
+    Q_INVOKABLE void quickSearch(const QString& query, int limit = 24);
+    Q_INVOKABLE void clearQuickSearch();
     Q_INVOKABLE void openTitleDetail(qint64 titleId);
+    Q_INVOKABLE bool playTitleQuick(const QVariantMap& titleObj);
     Q_INVOKABLE void toggleWatchlist(qint64 titleId, bool currentlyInList);
     Q_INVOKABLE void removeContinueWatching(qint64 titleId);
 
@@ -184,6 +197,8 @@ public:
     Q_INVOKABLE QString formatBytes(double bytes) const;
     Q_INVOKABLE QString formatDuration(double seconds) const;
     Q_INVOKABLE void showToast(const QString& message);
+    Q_INVOKABLE void applyServerInfo(const QVariantMap& info);
+    Q_INVOKABLE void openMusicPlatform();
     Q_INVOKABLE void openExternalUrl(const QString& url) const;
     Q_INVOKABLE QString urlToLocalPath(const QUrl& url) const;
 
@@ -196,6 +211,7 @@ signals:
     void toastChanged();
     void homeDataChanged();
     void catalogDataChanged();
+    void quickSearchDataChanged();
     void detailDataChanged();
     void profilesDataChanged();
     void liveFiltersDataChanged();
@@ -220,6 +236,8 @@ private:
     bool m_allowAutoSelectProfile = true;
     bool m_signupEnabled = true;
     bool m_liveTvEnabled = true;
+    bool m_musicEnabled = true;
+    QString m_musicWebUrl = QStringLiteral("https://play.hxdev.in/music/");
     int m_clusterWorkers = 0;
     QStringList m_clusterNodes;
 
@@ -227,6 +245,7 @@ private:
     QString m_authError;
     bool m_homeLoading = false;
     bool m_catalogLoading = false;
+    bool m_quickSearchLoading = false;
     bool m_detailLoading = false;
     bool m_liveLoading = false;
     bool m_syncingCatalog = false;
@@ -243,6 +262,10 @@ private:
     QVariantList m_catalogItems;
     int m_catalogTotal = 0;
     bool m_catalogAppend = false;
+
+    QVariantList m_quickSearchItems;
+    int m_quickSearchTotal = 0;
+    qint64 m_pendingDetailId = 0;
 
     QVariantMap m_currentDetail;
 

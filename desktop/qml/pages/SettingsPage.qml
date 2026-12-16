@@ -47,9 +47,9 @@ Item {
 
         ColumnLayout {
             id: settingsCol
-            width: Math.min(860, Math.max(320, settingsScroll.availableWidth - 48))
+            width: Math.min(980, Math.max(320, settingsScroll.availableWidth - 48))
             x: Math.max(24, Math.round((settingsScroll.availableWidth - width) / 2))
-            spacing: 18
+            spacing: 16
 
             Item { Layout.preferredHeight: 6 }
 
@@ -116,51 +116,65 @@ Item {
                     anchors.margins: 18
                     spacing: 16
 
-                    RowLayout {
+                    Flow {
                         Layout.fillWidth: true
                         spacing: 14
 
-                        ProfileAvatarBadge {
-                            badgeSize: 58
-                            avatarId: App.activeProfile.avatar_id || "gold_crown"
-                            isKids: !!App.activeProfile.is_kids
-                            profileName: App.activeProfile.name || App.displayName || "A"
-                            highlighted: true
-                        }
+                        Row {
+                            spacing: 14
+                            width: Math.max(260, passportCol.width - 280)
 
-                        Column {
-                            Layout.fillWidth: true
-                            spacing: 3
-                            Text {
-                                text: (App.activeProfile.name || App.displayName || App.username || "Owner")
-                                font.family: Theme.fontSans
-                                font.pixelSize: 18
-                                font.weight: Font.Black
-                                color: Theme.text
+                            ProfileAvatarBadge {
+                                badgeSize: 58
+                                avatarId: App.activeProfile.avatar_id || "gold_crown"
+                                isKids: !!App.activeProfile.is_kids
+                                profileName: App.activeProfile.name || App.displayName || "A"
+                                highlighted: true
+                                anchors.verticalCenter: parent.verticalCenter
                             }
-                            Text {
-                                text: (App.username
-                                       ? ((App.username.indexOf(":") >= 0 || App.username.indexOf("@") === 0) ? App.username : ("@" + App.username))
-                                       : "Owner Access Key") +
-                                      (App.activeProfile.is_kids ? " \u2022 Kids Safe" : " \u2022 Private Viewer")
-                                font.family: Theme.fontSans
-                                font.pixelSize: 12
-                                color: Theme.muted
+
+                            Column {
+                                width: Math.max(160, parent.width - 74)
+                                anchors.verticalCenter: parent.verticalCenter
+                                spacing: 3
+                                Text {
+                                    width: parent.width
+                                    text: (App.activeProfile.name || App.displayName || App.username || "Owner")
+                                    font.family: Theme.fontSans
+                                    font.pixelSize: 18
+                                    font.weight: Font.Black
+                                    color: Theme.text
+                                    elide: Text.ElideRight
+                                }
+                                Text {
+                                    width: parent.width
+                                    text: (App.username
+                                           ? ((App.username.indexOf(":") >= 0 || App.username.indexOf("@") === 0) ? App.username : ("@" + App.username))
+                                           : "Owner Access Key") +
+                                          (App.activeProfile.is_kids ? " \u2022 Kids Safe" : " \u2022 Private Viewer")
+                                    font.family: Theme.fontSans
+                                    font.pixelSize: 12
+                                    color: Theme.muted
+                                    elide: Text.ElideRight
+                                }
                             }
                         }
 
-                        GoldButton {
-                            text: "Switch Profile"
-                            variant: "glass"
-                            compact: true
-                            onClicked: App.switchProfileRequest()
-                        }
+                        Row {
+                            spacing: 10
+                            GoldButton {
+                                text: "Switch Profile"
+                                variant: "glass"
+                                compact: true
+                                onClicked: App.switchProfileRequest()
+                            }
 
-                        GoldButton {
-                            text: App.syncingCatalog ? "Syncing..." : "Sync Catalog"
-                            compact: true
-                            enabledBtn: !App.syncingCatalog
-                            onClicked: App.syncCatalogFromServer()
+                            GoldButton {
+                                text: App.syncingCatalog ? "Syncing..." : "Sync Catalog"
+                                compact: true
+                                enabledBtn: !App.syncingCatalog
+                                onClicked: App.syncCatalogFromServer()
+                            }
                         }
                     }
 
@@ -270,221 +284,249 @@ Item {
                 }
             }
 
-            // Glass Theme Switcher
-            GlassPanel {
+            // Balanced 2-Column Preferences Studio Grid
+            GridLayout {
                 Layout.fillWidth: true
-                Layout.preferredHeight: 104
-                panelRadius: 18
-                strong: true
+                columns: settingsCol.width >= 740 ? 2 : 1
+                columnSpacing: 14
+                rowSpacing: 14
 
-                RowLayout {
-                    anchors.fill: parent
-                    anchors.margins: 18
-                    spacing: 16
+                // Card 1: Glass Theme Switcher with Swatches
+                GlassPanel {
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    Layout.preferredHeight: Math.max(132, themeCol.implicitHeight + 32)
+                    panelRadius: 18
+                    strong: true
 
-                    Column {
-                        Layout.fillWidth: true
-                        spacing: 4
-                        Text {
-                            text: "Liquid Glass Appearance"
-                            font.family: Theme.fontSans
-                            font.pixelSize: 15
-                            font.weight: Font.Bold
-                            color: Theme.text
+                    ColumnLayout {
+                        id: themeCol
+                        anchors.fill: parent
+                        anchors.margins: 16
+                        spacing: 10
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Column {
+                                Layout.fillWidth: true
+                                spacing: 2
+                                Text {
+                                    text: "Liquid Glass Appearance"
+                                    font.family: Theme.fontSans
+                                    font.pixelSize: 15
+                                    font.weight: Font.Bold
+                                    color: Theme.text
+                                }
+                                Text {
+                                    width: parent.width
+                                    wrapMode: Text.WordWrap
+                                    text: "Choose Frosted Pearl Ivory or Smoked Obsidian."
+                                    font.family: Theme.fontSans
+                                    font.pixelSize: 12
+                                    color: Theme.muted
+                                }
+                            }
+                            Row {
+                                spacing: 5
+                                Rectangle { width: 14; height: 14; radius: 7; color: "#F4F1EA"; border.width: 1; border.color: !App.isDark ? Theme.ctaEnd : Theme.borderSoft }
+                                Rectangle { width: 14; height: 14; radius: 7; color: "#0B0D14"; border.width: 1; border.color: App.isDark ? Theme.ctaStart : Theme.borderSoft }
+                            }
                         }
-                        Text {
-                            text: "Switch cleanly between Frosted Pearl Ivory and Smoked Obsidian."
-                            font.family: Theme.fontSans
-                            font.pixelSize: 12
-                            color: Theme.muted
+
+                        Item { Layout.fillHeight: true }
+
+                        Flow {
+                            Layout.fillWidth: true
+                            spacing: 8
+                            GoldButton {
+                                text: "Frosted Pearl Ivory"
+                                variant: !App.isDark ? "gold" : "glass"
+                                compact: true
+                                onClicked: App.setThemeMode("light")
+                            }
+                            GoldButton {
+                                text: "Smoked Obsidian"
+                                variant: App.isDark ? "gold" : "glass"
+                                compact: true
+                                onClicked: App.setThemeMode("dark")
+                            }
                         }
-                    }
-
-                    GoldButton {
-                        text: "Frosted Pearl Ivory"
-                        variant: !App.isDark ? "gold" : "glass"
-                        compact: true
-                        onClicked: App.setThemeMode("light")
-                    }
-
-                    GoldButton {
-                        text: "Smoked Obsidian"
-                        variant: App.isDark ? "gold" : "glass"
-                        compact: true
-                        onClicked: App.setThemeMode("dark")
                     }
                 }
-            }
 
-            // Playback Engine & Proxy
-            GlassPanel {
-                Layout.fillWidth: true
-                Layout.preferredHeight: 142
-                panelRadius: 18
-                strong: true
+                // Card 2: Playback Engine & Failover Proxy
+                GlassPanel {
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    Layout.preferredHeight: Math.max(132, engCol.implicitHeight + 32)
+                    panelRadius: 18
+                    strong: true
 
-                ColumnLayout {
-                    anchors.fill: parent
-                    anchors.margins: 18
-                    spacing: 10
+                    ColumnLayout {
+                        id: engCol
+                        anchors.fill: parent
+                        anchors.margins: 16
+                        spacing: 10
 
-                    RowLayout {
-                        Layout.fillWidth: true
                         Column {
                             Layout.fillWidth: true
-                            spacing: 3
+                            spacing: 2
                             Text {
-                                text: "Playback Engine (Option A)"
+                                text: "Playback Engine"
                                 font.family: Theme.fontSans
                                 font.pixelSize: 15
                                 font.weight: Font.Bold
                                 color: Theme.text
                             }
                             Text {
-                                text: App.vlc.available
-                                      ? ("External VLC detected: " + App.vlc.vlcPath)
-                                      : "External VLC not detected; embedded libmpv handles all formats."
+                                width: parent.width
+                                text: "Failover Proxy 127.0.0.1:" + App.proxy.port + " \u2022 " + App.clusterNodes.length + " mirror node(s)"
+                                font.family: Theme.fontMono
+                                font.pixelSize: 11
+                                color: Theme.goldBright
+                                elide: Text.ElideRight
+                            }
+                        }
+
+                        Item { Layout.fillHeight: true }
+
+                        Flow {
+                            Layout.fillWidth: true
+                            spacing: 8
+                            GoldButton {
+                                text: "Embedded libmpv"
+                                variant: App.playerEngine === "mpv" ? "gold" : "glass"
+                                compact: true
+                                onClicked: App.setPlayerEngine("mpv")
+                            }
+                            GoldButton {
+                                text: "Always VLC"
+                                variant: App.playerEngine === "vlc" ? "gold" : "glass"
+                                compact: true
+                                enabledBtn: App.vlc.available
+                                onClicked: App.setPlayerEngine("vlc")
+                            }
+                        }
+                    }
+                }
+
+                // Card 3: Offline Downloads Path
+                GlassPanel {
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    Layout.preferredHeight: Math.max(122, dlFolderCol.implicitHeight + 32)
+                    panelRadius: 18
+                    strong: true
+
+                    ColumnLayout {
+                        id: dlFolderCol
+                        anchors.fill: parent
+                        anchors.margins: 16
+                        spacing: 10
+
+                        Column {
+                            Layout.fillWidth: true
+                            spacing: 3
+                            Text {
+                                text: "Offline Download Folder"
+                                font.family: Theme.fontSans
+                                font.pixelSize: 15
+                                font.weight: Font.Bold
+                                color: Theme.text
+                            }
+                            Text {
+                                width: parent.width
+                                text: App.downloadDir
                                 font.family: Theme.fontMono
                                 font.pixelSize: 11
                                 color: Theme.muted
                                 elide: Text.ElideMiddle
-                                width: parent.width
                             }
                         }
 
-                        GoldButton {
-                            text: "Embedded libmpv"
-                            variant: App.playerEngine === "mpv" ? "gold" : "glass"
-                            compact: true
-                            onClicked: App.setPlayerEngine("mpv")
-                        }
+                        Item { Layout.fillHeight: true }
 
-                        GoldButton {
-                            text: "Always VLC"
-                            variant: App.playerEngine === "vlc" ? "gold" : "glass"
-                            compact: true
-                            enabledBtn: App.vlc.available
-                            onClicked: App.setPlayerEngine("vlc")
+                        Row {
+                            spacing: 8
+                            GoldButton {
+                                text: "Browse Folder"
+                                variant: "glass"
+                                compact: true
+                                onClicked: dlFolderDialog.open()
+                            }
                         }
-                    }
-
-                    Text {
-                        text: "Local Failover Proxy: http://127.0.0.1:" + App.proxy.port +
-                              " \u2022 Active Mirrors: " + App.clusterNodes.length + " node(s)"
-                        font.family: Theme.fontMono
-                        font.pixelSize: 12
-                        color: Theme.goldBright
                     }
                 }
-            }
 
-            // Offline Downloads Path
-            GlassPanel {
-                Layout.fillWidth: true
-                Layout.preferredHeight: 92
-                panelRadius: 18
-                strong: true
+                // Card 4: Desktop OTA Updates
+                GlassPanel {
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    Layout.preferredHeight: Math.max(122, updCol.implicitHeight + 32)
+                    panelRadius: 18
+                    strong: true
 
-                RowLayout {
-                    anchors.fill: parent
-                    anchors.margins: 18
-                    spacing: 12
+                    ColumnLayout {
+                        id: updCol
+                        anchors.fill: parent
+                        anchors.margins: 16
+                        spacing: 10
 
-                    Column {
-                        Layout.fillWidth: true
-                        spacing: 3
-                        Text {
-                            text: "Offline Download Folder"
-                            font.family: Theme.fontSans
-                            font.pixelSize: 15
-                            font.weight: Font.Bold
-                            color: Theme.text
-                        }
-                        Text {
-                            text: App.downloadDir
-                            font.family: Theme.fontMono
-                            font.pixelSize: 12
-                            color: Theme.muted
-                            elide: Text.ElideMiddle
-                            width: parent.width
-                        }
-                    }
-
-                    GoldButton {
-                        text: "Browse"
-                        variant: "glass"
-                        compact: true
-                        onClicked: dlFolderDialog.open()
-                    }
-                }
-            }
-
-            // Desktop OTA Updates (oracle.hxdev.in /api/app/info)
-            GlassPanel {
-                Layout.fillWidth: true
-                Layout.preferredHeight: updCol.implicitHeight + 36
-                panelRadius: 18
-                strong: true
-
-                ColumnLayout {
-                    id: updCol
-                    anchors.fill: parent
-                    anchors.margins: 18
-                    spacing: 10
-
-                    RowLayout {
-                        Layout.fillWidth: true
                         Column {
                             Layout.fillWidth: true
-                            spacing: 3
+                            spacing: 2
                             Text {
-                                text: "AuroraPlay Desktop Updates (v" + App.updater.currentVersion + ")"
+                                text: "Desktop Updates (v" + App.updater.currentVersion + ")"
                                 font.family: Theme.fontSans
                                 font.pixelSize: 15
                                 font.weight: Font.Bold
                                 color: Theme.text
                             }
                             Text {
-                                text: App.updater.statusMessage || "Auto-checked with SHA-256 verification"
+                                width: parent.width
+                                text: App.updater.statusMessage || "SHA-256 verified desktop releases"
                                 font.family: Theme.fontSans
-                                font.pixelSize: 12
+                                font.pixelSize: 11
                                 color: App.updater.updateAvailable ? Theme.goldBright : Theme.muted
                                 wrapMode: Text.WordWrap
-                                width: parent.width
                             }
                         }
 
-                        GoldButton {
-                            text: App.updater.checking ? "Checking..." : "Check Updates"
-                            variant: "glass"
-                            compact: true
-                            enabledBtn: !App.updater.checking && !App.updater.downloading
-                            onClicked: App.updater.checkForUpdates()
+                        Item { Layout.fillHeight: true }
+
+                        Row {
+                            spacing: 8
+                            GoldButton {
+                                text: App.updater.checking ? "Checking..." : "Check Updates"
+                                variant: "glass"
+                                compact: true
+                                enabledBtn: !App.updater.checking && !App.updater.downloading
+                                onClicked: App.updater.checkForUpdates()
+                            }
+                            GoldButton {
+                                visible: App.updater.updateAvailable
+                                text: App.updater.downloading ? "Downloading..." : ("Install v" + App.updater.latestVersion)
+                                compact: true
+                                enabledBtn: !App.updater.downloading
+                                onClicked: App.updater.downloadAndInstall()
+                            }
                         }
 
-                        GoldButton {
-                            visible: App.updater.updateAvailable
-                            text: App.updater.downloading ? "Downloading..." : ("Install v" + App.updater.latestVersion)
-                            compact: true
-                            enabledBtn: !App.updater.downloading
-                            onClicked: App.updater.downloadAndInstall()
-                        }
-                    }
-
-                    Rectangle {
-                        visible: App.updater.downloading
-                        Layout.fillWidth: true
-                        height: 6
-                        radius: 3
-                        color: Theme.border
                         Rectangle {
-                            height: parent.height
-                            radius: 3
-                            width: parent.width * App.updater.downloadProgress
-                            gradient: Gradient {
-                                orientation: Gradient.Horizontal
-                                GradientStop { position: 0.0; color: Theme.ctaStart }
-                                GradientStop { position: 1.0; color: Theme.ctaEnd }
+                            visible: App.updater.downloading
+                            Layout.fillWidth: true
+                            height: 5
+                            radius: 2.5
+                            color: Theme.border
+                            Rectangle {
+                                height: parent.height
+                                radius: 2.5
+                                width: parent.width * App.updater.downloadProgress
+                                gradient: Gradient {
+                                    orientation: Gradient.Horizontal
+                                    GradientStop { position: 0.0; color: Theme.ctaStart }
+                                    GradientStop { position: 1.0; color: Theme.ctaEnd }
+                                }
                             }
                         }
                     }
@@ -532,10 +574,12 @@ Item {
                         }
                     }
 
-                    RowLayout {
+                    GridLayout {
                         visible: App.canChangePassword
                         Layout.fillWidth: true
-                        spacing: 8
+                        columns: settingsCol.width < 760 ? 1 : 3
+                        columnSpacing: 10
+                        rowSpacing: 8
 
                         TextField {
                             id: curPw

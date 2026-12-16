@@ -7,6 +7,7 @@ Item {
     id: modal
     signal closeRequested()
     signal titleSelected(var titleObj)
+    signal browseAllRequested(string query)
 
     visible: false
     anchors.fill: parent
@@ -14,8 +15,19 @@ Item {
 
     property real modalScale: 0.94
     property real modalOpacity: 0.0
+    property int highlightedIndex: -1
+
+    readonly property int listTargetHeight: {
+        var n = App.quickSearchItems.length;
+        if (n <= 0) return 0;
+        return Math.min(334, n * 64 - 6);
+    }
 
     function openModal() {
+        searchTimer.stop();
+        highlightedIndex = -1;
+        searchList.contentY = 0;
+        App.clearQuickSearch();
         visible = true;
         modalScale = 0.94;
         modalOpacity = 0.0;
@@ -25,14 +37,66 @@ Item {
     }
 
     function closeModal() {
+        searchTimer.stop();
+        highlightedIndex = -1;
         visible = false;
+        App.clearQuickSearch();
         modal.closeRequested();
+    }
+
+    function selectTitleItem(item) {
+        if (!item || !item.id) return;
+        // Snapshot plain JS fields before closeModal() clears App.quickSearchItems synchronously
+        var picked = {
+            id: Number(item.id),
+            title: String(item.title || ""),
+            media_type: String(item.media_type || ""),
+            card_image: String(item.card_image || "")
+        };
+        closeModal();
+        modal.titleSelected(picked);
+    }
+
+    function activateCurrentOrBrowse() {
+        var items = App.quickSearchItems;
+        if (highlightedIndex >= 0 && highlightedIndex < items.length) {
+            selectTitleItem(items[highlightedIndex]);
+            return;
+        }
+        var q = searchField.text.trim();
+        if (q.length > 0 && items.length > 0 && App.quickSearchTotal <= items.length) {
+            selectTitleItem(items[0]);
+            return;
+        }
+        if (q.length > 0) {
+            var query = q;
+            closeModal();
+            modal.browseAllRequested(query);
+        }
+    }
+
+    Keys.onEscapePressed: closeModal()
+    Keys.onReturnPressed: activateCurrentOrBrowse()
+    Keys.onEnterPressed: activateCurrentOrBrowse()
+    Keys.onDownPressed: {
+        if (App.quickSearchItems.length > 0) {
+            modal.highlightedIndex = Math.min(App.quickSearchItems.length - 1, modal.highlightedIndex + 1);
+            searchList.positionViewAtIndex(modal.highlightedIndex, ListView.Contain);
+        }
+    }
+    Keys.onUpPressed: {
+        if (App.quickSearchItems.length > 0) {
+            modal.highlightedIndex = Math.max(-1, modal.highlightedIndex - 1);
+            if (modal.highlightedIndex >= 0) {
+                searchList.positionViewAtIndex(modal.highlightedIndex, ListView.Contain);
+            }
+        }
     }
 
     ParallelAnimation {
         id: openAnim
-        NumberAnimation { target: modal; property: "modalOpacity"; to: 1.0; duration: 180; easing.type: Easing.OutCubic }
-        NumberAnimation { target: modal; property: "modalScale"; to: 1.0; duration: 220; easing.type: Easing.OutBack }
+        NumberAnimation { target: modal; property: "modalOpacity"; to: 1.0; duration: 160; easing.type: Easing.OutCubic }
+        NumberAnimation { target: modal; property: "modalScale"; to: 1.0; duration: 190; easing.type: Easing.OutBack }
     }
 
     Rectangle {
@@ -49,9 +113,9 @@ Item {
     GlassPanel {
         anchors.horizontalCenter: parent.horizontalCenter
         anchors.top: parent.top
-        anchors.topMargin: 82
-        width: Math.min(650, parent.width - 48)
-        height: Math.min(486, Math.max(152, col.implicitHeight + 24))
+        anchors.topMargin: 76
+        width: Math.min(660, parent.width - 44)
+        height: Math.min(parent.height - 120, Math.max(150, col.implicitHeight + 28))
         panelRadius: 20
         strong: true
         accentRim: true
@@ -59,6 +123,14 @@ Item {
         opacity: modal.modalOpacity
 
         MouseArea { anchors.fill: parent }
+
+        // High-contrast frosted surface backing so library artwork behind doesn't obscure search results
+        Rectangle {
+            anchors.fill: parent
+            anchors.margins: 1
+            radius: 19
+            color: Theme.dark ? Qt.rgba(0.06, 0.07, 0.11, 0.93) : Qt.rgba(0.99, 0.98, 0.95, 0.95)
+        }
 
         ColumnLayout {
             id: col
@@ -103,8 +175,42 @@ Item {
                     background: Item {}
                     selectByMouse: true
                     Keys.onEscapePressed: modal.closeModal()
-                    onTextChanged: searchTimer.restart()
-                    onAccepted: App.searchCatalog(text, "", "", 20, 0, false)
+                    Keys.onDownPressed: {
+                        if (App.quickSearchItems.length > 0) {
+                            modal.highlightedIndex = Math.min(App.quickSearchItems.length - 1, modal.highlightedIndex + 1);
+                            searchList.positionViewAtIndex(modal.highlightedIndex, ListView.Contain);
+                        }
+                    }
+                    Keys.onUpPressed: {
+                        if (App.quickSearchItems.length > 0) {
+                            modal.highlightedIndex = Math.max(-1, modal.highlightedIndex - 1);
+                            if (modal.highlightedIndex >= 0) {
+                                searchList.positionViewAtIndex(modal.highlightedIndex, ListView.Contain);
+                            }
+                        }
+                    }
+                    Keys.onReturnPressed: modal.activateCurrentOrBrowse()
+                    Keys.onEnterPressed: modal.activateCurrentOrBrowse()
+                    onTextChanged: {
+                        modal.highlightedIndex = -1;
+                        if (text.trim().length === 0) {
+                            searchTimer.stop();
+                            App.clearQuickSearch();
+                        } else {
+                            searchTimer.restart();
+                        }
+                    }
+                }
+
+                GoldButton {
+                    visible: searchField.text.length > 0
+                    text: "Clear"
+                    variant: "glass"
+                    compact: true
+                    onClicked: {
+                        searchField.text = "";
+                        searchField.forceActiveFocus();
+                    }
                 }
 
                 GoldButton {
@@ -121,21 +227,62 @@ Item {
                 color: Theme.borderSoft
             }
 
-            ListView {
+            // Status banner when idle / loading / empty results
+            Item {
+                visible: App.quickSearchItems.length === 0
                 Layout.fillWidth: true
-                Layout.preferredHeight: Math.min(340, contentHeight)
+                Layout.preferredHeight: 54
+
+                Text {
+                    anchors.centerIn: parent
+                    text: {
+                        var q = searchField.text.trim();
+                        if (q.length === 0) return "Type a title name to search instantly \u2022 Press Enter to browse catalog";
+                        if (App.quickSearchLoading) return "Searching AuroraPlay catalog...";
+                        return "No matches found for \"" + q + "\"";
+                    }
+                    font.family: Theme.fontSans
+                    font.pixelSize: 13
+                    color: App.quickSearchLoading ? Theme.goldBright : Theme.muted
+                    elide: Text.ElideRight
+                    width: parent.width - 12
+                    horizontalAlignment: Text.AlignHCenter
+                }
+            }
+
+            ListView {
+                id: searchList
+                visible: App.quickSearchItems.length > 0
+                Layout.fillWidth: true
+                Layout.preferredHeight: modal.listTargetHeight
                 clip: true
                 spacing: 6
-                model: App.catalogItems
+                cacheBuffer: 420
+                boundsBehavior: Flickable.StopAtBounds
+                model: App.quickSearchItems
+                Keys.onEscapePressed: modal.closeModal()
+
+                ScrollBar.vertical: ScrollBar {
+                    policy: ScrollBar.AsNeeded
+                    width: 6
+                }
+
+                SmoothScrollBehavior {
+                    id: qsSmooth
+                    anchors.fill: parent
+                    target: searchList
+                    wheelStepPx: 145
+                }
 
                 delegate: Rectangle {
-                    width: ListView.view.width
+                    id: rowCard
+                    readonly property bool activeRow: modal.highlightedIndex === index || (!qsSmooth.scrolling && !searchList.moving && resMouse.containsMouse)
+                    width: ListView.view.width - 8
                     height: 58
                     radius: 12
-                    color: resMouse.containsMouse ? Theme.glassHover : Theme.glass
+                    color: activeRow ? Theme.glassHover : Theme.glass
                     border.width: 1
-                    border.color: resMouse.containsMouse ? Theme.borderGold : Theme.borderSoft
-                    Behavior on color { ColorAnimation { duration: 120 } }
+                    border.color: activeRow ? Theme.borderGold : Theme.borderSoft
 
                     RowLayout {
                         anchors.fill: parent
@@ -199,10 +346,35 @@ Item {
                         anchors.fill: parent
                         hoverEnabled: true
                         cursorShape: Qt.PointingHandCursor
-                        onClicked: {
-                            modal.closeModal();
-                            modal.titleSelected(modelData);
-                        }
+                        onClicked: modal.selectTitleItem(modelData)
+                    }
+                }
+            }
+
+            // Footer: jump into full Catalog view with this search query
+            RowLayout {
+                visible: searchField.text.trim().length > 0 && App.quickSearchTotal > 0
+                Layout.fillWidth: true
+
+                Text {
+                    text: App.quickSearchLoading
+                          ? "Updating..."
+                          : (App.quickSearchTotal + (App.quickSearchTotal === 1 ? " match found" : " matches found"))
+                    font.family: Theme.fontMono
+                    font.pixelSize: 11
+                    color: Theme.muted
+                }
+
+                Item { Layout.fillWidth: true }
+
+                GoldButton {
+                    text: "Open Full Grid \u2192"
+                    variant: "glass"
+                    compact: true
+                    onClicked: {
+                        var q = searchField.text.trim();
+                        modal.closeModal();
+                        modal.browseAllRequested(q);
                     }
                 }
             }
@@ -211,10 +383,13 @@ Item {
 
     Timer {
         id: searchTimer
-        interval: 240
+        interval: 210
         onTriggered: {
-            if (searchField.text.trim().length > 0) {
-                App.searchCatalog(searchField.text.trim(), "", "", 20, 0, false);
+            var q = searchField.text.trim();
+            if (q.length > 0) {
+                App.quickSearch(q, 24);
+            } else {
+                App.clearQuickSearch();
             }
         }
     }

@@ -1,15 +1,15 @@
 #pragma once
 
-#include <QNetworkAccessManager>
-#include <QNetworkReply>
-#include <QObject>
-#include <QPointer>
+#include <QMutex>
+#include <QThread>
 #include <QTimer>
 #include <QVariantList>
 #include <QVariantMap>
+#include <memory>
 
 class AppConfigStore;
 class LocalFailoverProxy;
+class DownloadWorker;
 
 class DownloadManager : public QObject {
     Q_OBJECT
@@ -70,24 +70,24 @@ private:
         QList<ByteSegment> segments;
     };
 
-    struct ActiveWorkers {
-        QList<QPointer<QNetworkReply>> replies;
-        qint64 lastTickBytes = 0;
-        qint64 lastTickMs = 0;
-    };
-
     void startDownload(int idx);
-    void probeAndStartSegments(int idx);
-    void launchSegmentWorker(const QString& taskId, int segIdx, int mirrorOffset);
     void loadState();
-    void saveState() const;
+    void scheduleSaveState(bool immediate = false);
+    void writeStateSync() const;
+    QByteArray serializeStateJson() const;
     int indexById(const QString& id) const;
-    QString resolveMirrorUrl(const DownloadTask& t, int mirrorIdx) const;
 
     AppConfigStore* m_config = nullptr;
     LocalFailoverProxy* m_proxy = nullptr;
-    QNetworkAccessManager m_nam;
+    QThread m_workerThread;
+    DownloadWorker* m_worker = nullptr;
     QList<DownloadTask> m_tasks;
-    QHash<QString, ActiveWorkers> m_workers;
+    struct SpeedTracker {
+        qint64 lastTickBytes = 0;
+        qint64 lastTickMs = 0;
+    };
+    QHash<QString, SpeedTracker> m_speedTrackers;
     QTimer m_tickTimer;
+    QTimer m_saveDebounceTimer;
+    qint64 m_lastPersistMs = 0;
 };
