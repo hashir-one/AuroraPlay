@@ -17,6 +17,7 @@ import { BrandMark } from './components/BrandMark'
 import { NowPlayingDrawer } from './components/NowPlayingDrawer'
 import { NowPlayingStage } from './components/NowPlayingStage'
 import { PlayerBar } from './components/PlayerBar'
+import { TasteOnboardingModal } from './components/TasteOnboardingModal'
 import { PlaylistCoverCollage } from './components/PlaylistCoverCollage'
 import { AuthProvider, useAuth } from './context/AuthContext'
 import { PlayerProvider, usePlayer } from './context/PlayerContext'
@@ -314,6 +315,7 @@ function MusicWorkspace() {
       )}
 
       <NowPlayingStage onNavigate={navigate} />
+      <TasteOnboardingModal />
       <AuthModal />
     </>
   )

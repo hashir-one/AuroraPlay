@@ -794,6 +794,31 @@ func (m *MemoryStore) GetState(_ context.Context, key string) (string, error) {
 	return m.state[key], nil
 }
 
+func (m *MemoryStore) SetState(_ context.Context, key, value string) error {
+	if key == "" {
+		return nil
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.state[key] = value
+	return nil
+}
+
+func (m *MemoryStore) ListStatePrefix(_ context.Context, prefix string) (map[string]string, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make(map[string]string)
+	if prefix == "" {
+		return out, nil
+	}
+	for k, v := range m.state {
+		if strings.HasPrefix(k, prefix) {
+			out[k] = v
+		}
+	}
+	return out, nil
+}
+
 func (m *MemoryStore) ListUnprocessedPlayStarts(_ context.Context, afterID int64, limit int) ([]MusicEvent, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -848,6 +873,40 @@ func (m *MemoryStore) ListRecentTasteEvents(_ context.Context, since time.Time) 
 		})
 	}
 	return out, nil
+}
+
+func (m *MemoryStore) UpsertUserTastes(_ context.Context, rows []db.MusicTasteRecord) error {
+	if len(rows) == 0 {
+		return nil
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	byUser := make(map[string]map[string]db.MusicTasteRecord)
+	for _, r := range rows {
+		if r.UserKey == "" || r.EntityType == "" || r.EntityValue == "" {
+			continue
+		}
+		if byUser[r.UserKey] == nil {
+			byUser[r.UserKey] = make(map[string]db.MusicTasteRecord)
+			for _, ex := range m.tastes[r.UserKey] {
+				byUser[r.UserKey][ex.EntityType+":"+ex.EntityValue] = ex
+			}
+		}
+		k := r.EntityType + ":" + r.EntityValue
+		ex, ok := byUser[r.UserKey][k]
+		if !ok || r.AffinityScore > ex.AffinityScore {
+			r.UpdatedAt = time.Now().UTC()
+			byUser[r.UserKey][k] = r
+		}
+	}
+	for uk, mp := range byUser {
+		out := make([]db.MusicTasteRecord, 0, len(mp))
+		for _, v := range mp {
+			out = append(out, v)
+		}
+		m.tastes[uk] = out
+	}
+	return nil
 }
 
 func (m *MemoryStore) ReplaceUserTastes(_ context.Context, cutoff time.Time, rows []db.MusicTasteRecord) error {

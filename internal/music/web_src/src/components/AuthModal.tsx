@@ -1,6 +1,7 @@
 import React, { useState } from 'react'
 import { Check, Plus, ShieldCheck, Sparkles, UserCheck, X } from 'lucide-react'
 import { useAuth } from '../context/AuthContext'
+import { useBackOverlay } from '../utils/backStack'
 import { BrandMark } from './BrandMark'
 
 export function AuthModal() {
@@ -25,6 +26,8 @@ export function AuthModal() {
   const [password, setPassword] = useState('')
   const [newProfileName, setNewProfileName] = useState('')
   const [error, setError] = useState('')
+
+  useBackOverlay('auth-modal', authModalOpen && isAuthenticated, () => setAuthModalOpen(false), 35)
 
   if (!authModalOpen) return null
 

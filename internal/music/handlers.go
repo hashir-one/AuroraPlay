@@ -8,6 +8,9 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
+
+	"tg-dirl/internal/db"
 )
 
 // AuthContext carries AuroraPlay single-login and profile-scoped identity into Music handlers.
@@ -105,6 +108,10 @@ func (sv *Service) RegisterRoutes(mux *http.ServeMux, requireAuth AuthMiddleware
 	mux.HandleFunc("POST /api/music/library/playlists/{id}/songs", requireAuth(sv.handleAddPlaylistSong))
 	mux.HandleFunc("DELETE /api/music/library/playlists/{id}/songs/{songId}", requireAuth(sv.handleRemovePlaylistSong))
 	mux.HandleFunc("PUT /api/music/library/playlists/{id}/reorder", requireAuth(sv.handleReorderPlaylist))
+
+	mux.HandleFunc("GET /api/music/onboarding/catalog", requireAuth(sv.handleOnboardingCatalog))
+	mux.HandleFunc("GET /api/music/onboarding", requireAuth(sv.handleGetOnboarding))
+	mux.HandleFunc("POST /api/music/onboarding", requireAuth(sv.handleSaveOnboarding))
 }
 
 func (sv *Service) attachProxyURLs(auth AuthContext, songs []Song) {
@@ -183,6 +190,7 @@ func (sv *Service) handleSearchSongs(w http.ResponseWriter, r *http.Request, aut
 	}
 	if len(res.Results) > 0 {
 		_ = sv.Store.UpsertSongs(r.Context(), res.Results)
+		res.Results = sv.Recs.ScoreSearchSongs(r.Context(), auth.UserKey, q, res.Results)
 		res.Results = sv.Recs.hydrateLikedStatus(r.Context(), auth.UserKey, res.Results)
 		sv.attachProxyURLs(auth, res.Results)
 	}
@@ -283,7 +291,23 @@ func (sv *Service) handleRadioNext(w http.ResponseWriter, r *http.Request, auth 
 		return
 	}
 	_, limit := parsePageLimit(r, 1, 15)
-	songs, err := sv.Recs.NextRadio(r.Context(), auth.UserKey, seed, limit)
+	mode := strings.TrimSpace(r.URL.Query().Get("mode"))
+	var excludeIDs []string
+	if rawEx := strings.TrimSpace(r.URL.Query().Get("exclude_ids")); rawEx != "" {
+		for _, part := range strings.Split(rawEx, ",") {
+			if p := strings.TrimSpace(part); p != "" {
+				excludeIDs = append(excludeIDs, p)
+				if len(excludeIDs) >= 80 {
+					break
+				}
+			}
+		}
+	}
+	songs, err := sv.Recs.NextRadioWithOptions(r.Context(), auth.UserKey, seed, RadioOptions{
+		Limit:      limit,
+		Mode:       mode,
+		ExcludeIDs: excludeIDs,
+	})
 	if err != nil {
 		writeJSONError(w, http.StatusBadGateway, err.Error())
 		return
@@ -380,7 +404,7 @@ func (sv *Service) handleRecordEvent(w http.ResponseWriter, r *http.Request, aut
 		return
 	}
 	switch req.EventType {
-	case "play_start", "play_progress", "play_complete", "skip", "like", "unlike", "repeat", "search":
+	case "play_start", "play_progress", "play_engaged", "play_complete", "skip", "like", "unlike", "repeat", "search":
 	default:
 		writeJSONError(w, http.StatusBadRequest, "invalid event_type")
 		return
@@ -389,10 +413,16 @@ func (sv *Service) handleRecordEvent(w http.ResponseWriter, r *http.Request, aut
 		writeJSONError(w, http.StatusBadRequest, "song_id is required")
 		return
 	}
+	var signalSong Song
 	if req.Song != nil && req.Song.ID == req.SongID {
-		_ = sv.Store.UpsertSongs(r.Context(), []Song{*req.Song})
-	} else if req.EventType == "play_start" {
-		_, _ = sv.resolveAndCacheSong(r.Context(), req.SongID)
+		signalSong = *req.Song
+		_ = sv.Store.UpsertSongs(r.Context(), []Song{signalSong})
+	} else {
+		if s, ok := sv.resolveAndCacheSong(r.Context(), req.SongID); ok {
+			signalSong = s
+		} else {
+			signalSong = Song{ID: req.SongID}
+		}
 	}
 	if err := sv.Store.RecordEvent(r.Context(), MusicEvent{
 		UserKey:     auth.UserKey,
@@ -403,6 +433,9 @@ func (sv *Service) handleRecordEvent(w http.ResponseWriter, r *http.Request, aut
 	}); err != nil {
 		writeJSONError(w, http.StatusInternalServerError, err.Error())
 		return
+	}
+	if sv.Recs != nil {
+		sv.Recs.ApplyLiveSignal(auth.UserKey, req.EventType, signalSong)
 	}
 	writeJSONOK(w, map[string]bool{"recorded": true})
 }
@@ -445,10 +478,13 @@ func (sv *Service) handleToggleLike(w http.ResponseWriter, r *http.Request, auth
 		writeJSONError(w, http.StatusBadRequest, "song_id is required")
 		return
 	}
+	var signalSong Song
 	if req.Song != nil && req.Song.ID == req.SongID {
-		_ = sv.Store.UpsertSongs(r.Context(), []Song{*req.Song})
+		signalSong = *req.Song
+		_ = sv.Store.UpsertSongs(r.Context(), []Song{signalSong})
 	} else {
-		_, ok := sv.resolveAndCacheSong(r.Context(), req.SongID)
+		var ok bool
+		signalSong, ok = sv.resolveAndCacheSong(r.Context(), req.SongID)
 		if !ok {
 			writeJSONError(w, http.StatusNotFound, "song not found")
 			return
@@ -458,6 +494,13 @@ func (sv *Service) handleToggleLike(w http.ResponseWriter, r *http.Request, auth
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, err.Error())
 		return
+	}
+	if sv.Recs != nil {
+		evType := "unlike"
+		if liked {
+			evType = "like"
+		}
+		sv.Recs.ApplyLiveSignal(auth.UserKey, evType, signalSong)
 	}
 	writeJSONOK(w, map[string]any{"liked": liked, "song_id": req.SongID})
 }
@@ -798,6 +841,122 @@ func (sv *Service) handleReorderPlaylist(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	writeJSONOK(w, map[string]bool{"reordered": true})
+}
+
+func (sv *Service) handleOnboardingCatalog(w http.ResponseWriter, r *http.Request, _ AuthContext) {
+	var langs []string
+	if raw := strings.TrimSpace(r.URL.Query().Get("langs")); raw != "" {
+		for _, p := range strings.Split(raw, ",") {
+			if l := strings.TrimSpace(p); l != "" {
+				langs = append(langs, l)
+			}
+		}
+	}
+	var seedIDs []string
+	if raw := strings.TrimSpace(r.URL.Query().Get("seed_artist_ids")); raw != "" {
+		for _, p := range strings.Split(raw, ",") {
+			if id := strings.TrimSpace(p); id != "" {
+				seedIDs = append(seedIDs, id)
+			}
+		}
+	}
+	q := strings.TrimSpace(r.URL.Query().Get("q"))
+	artists := sv.Recs.BuildOnboardingCatalog(r.Context(), langs, q, seedIDs)
+	writeJSONOK(w, map[string]any{
+		"artists":   artists,
+		"languages": []string{"Hindi", "Malayalam", "Tamil", "English", "Telugu", "Punjabi", "Kannada", "Korean"},
+	})
+}
+
+func (sv *Service) handleGetOnboarding(w http.ResponseWriter, r *http.Request, auth AuthContext) {
+	st := sv.Recs.loadOnboardingState(r.Context(), auth.UserKey)
+	if st == nil {
+		st = &OnboardingState{Completed: false}
+	}
+	writeJSONOK(w, st)
+}
+
+func (sv *Service) handleSaveOnboarding(w http.ResponseWriter, r *http.Request, auth AuthContext) {
+	var req struct {
+		Skipped   bool                     `json:"skipped"`
+		Languages []string                 `json:"languages"`
+		Artists   []OnboardingArtistOption `json:"artists"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 32768)).Decode(&req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid json body")
+		return
+	}
+
+	langs := make([]string, 0, len(req.Languages))
+	seenLang := make(map[string]bool)
+	for _, l := range req.Languages {
+		clean := strings.TrimSpace(l)
+		if clean != "" && !seenLang[strings.ToLower(clean)] {
+			seenLang[strings.ToLower(clean)] = true
+			langs = append(langs, clean)
+		}
+	}
+
+	artists := make([]OnboardingArtistOption, 0, len(req.Artists))
+	seenArt := make(map[string]bool)
+	for _, ar := range req.Artists {
+		id := strings.TrimSpace(ar.ID)
+		name := strings.TrimSpace(ar.Name)
+		if id == "" || name == "" || seenArt[id] {
+			continue
+		}
+		seenArt[id] = true
+		artists = append(artists, OnboardingArtistOption{
+			ID:       id,
+			Name:     name,
+			ImageURL: strings.TrimSpace(ar.ImageURL),
+			Language: strings.TrimSpace(ar.Language),
+		})
+	}
+
+	state := OnboardingState{
+		Completed: true,
+		Skipped:   req.Skipped,
+		Languages: langs,
+		Artists:   artists,
+		UpdatedAt: time.Now().UTC(),
+	}
+	raw, _ := json.Marshal(state)
+	if err := sv.Store.SetState(r.Context(), "onboarding:"+auth.UserKey, string(raw)); err != nil {
+		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	// Follow selected artists & seed persistent taste affinity rows immediately
+	tasteRows := make([]db.MusicTasteRecord, 0, len(langs)+len(artists))
+	now := time.Now().UTC()
+	for _, l := range langs {
+		tasteRows = append(tasteRows, db.MusicTasteRecord{
+			UserKey:       auth.UserKey,
+			EntityType:    "language",
+			EntityValue:   l,
+			AffinityScore: 3.5,
+			UpdatedAt:     now,
+		})
+	}
+	for _, ar := range artists {
+		_ = sv.Store.SetFollowing(r.Context(), auth.UserKey, ar.ID, ar.Name, ar.ImageURL, true)
+		tasteRows = append(tasteRows, db.MusicTasteRecord{
+			UserKey:       auth.UserKey,
+			EntityType:    "artist",
+			EntityValue:   ar.Name,
+			AffinityScore: 4.5,
+			UpdatedAt:     now,
+		})
+	}
+	if len(tasteRows) > 0 {
+		_ = sv.Store.UpsertUserTastes(r.Context(), tasteRows)
+	}
+
+	writeJSONOK(w, map[string]any{
+		"saved": true,
+		"state": state,
+	})
 }
 
 func (sv *Service) resolveAndCacheSong(ctx context.Context, songID string) (Song, bool) {

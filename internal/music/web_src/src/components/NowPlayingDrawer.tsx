@@ -1,10 +1,13 @@
 import { AudioLines, ListMusic, MicVocal, X } from 'lucide-react'
 import { usePlayer } from '../context/PlayerContext'
 import { getBestImage, getPrimaryArtistLine } from '../utils/api'
+import { useBackOverlay } from '../utils/backStack'
 import { EqualizerPanel, LyricsPanel, QueuePanel } from './NowPlayingPanels'
 
 export function NowPlayingDrawer() {
   const { currentSong, queue, drawerTab, setDrawerTab, usingProxyActive } = usePlayer()
+
+  useBackOverlay('desktop-drawer', drawerTab !== 'closed', () => setDrawerTab('closed'), 15)
 
   if (drawerTab === 'closed') return null
 

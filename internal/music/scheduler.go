@@ -2,9 +2,11 @@ package music
 
 import (
 	"context"
+	"encoding/json"
 	"math"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
 
 	"go.uber.org/zap"
@@ -22,6 +24,7 @@ const (
 )
 
 var eventTasteWeights = map[string]float64{
+	"play_engaged":  0.65,
 	"play_complete": 1.0,
 	"like":          2.0,
 	"unlike":        -2.0,
@@ -190,6 +193,32 @@ func (s *Scheduler) RecomputeUserTaste(ctx context.Context) error {
 		}
 		if r.AlbumID != "" {
 			acc[tasteKey{r.UserKey, "album", r.AlbumID}] += contrib
+		}
+	}
+
+	// Merge persistent cold-start onboarding language & artist priors so scheduled refreshes retain explicit user selections.
+	if states, err := s.store.ListStatePrefix(ctx, "onboarding:"); err == nil {
+		for k, raw := range states {
+			uk := strings.TrimPrefix(k, "onboarding:")
+			if uk == "" || raw == "" {
+				continue
+			}
+			var st OnboardingState
+			if json.Unmarshal([]byte(raw), &st) != nil {
+				continue
+			}
+			for _, lang := range st.Languages {
+				lang = strings.TrimSpace(lang)
+				if lang != "" {
+					acc[tasteKey{uk, "language", lang}] += 3.0
+				}
+			}
+			for _, ar := range st.Artists {
+				name := strings.TrimSpace(ar.Name)
+				if name != "" {
+					acc[tasteKey{uk, "artist", name}] += 3.5
+				}
+			}
 		}
 	}
 

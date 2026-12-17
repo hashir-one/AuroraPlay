@@ -22,11 +22,14 @@ import {
 import { usePlayer } from '../context/PlayerContext'
 import type { Song } from '../types'
 import { formatDuration, getBestImage, getPrimaryArtistLine, musicApi } from '../utils/api'
+import { navigateWithCleanOverlayExit, useBackOverlay } from '../utils/backStack'
 
 interface SongRowProps {
   song: Song
   index?: number
   contextQueue?: Song[]
+  playMode?: 'context' | 'radio'
+  contextLabel?: string
   onNavigate?: (hash: string) => void
   onRemovedFromPlaylist?: (songId: string) => void
   extraAction?: React.ReactNode
@@ -36,6 +39,8 @@ export function SongRow({
   song,
   index,
   contextQueue,
+  playMode = 'context',
+  contextLabel,
   onNavigate,
   onRemovedFromPlaylist,
   extraAction,
@@ -102,6 +107,8 @@ export function SongRow({
     return () => window.removeEventListener('keydown', onKey)
   }, [menuOpen])
 
+  useBackOverlay(`song-sheet-${song.id}-${index ?? 0}`, menuOpen, () => setMenuOpen(false), 30)
+
   const active = currentSong?.id === song.id
   const liked = isSongLiked(song)
   const isOffline = offlineIds.has(song.id)
@@ -110,8 +117,19 @@ export function SongRow({
   const firstArtist = song.artists?.primary?.[0]
 
   const handleRowPlay = () => {
-    if (active) togglePlayPause()
-    else playSong(song, { queue: contextQueue })
+    if (active) {
+      togglePlayPause()
+    } else if (playMode === 'radio') {
+      playSong(song, {
+        queue: [song],
+        replaceQueue: true,
+        startRadio: true,
+        radioMode: 'search',
+        contextLabel: contextLabel || `Taste Radio · ${song.name}`,
+      })
+    } else {
+      playSong(song, { queue: contextQueue, contextLabel })
+    }
   }
 
   const handleToggleMenu = (e: React.MouseEvent) => {
@@ -386,7 +404,7 @@ export function SongRow({
                       type="button"
                       className={menuItemClass}
                       onClick={() => {
-                        setMenuOpen(false)
+                        navigateWithCleanOverlayExit(`#/artist/${firstArtist.id}`, () => setMenuOpen(false))
                         onNavigate(`#/artist/${firstArtist.id}`)
                       }}
                     >
@@ -398,7 +416,7 @@ export function SongRow({
                       type="button"
                       className={menuItemClass}
                       onClick={() => {
-                        setMenuOpen(false)
+                        navigateWithCleanOverlayExit(`#/album/${song.album.id}`, () => setMenuOpen(false))
                         onNavigate(`#/album/${song.album.id}`)
                       }}
                     >

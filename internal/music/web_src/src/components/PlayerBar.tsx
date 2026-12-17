@@ -18,6 +18,7 @@ import {
   SkipBack,
   SkipForward,
   SlidersHorizontal,
+  Sparkles,
   Volume2,
   VolumeX,
   X,
@@ -25,6 +26,7 @@ import {
 import { usePlayer } from '../context/PlayerContext'
 import type { AudioQuality, SleepTimerMode } from '../types'
 import { formatDuration, getBestImage, getPrimaryArtistLine, musicApi } from '../utils/api'
+import { useBackOverlay } from '../utils/backStack'
 
 export function PlayerBar({ onNavigate }: { onNavigate: (hash: string) => void }) {
   const {
@@ -43,12 +45,14 @@ export function PlayerBar({ onNavigate }: { onNavigate: (hash: string) => void }
     useProxy,
     usingProxyActive,
     eqEnabled,
+    deepBassActive,
     sleepMode,
     sleepRemainingSec,
     drawerTab,
     userPlaylists,
     setDrawerTab,
     setExpandedPlayer,
+    toggleDeepBass,
     togglePlayPause,
     seekTo,
     skipNext,
@@ -66,6 +70,7 @@ export function PlayerBar({ onNavigate }: { onNavigate: (hash: string) => void }
     refreshPlaylists,
     dismissMiniPlayer,
     restoredFromSession,
+    triggerHaptic,
     showToast,
   } = usePlayer()
 
@@ -73,12 +78,17 @@ export function PlayerBar({ onNavigate }: { onNavigate: (hash: string) => void }
   const dockRef = useRef<HTMLElement | null>(null)
   const playlistBtnRef = useRef<HTMLButtonElement | null>(null)
   const toolsBtnRef = useRef<HTMLButtonElement | null>(null)
+  const swipeTouchRef = useRef<{ startX: number; startY: number; swiped: boolean } | null>(null)
+  const suppressExpandClickRef = useRef<boolean>(false)
   const [hoverTime, setHoverTime] = useState<{ pct: number; sec: number } | null>(null)
   const [showRemaining, setShowRemaining] = useState(false)
   const [toolsOpen, setToolsOpen] = useState(false)
   const [playlistOpen, setPlaylistOpen] = useState(false)
   const [plPos, setPlPos] = useState<{ left: number; bottom: number }>({ left: 16, bottom: 96 })
   const [toolsPos, setToolsPos] = useState<{ right: number; bottom: number }>({ right: 16, bottom: 96 })
+
+  useBackOverlay('bar-tools-sheet', toolsOpen, () => setToolsOpen(false), 30)
+  useBackOverlay('bar-playlist-sheet', playlistOpen, () => setPlaylistOpen(false), 30)
 
   useEffect(() => {
     if (!toolsOpen && !playlistOpen) return
@@ -113,6 +123,29 @@ export function PlayerBar({ onNavigate }: { onNavigate: (hash: string) => void }
       ref={dockRef}
       className={`player-dock glass-strong ${currentSong ? 'has-track' : 'is-idle'} ${isPlaying ? 'is-playing' : ''}`}
       aria-label="Music Player Controls"
+      onTouchStart={(e) => {
+        if (!currentSong || e.touches.length !== 1) return
+        swipeTouchRef.current = { startX: e.touches[0].clientX, startY: e.touches[0].clientY, swiped: false }
+      }}
+      onTouchMove={(e) => {
+        const st = swipeTouchRef.current
+        if (!st || st.swiped) return
+        const dx = e.touches[0].clientX - st.startX
+        const dy = e.touches[0].clientY - st.startY
+        if (Math.abs(dx) > 52 && Math.abs(dx) > Math.abs(dy) * 1.4) {
+          st.swiped = true
+          suppressExpandClickRef.current = true
+          triggerHaptic(10)
+          if (dx < 0) void skipNext()
+          else skipPrevious()
+          window.setTimeout(() => {
+            suppressExpandClickRef.current = false
+          }, 220)
+        }
+      }}
+      onTouchEnd={() => {
+        swipeTouchRef.current = null
+      }}
     >
       {/* Mobile edge-to-edge thin gold progress line */}
       {currentSong && (
@@ -146,7 +179,7 @@ export function PlayerBar({ onNavigate }: { onNavigate: (hash: string) => void }
           type="button"
           className="dock-tap-expand"
           onClick={() => {
-            if (!currentSong) return
+            if (!currentSong || suppressExpandClickRef.current) return
             if (window.innerWidth <= 900) {
               setExpandedPlayer(true)
             } else if (currentSong.album?.id) {
@@ -467,7 +500,7 @@ export function PlayerBar({ onNavigate }: { onNavigate: (hash: string) => void }
                     SLEEP TIMER {sleepRemainingSec > 0 ? `(${formatDuration(sleepRemainingSec)})` : ''}
                   </div>
                   <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
-                    {(['off', '15m', '30m', '60m', 'track'] as SleepTimerMode[]).map((m) => (
+                    {(['off', '5m', '15m', '30m', '45m', '60m', 'track'] as SleepTimerMode[]).map((m) => (
                       <button
                         key={m}
                         className={sleepMode === m ? 'btn-gold' : 'btn-glass'}
@@ -478,6 +511,17 @@ export function PlayerBar({ onNavigate }: { onNavigate: (hash: string) => void }
                       </button>
                     ))}
                   </div>
+                </div>
+
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', borderTop: '1px solid var(--border-soft)', paddingTop: 8 }}>
+                  <span style={{ fontSize: 12, color: 'var(--text-soft)' }}>Aurora Deep Bass</span>
+                  <button
+                    className={deepBassActive ? 'btn-gold' : 'btn-glass'}
+                    style={{ padding: '5px 11px', fontSize: 11 }}
+                    onClick={toggleDeepBass}
+                  >
+                    <Sparkles size={11} /> {deepBassActive ? 'Deep Bass ON' : 'Enable'}
+                  </button>
                 </div>
 
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', borderTop: '1px solid var(--border-soft)', paddingTop: 8 }}>

@@ -470,3 +470,242 @@ func TestHandlersAuthAndProfileIsolation(t *testing.T) {
 		t.Fatalf("expected 2 cover collage URLs, got %+v", p1Resp.Data.CoverImages)
 	}
 }
+
+type stubCatalogProvider struct {
+	CatalogProvider
+	suggestions  []Song
+	artistsByID  map[string]*Artist
+	searchArtist *SearchArtistsResult
+}
+
+func (s *stubCatalogProvider) GetSongsByID(_ context.Context, _ []string) ([]Song, error) {
+	return nil, ErrSongNotFound
+}
+func (s *stubCatalogProvider) GetBrowseModules(_ context.Context) (*BrowseModules, error) {
+	return &BrowseModules{}, nil
+}
+func (s *stubCatalogProvider) GetSongSuggestions(_ context.Context, _ string, _ int) ([]Song, error) {
+	return s.suggestions, nil
+}
+func (s *stubCatalogProvider) GetArtist(_ context.Context, id string, _, _, _ int, _, _ string) (*Artist, error) {
+	if ar, ok := s.artistsByID[id]; ok {
+		return ar, nil
+	}
+	return nil, ErrSongNotFound
+}
+func (s *stubCatalogProvider) SearchArtists(_ context.Context, q string, _, _ int) (*SearchArtistsResult, error) {
+	if s.searchArtist != nil {
+		return s.searchArtist, nil
+	}
+	return &SearchArtistsResult{
+		Results: []ArtistRef{{ID: "ar_" + strings.ToLower(strings.ReplaceAll(q, " ", "_")), Name: q}},
+	}, nil
+}
+func (s *stubCatalogProvider) SearchSongs(_ context.Context, q string, _, _ int) (*SearchSongsResult, error) {
+	return &SearchSongsResult{
+		Results: []Song{{ID: "sr_1", Name: q + " Hit", Language: "malayalam", Artists: SongArtists{Primary: []ArtistRef{{ID: "a_sr", Name: q}}}}},
+	}, nil
+}
+
+func TestSpotifyTasteOnboardingAndSchedulerPriors(t *testing.T) {
+	store := NewMemoryStore()
+	prov := &stubCatalogProvider{
+		artistsByID: map[string]*Artist{
+			"ar_sushin": {
+				ID:   "ar_sushin",
+				Name: "Sushin Shyam",
+				TopSongs: []Song{
+					{ID: "t_sushin_1", Name: "Illuminati", Language: "malayalam", Artists: SongArtists{Primary: []ArtistRef{{ID: "ar_sushin", Name: "Sushin Shyam"}}}},
+				},
+				SimilarArtists: []ArtistRef{
+					{ID: "ar_dabzee", Name: "Dabzee"},
+				},
+			},
+			"ar_dabzee": {
+				ID:   "ar_dabzee",
+				Name: "Dabzee",
+				TopSongs: []Song{
+					{ID: "t_dabzee_1", Name: "Manavaalan Thug", Language: "malayalam", Artists: SongArtists{Primary: []ArtistRef{{ID: "ar_dabzee", Name: "Dabzee"}}}},
+				},
+			},
+		},
+	}
+	sv := NewService(store, prov)
+
+	mux := http.NewServeMux()
+	sv.RegisterRoutes(mux, func(next func(http.ResponseWriter, *http.Request, AuthContext)) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			next(w, r, AuthContext{OwnerKey: "user:onb", UserKey: "user:onb", DisplayName: "Listener", Token: "tok"})
+		}
+	})
+
+	doReq := func(method, path, body string) *httptest.ResponseRecorder {
+		var rBody io.Reader
+		if body != "" {
+			rBody = strings.NewReader(body)
+		}
+		req := httptest.NewRequest(method, path, rBody)
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// 1. Fresh profile triggers cold-start onboarding
+	home1 := doReq(http.MethodGet, "/api/music/home", "")
+	var homeResp1 struct {
+		OK   bool     `json:"ok"`
+		Data HomeFeed `json:"data"`
+	}
+	_ = json.Unmarshal(home1.Body.Bytes(), &homeResp1)
+	if !homeResp1.Data.NeedsOnboarding {
+		t.Fatalf("expected needs_onboarding=true for fresh profile")
+	}
+
+	// 2. Onboarding catalog expands SimilarArtists dynamically from seed_artist_ids
+	catRec := doReq(http.MethodGet, "/api/music/onboarding/catalog?langs=malayalam&seed_artist_ids=ar_sushin", "")
+	var catResp struct {
+		OK   bool `json:"ok"`
+		Data struct {
+			Artists []OnboardingArtistOption `json:"artists"`
+		} `json:"data"`
+	}
+	_ = json.Unmarshal(catRec.Body.Bytes(), &catResp)
+	foundSimilar := false
+	for _, ar := range catResp.Data.Artists {
+		if ar.ID == "ar_dabzee" && strings.Contains(ar.Reason, "Sushin Shyam") {
+			foundSimilar = true
+		}
+	}
+	if !foundSimilar {
+		t.Fatalf("expected SimilarArtists expansion for ar_dabzee, got %+v", catResp.Data.Artists)
+	}
+
+	// 3. Save onboarding choices -> follows artists, seeds tastes, clears needs_onboarding, builds mixes
+	saveRec := doReq(http.MethodPost, "/api/music/onboarding", `{
+		"languages": ["Malayalam"],
+		"artists": [{"id":"ar_sushin","name":"Sushin Shyam","language":"malayalam"}]
+	}`)
+	if saveRec.Code != http.StatusOK {
+		t.Fatalf("save onboarding failed: %d %s", saveRec.Code, saveRec.Body.String())
+	}
+
+	home2 := doReq(http.MethodGet, "/api/music/home", "")
+	var homeResp2 struct {
+		Data HomeFeed `json:"data"`
+	}
+	_ = json.Unmarshal(home2.Body.Bytes(), &homeResp2)
+	if homeResp2.Data.NeedsOnboarding {
+		t.Fatalf("expected needs_onboarding=false after onboarding save")
+	}
+	if len(homeResp2.Data.Following) != 1 || homeResp2.Data.Following[0].ArtistID != "ar_sushin" {
+		t.Fatalf("expected followed artist ar_sushin, got %+v", homeResp2.Data.Following)
+	}
+	if len(homeResp2.Data.DailyMixes) == 0 {
+		t.Fatalf("expected immediate DailyMixes from onboarding priors")
+	}
+
+	// 4. Verify Scheduler.RecomputeUserTaste preserves onboarding language & artist priors
+	sched := NewScheduler(store, nil)
+	if err := sched.RecomputeUserTaste(context.Background()); err != nil {
+		t.Fatalf("RecomputeUserTaste failed: %v", err)
+	}
+	tastes, _ := store.GetUserTaste(context.Background(), "user:onb")
+	hasLangPrior, hasArtPrior := false, false
+	for _, tr := range tastes {
+		if tr.EntityType == "language" && tr.EntityValue == "Malayalam" && tr.AffinityScore >= 3.0 {
+			hasLangPrior = true
+		}
+		if tr.EntityType == "artist" && tr.EntityValue == "Sushin Shyam" && tr.AffinityScore >= 3.5 {
+			hasArtPrior = true
+		}
+	}
+	if !hasLangPrior || !hasArtPrior {
+		t.Fatalf("expected onboarding priors preserved across RecomputeUserTaste, got %+v", tastes)
+	}
+}
+
+func TestLiveSessionTasteSignalsSearchHygieneAndExclude(t *testing.T) {
+	store := NewMemoryStore()
+	ctx := context.Background()
+	seed := Song{
+		ID:       "s_seed",
+		Name:     "Kesariya",
+		Language: "hindi",
+		Year:     "2022",
+		Artists:  SongArtists{Primary: []ArtistRef{{ID: "ar_arijit", Name: "Arijit Singh"}}},
+	}
+	_ = store.UpsertSongs(ctx, []Song{seed})
+
+	prov := &stubCatalogProvider{
+		suggestions: []Song{
+			{ID: "s_dup_wrapper", Name: "Kesariya (From \"Brahmastra\")", Language: "hindi", Year: "2022", Artists: SongArtists{Primary: []ArtistRef{{ID: "ar_arijit", Name: "Arijit Singh"}}}},
+			{ID: "s_lofi", Name: "Apna Bana Le (Lofi Slowed + Reverb)", Language: "hindi", Year: "2022", Artists: SongArtists{Primary: []ArtistRef{{ID: "ar_lofi", Name: "DJ Lofi"}}}},
+			{ID: "s_clean", Name: "Apna Bana Le", Language: "hindi", Year: "2022", Album: AlbumRef{ID: "alb1", Name: "Bhediya"}, Artists: SongArtists{Primary: []ArtistRef{{ID: "ar_arijit", Name: "Arijit Singh"}}}},
+			{ID: "s_excluded", Name: "Shayad", Language: "hindi", Year: "2020", Artists: SongArtists{Primary: []ArtistRef{{ID: "ar_arijit", Name: "Arijit Singh"}}}},
+			{ID: "s_skip_artist", Name: "Skipped Artist Song", Language: "hindi", Year: "2022", Artists: SongArtists{Primary: []ArtistRef{{ID: "ar_bad", Name: "Skip Singer"}}}},
+		},
+	}
+
+	recs := NewRecommendations(store, prov)
+	// Immediate live signals (no scheduler run): follow Arijit / play_engaged vs skip ar_bad
+	recs.ApplyLiveSignal("user:live", "play_engaged", Song{ID: "s_other", Language: "hindi", Artists: SongArtists{Primary: []ArtistRef{{ID: "ar_arijit", Name: "Arijit Singh"}}}})
+	recs.ApplyLiveSignal("user:live", "skip", Song{ID: "s_bad_prev", Language: "english", Artists: SongArtists{Primary: []ArtistRef{{ID: "ar_bad", Name: "Skip Singer"}}}})
+
+	out, err := recs.NextRadioWithOptions(ctx, "user:live", "s_seed", RadioOptions{
+		Limit:      10,
+		Mode:       "search",
+		ExcludeIDs: []string{"s_excluded"},
+	})
+	if err != nil {
+		t.Fatalf("NextRadioWithOptions failed: %v", err)
+	}
+	for _, s := range out {
+		if s.ID == "s_dup_wrapper" || s.ID == "s_excluded" {
+			t.Fatalf("did not expect duplicate search wrapper or excluded song in output: %+v", s)
+		}
+		if strings.TrimSpace(s.Reason) == "" {
+			t.Fatalf("expected non-empty Reason badge on %+v", s)
+		}
+	}
+	if len(out) == 0 || out[0].ID != "s_clean" {
+		t.Fatalf("expected canonical engaged track s_clean ranked first above lofi/skipped artist, got %+v", out)
+	}
+
+	// ScoreSearchSongs pushes ringtone/lofi down below original track while preserving relevance
+	searchHits := []Song{
+		{ID: "sr_lofi", Name: "Kesariya (Slowed Lofi Reverb)", Language: "hindi", Artists: SongArtists{Primary: []ArtistRef{{ID: "ar_other", Name: "DJ Chill"}}}},
+		{ID: "sr_orig", Name: "Kesariya", Language: "hindi", Artists: SongArtists{Primary: []ArtistRef{{ID: "ar_arijit", Name: "Arijit Singh"}}}},
+	}
+	rankedSearch := recs.ScoreSearchSongs(ctx, "user:live", "Kesariya", searchHits)
+	if len(rankedSearch) != 2 || rankedSearch[0].ID != "sr_orig" {
+		t.Fatalf("expected original Kesariya promoted above lofi variant in search ranking, got %+v", rankedSearch)
+	}
+
+	// Multi-credit primary artist follow recognition (e.g. Primary[0]=Lyricist, Primary[1]=Followed Composer)
+	_ = store.SetFollowing(ctx, "user:live", "ar_sushin", "Sushin Shyam", "", true)
+	prov.suggestions = append(prov.suggestions, Song{
+		ID:       "s_multi",
+		Name:     "Kumbalangi Track",
+		Language: "hindi",
+		Artists: SongArtists{Primary: []ArtistRef{
+			{ID: "ar_lyricist", Name: "Lyricist"},
+			{ID: "ar_sushin", Name: "Sushin Shyam"},
+		}},
+	})
+	multiOut, err := recs.NextRadioWithOptions(ctx, "user:live", "s_seed", RadioOptions{Limit: 10, Mode: "search"})
+	if err != nil {
+		t.Fatalf("multi-artist NextRadioWithOptions failed: %v", err)
+	}
+	foundMulti := false
+	for _, s := range multiOut {
+		if s.ID == "s_multi" && s.Reason == "Followed artist" {
+			foundMulti = true
+		}
+	}
+	if !foundMulti {
+		t.Fatalf("expected multi-credit Followed artist recognition on s_multi, got %+v", multiOut)
+	}
+}

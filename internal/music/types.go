@@ -288,19 +288,40 @@ type Analytics struct {
 	TopLanguages     []StatFacet `json:"top_languages"`
 }
 
+// OnboardingArtistOption represents a selectable artist tile during first-time taste onboarding.
+type OnboardingArtistOption struct {
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	ImageURL string `json:"image_url"`
+	Language string `json:"language,omitempty"`
+	Subtitle string `json:"subtitle,omitempty"`
+	Reason   string `json:"reason,omitempty"`
+}
+
+// OnboardingState persists per-profile cold-start language & favorite artist choices.
+type OnboardingState struct {
+	Completed bool                     `json:"completed"`
+	Skipped   bool                     `json:"skipped,omitempty"`
+	Languages []string                 `json:"languages,omitempty"`
+	Artists   []OnboardingArtistOption `json:"artists,omitempty"`
+	UpdatedAt time.Time                `json:"updated_at,omitempty"`
+}
+
 // HomeFeed powers the Spotify-style personalized home experience.
 type HomeFeed struct {
-	Greeting          string            `json:"greeting"`
-	ContinueListening *NowPlayingState  `json:"continue_listening,omitempty"`
-	JumpBackIn        []Song            `json:"jump_back_in"`
-	DailyMixes        []PersonalizedMix `json:"daily_mixes"`
-	Trending          []Song            `json:"trending"`
-	Charts            []PlaylistItem    `json:"charts"`
-	Playlists         []PlaylistItem    `json:"playlists"`
-	Albums            []Album           `json:"albums"`
-	LikedCount        int               `json:"liked_count"`
-	Following         []FollowedArtist  `json:"following"`
-	Stats             Analytics         `json:"stats"`
+	Greeting            string            `json:"greeting"`
+	ContinueListening   *NowPlayingState  `json:"continue_listening,omitempty"`
+	JumpBackIn          []Song            `json:"jump_back_in"`
+	DailyMixes          []PersonalizedMix `json:"daily_mixes"`
+	Trending            []Song            `json:"trending"`
+	Charts              []PlaylistItem    `json:"charts"`
+	Playlists           []PlaylistItem    `json:"playlists"`
+	Albums              []Album           `json:"albums"`
+	LikedCount          int               `json:"liked_count"`
+	Following           []FollowedArtist  `json:"following"`
+	Stats               Analytics         `json:"stats"`
+	NeedsOnboarding     bool              `json:"needs_onboarding"`
+	OnboardingLanguages []string          `json:"onboarding_languages,omitempty"`
 }
 
 // MusicEvent represents an interactive playback event logged by Web, Desktop, or Android AIO clients.

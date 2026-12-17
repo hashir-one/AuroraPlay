@@ -10,6 +10,8 @@ import type {
   HomeFeed,
   LyricsResult,
   NowPlayingState,
+  OnboardingArtistOption,
+  OnboardingState,
   SearchAllResult,
   Song,
   UserPlaylist,
@@ -139,15 +141,38 @@ export const musicApi = {
     ),
   getSong: (id: string) => reqJSON<Song>(apiPath(`/api/music/songs/${encodeURIComponent(id)}`)),
   getLyrics: (id: string) => reqJSON<LyricsResult>(apiPath(`/api/music/songs/${encodeURIComponent(id)}/lyrics`)),
-  getRadioNext: (songId: string, limit = 15) =>
-    reqJSON<Song[]>(apiPath(`/api/music/radio/next?song_id=${encodeURIComponent(songId)}&limit=${limit}`)),
+  getRadioNext: (songId: string, limit = 15, opts?: { mode?: 'search' | 'radio'; excludeIds?: string[] }) => {
+    const params = new URLSearchParams({ song_id: songId, limit: String(limit) })
+    if (opts?.mode) params.set('mode', opts.mode)
+    if (opts?.excludeIds && opts.excludeIds.length > 0) {
+      params.set('exclude_ids', opts.excludeIds.slice(0, 80).join(','))
+    }
+    return reqJSON<Song[]>(apiPath(`/api/music/radio/next?${params.toString()}`))
+  },
+  onboardingCatalog: (opts?: { langs?: string[]; q?: string; seedArtistIds?: string[] }) => {
+    const params = new URLSearchParams()
+    if (opts?.langs && opts.langs.length > 0) params.set('langs', opts.langs.join(','))
+    if (opts?.q && opts.q.trim()) params.set('q', opts.q.trim())
+    if (opts?.seedArtistIds && opts.seedArtistIds.length > 0) {
+      params.set('seed_artist_ids', opts.seedArtistIds.join(','))
+    }
+    return reqJSON<{ artists: OnboardingArtistOption[]; languages: string[] }>(
+      apiPath(`/api/music/onboarding/catalog?${params.toString()}`)
+    )
+  },
+  getOnboarding: () => reqJSON<OnboardingState>(apiPath('/api/music/onboarding')),
+  saveOnboarding: (payload: { skipped?: boolean; languages: string[]; artists: OnboardingArtistOption[] }) =>
+    reqJSON<{ saved: boolean; state: OnboardingState }>(apiPath('/api/music/onboarding'), {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
   getAlbum: (id: string) => reqJSON<Album>(apiPath(`/api/music/albums/${encodeURIComponent(id)}`)),
   getArtist: (id: string) => reqJSON<Artist>(apiPath(`/api/music/artists/${encodeURIComponent(id)}`)),
   getCatalogPlaylist: (id: string) => reqJSON<CatalogPlaylist>(apiPath(`/api/music/playlists/${encodeURIComponent(id)}`)),
 
   recordEvent: (
     songId: string,
-    eventType: 'play_start' | 'play_progress' | 'play_complete' | 'skip' | 'like' | 'unlike' | 'repeat' | 'search',
+    eventType: 'play_start' | 'play_progress' | 'play_engaged' | 'play_complete' | 'skip' | 'like' | 'unlike' | 'repeat' | 'search',
     sessionId: string,
     positionSec = 0,
     song?: Song

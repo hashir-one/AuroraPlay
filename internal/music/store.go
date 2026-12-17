@@ -54,9 +54,12 @@ type Store interface {
 	GetAnalytics(ctx context.Context, userKey string, days int) (Analytics, error)
 
 	GetState(ctx context.Context, key string) (string, error)
+	SetState(ctx context.Context, key, value string) error
+	ListStatePrefix(ctx context.Context, prefix string) (map[string]string, error)
 	ListUnprocessedPlayStarts(ctx context.Context, afterID int64, limit int) ([]MusicEvent, error)
 	UpsertCoOccurrences(ctx context.Context, pairs []db.MusicCoPlayPair, newLastEventID int64) error
 	ListRecentTasteEvents(ctx context.Context, since time.Time) ([]db.MusicTasteEventRow, error)
+	UpsertUserTastes(ctx context.Context, rows []db.MusicTasteRecord) error
 	ReplaceUserTastes(ctx context.Context, cutoff time.Time, rows []db.MusicTasteRecord) error
 	RefreshTrending(ctx context.Context, since time.Time, perLangLimit int) error
 	PruneOldData(ctx context.Context, eventBefore, historyBefore time.Time) error

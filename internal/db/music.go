@@ -1026,6 +1026,26 @@ ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()`, key
 	return err
 }
 
+// ListMusicStatesByPrefix fetches all key-value markers matching prefix cleanly.
+func (s *Store) ListMusicStatesByPrefix(ctx context.Context, prefix string) (map[string]string, error) {
+	out := make(map[string]string)
+	if s == nil || s.pool == nil || prefix == "" {
+		return out, nil
+	}
+	rows, err := s.pool.Query(ctx, `SELECT key, value FROM tg_music_state WHERE LEFT(key, CHAR_LENGTH($1)) = $1`, prefix)
+	if err != nil {
+		return out, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var k, v string
+		if rows.Scan(&k, &v) == nil {
+			out[k] = v
+		}
+	}
+	return out, rows.Err()
+}
+
 // ListUnprocessedMusicPlayStarts fetches a bounded page of play_start events strictly newer than afterID.
 func (s *Store) ListUnprocessedMusicPlayStarts(ctx context.Context, afterID int64, limit int) ([]MusicEventRecord, error) {
 	if s == nil || s.pool == nil {
@@ -1112,6 +1132,35 @@ WHERE e.user_key <> '' AND e.created_at >= $1`, since.UTC())
 		}
 	}
 	return out, rows.Err()
+}
+
+// UpsertMusicUserTastes merges taste affinity seeds for a profile without purging other profiles.
+func (s *Store) UpsertMusicUserTastes(ctx context.Context, rows []MusicTasteRecord) error {
+	if s == nil || s.pool == nil || len(rows) == 0 {
+		return nil
+	}
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	for _, r := range rows {
+		if r.UserKey == "" || r.EntityType == "" || r.EntityValue == "" {
+			continue
+		}
+		if _, err := tx.Exec(ctx, `
+INSERT INTO tg_music_user_taste (user_key, entity_type, entity_value, affinity_score, updated_at)
+VALUES ($1, $2, $3, $4, NOW())
+ON CONFLICT (user_key, entity_type, entity_value) DO UPDATE SET
+	affinity_score = GREATEST(tg_music_user_taste.affinity_score, EXCLUDED.affinity_score),
+	updated_at = NOW()`,
+			r.UserKey, r.EntityType, r.EntityValue, r.AffinityScore,
+		); err != nil {
+			return err
+		}
+	}
+	return tx.Commit(ctx)
 }
 
 // ReplaceUserMusicTastes prunes stale taste scores and upserts refreshed decayed scores cleanly.

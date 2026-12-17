@@ -79,8 +79,11 @@ interface PlayerContextValue {
   quality: AudioQuality
   useProxy: boolean
   eqEnabled: boolean
+  deepBassActive: boolean
   eqPresetId: string
   eqGains: number[]
+  hapticsEnabled: boolean
+  wakeLockEnabled: boolean
   sleepMode: SleepTimerMode
   sleepRemainingSec: number
   playbackRate: number
@@ -103,10 +106,30 @@ interface PlayerContextValue {
   setPlaybackRate: (rate: number) => void
   setUseProxy: (v: boolean) => void
   toggleEQ: () => void
+  toggleDeepBass: () => void
   setEQPreset: (presetId: string) => void
   setEQBand: (idx: number, gainDb: number) => void
+  setHapticsEnabled: (v: boolean) => void
+  setWakeLockEnabled: (v: boolean) => void
+  triggerHaptic: (ms?: number) => void
   setSleepTimer: (mode: SleepTimerMode) => void
-  playSong: (song: Song, opts?: { queue?: Song[]; startSec?: number; contextLabel?: string }) => void
+  playSong: (
+    song: Song,
+    opts?: {
+      queue?: Song[]
+      replaceQueue?: boolean
+      startRadio?: boolean
+      radioMode?: 'search' | 'radio'
+      startSec?: number
+      contextLabel?: string
+    }
+  ) => void
+  autoplayRadio: boolean
+  setAutoplayRadio: (v: boolean) => void
+  onboardingOpen: boolean
+  setOnboardingOpen: (open: boolean) => void
+  tasteRevision: number
+  notifyTasteUpdated: () => void
   startSongRadio: (song: Song) => Promise<void>
   togglePlayPause: () => void
   seekTo: (sec: number) => void
@@ -150,11 +173,16 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
   const pendingResumeRef = useRef<number | null>(null)
   const prefetchedForRef = useRef<string>('')
   const completeReportedRef = useRef<string>('')
+  const engagedReportedRef = useRef<string>('')
   const lastSavedPosRef = useRef<number>(0)
   const lastLocalSaveAtRef = useRef<number>(0)
   const hydratedScopeRef = useRef<string>('')
   const userInteractedRef = useRef<boolean>(false)
   const bootHydratedRef = useRef<boolean>(false)
+  const sessionSkippedIdsRef = useRef<Set<string>>(new Set())
+  const consecutiveEarlySkipsRef = useRef<number>(0)
+  const radioSeededRef = useRef<boolean>(false)
+  const radioModeRef = useRef<'search' | 'radio'>('radio')
 
   const bootSnapRef = useRef<SavedPlayerSnapshot | null | undefined>(undefined)
   if (bootSnapRef.current === undefined) {
@@ -191,6 +219,8 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
   const [eqEnabled, setEqEnabled] = useState<boolean>(() => localStorage.getItem(EQ_ENABLED_KEY) === '1')
   const [eqPresetId, setEqPresetId] = useState<string>(() => loadSavedEQPresetId())
   const [eqGains, setEqGains] = useState<number[]>(() => loadSavedEQGains(loadSavedEQPresetId()))
+  const [hapticsEnabled, setHapticsEnabledState] = useState<boolean>(() => localStorage.getItem('aurora_music_haptics') !== '0')
+  const [wakeLockEnabled, setWakeLockEnabledState] = useState<boolean>(() => localStorage.getItem('aurora_music_wakelock') !== '0')
 
   const [sleepMode, setSleepMode] = useState<SleepTimerMode>('off')
   const [sleepRemainingSec, setSleepRemainingSec] = useState<number>(0)
@@ -201,6 +231,9 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
 
   const [drawerTab, setDrawerTab] = useState<DrawerTab>('closed')
   const [expandedPlayer, setExpandedPlayer] = useState<boolean>(false)
+  const [autoplayRadio, setAutoplayRadioState] = useState<boolean>(() => localStorage.getItem('aurora_music_autoplay_radio') !== '0')
+  const [onboardingOpen, setOnboardingOpen] = useState<boolean>(false)
+  const [tasteRevision, setTasteRevision] = useState<number>(0)
   const [playContextLabel, setPlayContextLabel] = useState<string>(() => bootSnap?.contextLabel || 'Aurora Radio')
   const [lyrics, setLyrics] = useState<LyricsResult | null>(null)
   const [lyricsLoading, setLyricsLoading] = useState<boolean>(false)
@@ -215,12 +248,16 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
   const activeElRef = useRef<'direct' | 'proxy'>(localStorage.getItem(EQ_ENABLED_KEY) === '1' ? 'proxy' : 'direct')
   const eqEnabledRef = useRef<boolean>(eqEnabled)
   const eqGainsRef = useRef<number[]>(eqGains)
+  const eqPresetIdRef = useRef<string>(eqPresetId)
+  const prevEqSnapRef = useRef<{ enabled: boolean; presetId: string; gains: number[] } | null>(null)
+  const hapticsEnabledRef = useRef<boolean>(hapticsEnabled)
   const useProxyRef = useRef<boolean>(useProxy)
   const autoProxyFallbackRef = useRef<boolean>(autoProxyFallback)
   const qualityRef = useRef<AudioQuality>(quality)
   const volumeRef = useRef<number>(volume)
   const mutedRef = useRef<boolean>(muted)
   const playbackRateRef = useRef<number>(playbackRate)
+  const autoplayRadioRef = useRef<boolean>(autoplayRadio)
   const bgNativeBypassRef = useRef<boolean>(false)
   const bgSwapInFlightRef = useRef<boolean>(false)
   const intendedPlayingRef = useRef<boolean>(false)
@@ -239,12 +276,15 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
 
   eqEnabledRef.current = eqEnabled
   eqGainsRef.current = eqGains
+  eqPresetIdRef.current = eqPresetId
+  hapticsEnabledRef.current = hapticsEnabled
   useProxyRef.current = useProxy
   autoProxyFallbackRef.current = autoProxyFallback
   qualityRef.current = quality
   volumeRef.current = volume
   mutedRef.current = muted
   playbackRateRef.current = playbackRate
+  autoplayRadioRef.current = autoplayRadio
   currentSongRef.current = currentSong
   queueRef.current = queue
   queueIndexRef.current = queueIndex
@@ -385,14 +425,79 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
   const setSleepTimer = useCallback(
     (mode: SleepTimerMode) => {
       setSleepMode(mode)
-      if (mode === '15m') setSleepRemainingSec(15 * 60)
+      if (mode === '5m') setSleepRemainingSec(5 * 60)
+      else if (mode === '15m') setSleepRemainingSec(15 * 60)
       else if (mode === '30m') setSleepRemainingSec(30 * 60)
+      else if (mode === '45m') setSleepRemainingSec(45 * 60)
       else if (mode === '60m') setSleepRemainingSec(60 * 60)
       else setSleepRemainingSec(0)
       showToast(mode === 'off' ? 'Sleep timer turned off' : mode === 'track' ? 'Stopping after current track' : `Sleep timer set (${mode})`)
     },
     [showToast]
   )
+
+  const triggerHaptic = useCallback((ms = 10) => {
+    if (!hapticsEnabledRef.current) return
+    try {
+      if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+        navigator.vibrate(ms)
+      }
+    } catch {}
+  }, [])
+
+  const setHapticsEnabled = useCallback((v: boolean) => {
+    try {
+      localStorage.setItem('aurora_music_haptics', v ? '1' : '0')
+    } catch {}
+    hapticsEnabledRef.current = v
+    setHapticsEnabledState(v)
+    if (v) {
+      try {
+        navigator.vibrate?.(12)
+      } catch {}
+    }
+  }, [])
+
+  const setWakeLockEnabled = useCallback((v: boolean) => {
+    try {
+      localStorage.setItem('aurora_music_wakelock', v ? '1' : '0')
+    } catch {}
+    setWakeLockEnabledState(v)
+  }, [])
+
+  // Keep device screen awake while full-screen player/lyrics stage is open when Wake Lock is enabled
+  useEffect(() => {
+    if (!expandedPlayer || !wakeLockEnabled || typeof navigator === 'undefined') return
+    const wlApi = (navigator as Navigator & { wakeLock?: { request: (type: 'screen') => Promise<{ release: () => Promise<void> }> } }).wakeLock
+    if (!wlApi || typeof wlApi.request !== 'function') return
+
+    let sentinel: { release: () => Promise<void> } | null = null
+    let cancelled = false
+
+    const acquire = async () => {
+      if (document.hidden || cancelled) return
+      try {
+        sentinel = await wlApi.request('screen')
+        if (cancelled && sentinel) {
+          void sentinel.release()
+          sentinel = null
+        }
+      } catch {}
+    }
+    const onVis = () => {
+      if (!document.hidden && !sentinel) void acquire()
+    }
+    void acquire()
+    document.addEventListener('visibilitychange', onVis)
+    return () => {
+      cancelled = true
+      document.removeEventListener('visibilitychange', onVis)
+      if (sentinel) {
+        void sentinel.release().catch(() => {})
+        sentinel = null
+      }
+    }
+  }, [expandedPlayer, wakeLockEnabled])
 
   const loadLyricsFor = useCallback(async (songId: string) => {
     setLyrics(null)
@@ -415,21 +520,53 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
     return { list, idx }
   }, [])
 
+  const setAutoplayRadio = useCallback((v: boolean) => {
+    localStorage.setItem('aurora_music_autoplay_radio', v ? '1' : '0')
+    setAutoplayRadioState(v)
+    autoplayRadioRef.current = v
+  }, [])
+
+  const notifyTasteUpdated = useCallback(() => {
+    setTasteRevision((n) => n + 1)
+  }, [])
+
+  const collectExcludeIds = useCallback((list: Song[]): string[] => {
+    const out: string[] = []
+    const seen = new Set<string>()
+    for (const s of list) {
+      if (s.id && !seen.has(s.id)) {
+        seen.add(s.id)
+        out.push(s.id)
+      }
+    }
+    sessionSkippedIdsRef.current.forEach((id) => {
+      if (id && !seen.has(id)) {
+        seen.add(id)
+        out.push(id)
+      }
+    })
+    return out.slice(0, 80)
+  }, [])
+
   const prefetchRadioAfter = useCallback(
-    async (songId: string, baseQueue: Song[]) => {
-      if (!isAuthenticated || !songId || prefetchedForRef.current === songId) return
+    async (songId: string, baseQueue: Song[], mode?: 'search' | 'radio') => {
+      if (!isAuthenticated || !autoplayRadioRef.current || !songId || prefetchedForRef.current === songId) return
       prefetchedForRef.current = songId
       try {
-        const recs = await musicApi.getRadioNext(songId, 12)
-        if (!recs?.length) return
+        const recs = await musicApi.getRadioNext(songId, 12, {
+          mode: mode || radioModeRef.current,
+          excludeIds: collectExcludeIds(baseQueue),
+        })
+        if (!recs?.length || currentSongRef.current?.id !== songId) return
         setQueue((cur) => {
-          const seen = new Set((cur.length ? cur : baseQueue).slice(-20).map((s) => s.id))
-          const extra = recs.filter((s) => s.id && !seen.has(s.id))
-          return extra.length ? [...cur, ...extra] : cur
+          const activeList = cur.length ? cur : baseQueue
+          const seen = new Set(activeList.map((s) => s.id))
+          const extra = recs.filter((s) => s.id && !seen.has(s.id) && !sessionSkippedIdsRef.current.has(s.id))
+          return extra.length ? [...activeList, ...extra] : activeList
         })
       } catch {}
     },
-    [isAuthenticated]
+    [isAuthenticated, collectExcludeIds]
   )
 
   const setPlaybackRate = useCallback(
@@ -578,7 +715,17 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
   )
 
   const playSong = useCallback(
-    (song: Song, opts?: { queue?: Song[]; startSec?: number; contextLabel?: string }) => {
+    (
+      song: Song,
+      opts?: {
+        queue?: Song[]
+        replaceQueue?: boolean
+        startRadio?: boolean
+        radioMode?: 'search' | 'radio'
+        startSec?: number
+        contextLabel?: string
+      }
+    ) => {
       if (!song?.id) return
       setAutoProxyFallback(false)
       autoProxyFallbackRef.current = false
@@ -586,17 +733,37 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
         bgNativeBypassRef.current = false
       }
       completeReportedRef.current = ''
+      engagedReportedRef.current = ''
       prefetchedForRef.current = ''
+
+      const explicitList = Boolean(opts?.queue && opts.queue.length > 1)
+      if (opts?.startRadio) {
+        radioSeededRef.current = true
+        radioModeRef.current = opts.radioMode || 'search'
+        consecutiveEarlySkipsRef.current = 0
+      } else if (opts?.replaceQueue || explicitList) {
+        radioSeededRef.current = Boolean(opts?.contextLabel?.startsWith('Radio') || opts?.contextLabel?.startsWith('Taste Radio'))
+        if (opts?.radioMode) radioModeRef.current = opts.radioMode
+        consecutiveEarlySkipsRef.current = 0
+      }
+
       if (opts?.contextLabel) {
         setPlayContextLabel(opts.contextLabel)
-      } else if (opts?.queue && opts.queue.length > 1) {
+      } else if (opts?.startRadio) {
+        setPlayContextLabel(`Taste Radio · ${song.name}`)
+      } else if (explicitList) {
         setPlayContextLabel(song.album?.name ? `Playing · ${song.album.name}` : 'Up Next Queue')
       }
 
-      let nextQ = opts?.queue && opts.queue.length > 0 ? opts.queue : queue
+      let nextQ: Song[]
+      if (opts?.replaceQueue || opts?.startRadio) {
+        nextQ = opts?.queue && opts.queue.length > 0 ? opts.queue : [song]
+      } else {
+        nextQ = opts?.queue && opts.queue.length > 0 ? opts.queue : queue
+      }
       let nextIdx = nextQ.findIndex((s) => s.id === song.id)
       if (nextIdx < 0) {
-        nextQ = [song, ...nextQ.filter((s) => s.id !== song.id)]
+        nextQ = opts?.replaceQueue || opts?.startRadio ? [song] : [song, ...nextQ.filter((s) => s.id !== song.id)]
         nextIdx = 0
       }
       const trimmed = trimBoundedQueue(nextQ, nextIdx)
@@ -636,8 +803,8 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
         void musicApi.recordEvent(song.id, 'play_start', sessionIdRef.current, opts?.startSec || 0, song).catch(() => {})
         void musicApi.saveNowPlaying(song.id, opts?.startSec || 0, song, boundedQ).catch(() => {})
         lastSavedPosRef.current = opts?.startSec || 0
-        if (trimmed.list.length - 1 - trimmed.idx <= 1) {
-          void prefetchRadioAfter(song.id, trimmed.list)
+        if (opts?.startRadio || (autoplayRadioRef.current && trimmed.list.length - 1 - trimmed.idx <= 2)) {
+          void prefetchRadioAfter(song.id, trimmed.list, opts?.radioMode || radioModeRef.current)
         }
       }
 
@@ -659,11 +826,14 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
       if (!song?.id) return
       showToast(`Starting Radio from "${song.name}"...`)
       try {
-        const recs = await musicApi.getRadioNext(song.id, 18)
+        const recs = await musicApi.getRadioNext(song.id, 18, {
+          mode: 'radio',
+          excludeIds: Array.from(sessionSkippedIdsRef.current),
+        })
         const list = [song, ...(recs || []).filter((r) => r.id !== song.id)]
-        playSong(song, { queue: list, contextLabel: `Radio · ${song.name}` })
+        playSong(song, { queue: list, replaceQueue: true, radioMode: 'radio', contextLabel: `Radio · ${song.name}` })
       } catch {
-        playSong(song, { contextLabel: `Radio · ${song.name}` })
+        playSong(song, { queue: [song], replaceQueue: true, startRadio: true, radioMode: 'radio', contextLabel: `Radio · ${song.name}` })
       }
     },
     [playSong, showToast]
@@ -723,8 +893,13 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
   const skipNext = useCallback(async () => {
     if (!currentSong) return
     const a = getActiveAudio()
-    if (a && a.currentTime < (duration || 100) * 0.4 && completeReportedRef.current !== currentSong.id) {
-      void musicApi.recordEvent(currentSong.id, 'skip', sessionIdRef.current, Math.floor(a.currentTime)).catch(() => {})
+    const isEarlySkip = Boolean(a && a.currentTime < Math.min(30, (duration || 100) * 0.4) && engagedReportedRef.current !== currentSong.id)
+    if (isEarlySkip && a) {
+      sessionSkippedIdsRef.current.add(currentSong.id)
+      consecutiveEarlySkipsRef.current += 1
+      void musicApi.recordEvent(currentSong.id, 'skip', sessionIdRef.current, Math.floor(a.currentTime), currentSong).catch(() => {})
+    } else if (!isEarlySkip) {
+      consecutiveEarlySkipsRef.current = 0
     }
     if (repeat === 'one') {
       seekTo(0)
@@ -736,24 +911,51 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
       playSong(queue[pick], { queue })
       return
     }
-    if (queueIndex >= 0 && queueIndex+1 < queue.length) {
-      playSong(queue[queueIndex + 1], { queue })
+    if (queueIndex >= 0 && queueIndex + 1 < queue.length) {
+      const nextTrack = queue[queueIndex + 1]
+      const shouldRetuneTail = isEarlySkip && radioSeededRef.current && autoplayRadioRef.current && consecutiveEarlySkipsRef.current >= 2
+      if (shouldRetuneTail) {
+        consecutiveEarlySkipsRef.current = 0
+        const headQueue = queue.slice(0, queueIndex + 2)
+        playSong(nextTrack, { queue: headQueue, replaceQueue: true, radioMode: radioModeRef.current })
+        showToast('Retuning Up Next to your taste...')
+        void musicApi
+          .getRadioNext(nextTrack.id, 12, {
+            mode: radioModeRef.current,
+            excludeIds: collectExcludeIds(queue),
+          })
+          .then((recs) => {
+            if (!recs?.length || currentSongRef.current?.id !== nextTrack.id) return
+            const seen = new Set(headQueue.map((s) => s.id))
+            const freshTail = recs.filter((s) => s.id && !seen.has(s.id) && !sessionSkippedIdsRef.current.has(s.id))
+            if (freshTail.length > 0) {
+              setQueue([...headQueue, ...freshTail])
+            }
+          })
+          .catch(() => {})
+      } else {
+        playSong(nextTrack, { queue })
+      }
       return
     }
     if (repeat === 'all' && queue.length > 0) {
       playSong(queue[0], { queue })
       return
     }
-    // Await fresh Radio tracks cleanly (fixes old 300ms race timer)
+    if (!autoplayRadioRef.current) return
+    // Await fresh Radio tracks cleanly when reaching queue end
     try {
-      const recs = await musicApi.getRadioNext(currentSong.id, 12)
-      const next = recs.find((s) => s.id !== currentSong.id)
+      const recs = await musicApi.getRadioNext(currentSong.id, 12, {
+        mode: radioModeRef.current,
+        excludeIds: collectExcludeIds(queue),
+      })
+      const next = recs.find((s) => s.id !== currentSong.id && !sessionSkippedIdsRef.current.has(s.id))
       if (next) {
         const merged = [...queue, ...recs.filter((r) => !queue.some((q) => q.id === r.id))]
         playSong(next, { queue: merged })
       }
     } catch {}
-  }, [currentSong, getActiveAudio, duration, repeat, shuffle, queue, queueIndex, seekTo, playSong])
+  }, [currentSong, getActiveAudio, duration, repeat, shuffle, queue, queueIndex, seekTo, playSong, showToast, collectExcludeIds])
 
   const skipPrevious = useCallback(() => {
     if (progress > 3) {
@@ -798,6 +1000,85 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
       })
     }
   }, [getActiveAudio, isPlaying, currentSong, startAudioSource, showToast])
+
+  const deepBassActive = eqEnabled && eqPresetId === 'aurora-bass'
+
+  const toggleDeepBass = useCallback(() => {
+    const bassPreset = EQ_PRESETS.find((p) => p.id === 'aurora-bass')
+    if (!bassPreset) return
+    const curAudio = getActiveAudio()
+    const savedPos = curAudio && Number.isFinite(curAudio.currentTime) ? curAudio.currentTime : progressRef.current
+    const wasPlaying = Boolean(curAudio ? !curAudio.paused : isPlaying)
+    const currentlyDeep = eqEnabledRef.current && eqPresetIdRef.current === 'aurora-bass'
+    triggerHaptic(12)
+
+    if (currentlyDeep) {
+      const snap = prevEqSnapRef.current
+      prevEqSnapRef.current = null
+      const nextEnabled = snap ? snap.enabled : false
+      const nextPreset = snap ? snap.presetId : 'flat'
+      const nextGains = snap ? [...snap.gains] : [...EQ_PRESETS[0].gains]
+
+      eqEnabledRef.current = nextEnabled
+      eqPresetIdRef.current = nextPreset
+      eqGainsRef.current = nextGains
+      bgNativeBypassRef.current = false
+      try {
+        localStorage.setItem(EQ_ENABLED_KEY, nextEnabled ? '1' : '0')
+        localStorage.setItem(EQ_PRESET_KEY, nextPreset)
+        localStorage.setItem(EQ_GAINS_KEY, JSON.stringify(nextGains))
+      } catch {}
+      setEqEnabled(nextEnabled)
+      setEqPresetId(nextPreset)
+      setEqGains(nextGains)
+      if (dspRef.current.isAttached()) {
+        dspRef.current.applyBands(nextGains, nextEnabled)
+      }
+      showToast('Aurora Deep Bass disabled')
+      if (currentSong && nextEnabled !== true) {
+        void startAudioSource(currentSong, savedPos, {
+          useWebAudio: false,
+          pauseAfterLoad: !wasPlaying,
+        })
+      }
+      return
+    }
+
+    if (eqPresetIdRef.current !== 'aurora-bass') {
+      prevEqSnapRef.current = {
+        enabled: eqEnabledRef.current,
+        presetId: eqPresetIdRef.current,
+        gains: [...eqGainsRef.current],
+      }
+    }
+    const bassGains = [...bassPreset.gains]
+    const wasAlreadyProxyWebAudio = eqEnabledRef.current
+    eqEnabledRef.current = true
+    eqPresetIdRef.current = bassPreset.id
+    eqGainsRef.current = bassGains
+    bgNativeBypassRef.current = false
+    try {
+      localStorage.setItem(EQ_ENABLED_KEY, '1')
+      localStorage.setItem(EQ_PRESET_KEY, bassPreset.id)
+      localStorage.setItem(EQ_GAINS_KEY, JSON.stringify(bassGains))
+    } catch {}
+    setEqEnabled(true)
+    setEqPresetId(bassPreset.id)
+    setEqGains(bassGains)
+
+    if (proxyAudioRef.current) {
+      dspRef.current.attach(proxyAudioRef.current)
+      dspRef.current.applyBands(bassGains, true)
+      void dspRef.current.resume()
+    }
+    showToast('Aurora Deep Bass enabled')
+    if (currentSong && !wasAlreadyProxyWebAudio) {
+      void startAudioSource(currentSong, savedPos, {
+        useWebAudio: true,
+        pauseAfterLoad: !wasPlaying,
+      })
+    }
+  }, [getActiveAudio, isPlaying, currentSong, startAudioSource, showToast, triggerHaptic])
 
   const setUseProxy = useCallback(
     (v: boolean) => {
@@ -1537,7 +1818,12 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
           const boundedQ = getBoundedQueueSnapshot(queue, queueIndex)
           void musicApi.saveNowPlaying(currentSong.id, Math.floor(a.currentTime), currentSong, boundedQ).catch(() => {})
         }
-        if (isAuthenticated && a.duration > 10 && a.currentTime >= Math.min(30, a.duration * 0.5) && completeReportedRef.current !== currentSong.id) {
+        if (isAuthenticated && a.duration > 10 && a.currentTime >= Math.min(30, a.duration * 0.5) && engagedReportedRef.current !== currentSong.id) {
+          engagedReportedRef.current = currentSong.id
+          consecutiveEarlySkipsRef.current = 0
+          void musicApi.recordEvent(currentSong.id, 'play_engaged', sessionIdRef.current, Math.floor(a.currentTime), currentSong).catch(() => {})
+        }
+        if (isAuthenticated && a.duration > 10 && a.currentTime >= Math.max(45, a.duration * 0.82) && completeReportedRef.current !== currentSong.id) {
           completeReportedRef.current = currentSong.id
           void musicApi.recordEvent(currentSong.id, 'play_complete', sessionIdRef.current, Math.floor(a.currentTime), currentSong).catch(() => {})
         }
@@ -1621,8 +1907,11 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
         quality,
         useProxy,
         eqEnabled,
+        deepBassActive,
         eqPresetId,
         eqGains,
+        hapticsEnabled,
+        wakeLockEnabled,
         sleepMode,
         sleepRemainingSec,
         playbackRate,
@@ -1645,10 +1934,20 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
         setPlaybackRate,
         setUseProxy,
         toggleEQ,
+        toggleDeepBass,
         setEQPreset,
         setEQBand,
+        setHapticsEnabled,
+        setWakeLockEnabled,
+        triggerHaptic,
         setSleepTimer,
         playSong,
+        autoplayRadio,
+        setAutoplayRadio,
+        onboardingOpen,
+        setOnboardingOpen,
+        tasteRevision,
+        notifyTasteUpdated,
         startSongRadio,
         togglePlayPause,
         seekTo,

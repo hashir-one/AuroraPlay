@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { Compass, Disc3, Flame, Headphones, Music2, Radio, Search, Sparkles, Trash2, X } from 'lucide-react'
 import { SongRow } from '../components/SongRow'
 import { useAuth } from '../context/AuthContext'
+import { usePlayer } from '../context/PlayerContext'
 import type { Album, ArtistRef, CatalogPlaylist, Song } from '../types'
 import { getBestImage, musicApi } from '../utils/api'
 
@@ -26,6 +27,7 @@ export function SearchView({
   onNavigate: (hash: string) => void
 }) {
   const { isAuthenticated } = useAuth()
+  const { playSong } = usePlayer()
   const [query, setQuery] = useState(initialQuery || '')
   const [filter, setFilter] = useState<SearchFilter>('all')
   const [recent, setRecent] = useState<string[]>([])
@@ -205,10 +207,34 @@ export function SearchView({
 
       {(filter === 'all' || filter === 'songs') && songs.length > 0 && (
         <section>
-          <h2 style={{ margin: '0 0 10px 0', fontSize: 17, fontWeight: 700 }}>Songs</h2>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', margin: '0 0 10px 0', gap: 10 }}>
+            <h2 style={{ margin: 0, fontSize: 17, fontWeight: 700 }}>Songs · Taste Radio</h2>
+            {songs.length > 1 && (
+              <button
+                type="button"
+                className="btn-glass"
+                style={{ padding: '5px 11px', fontSize: 11.5 }}
+                onClick={() =>
+                  playSong(songs[0], {
+                    queue: songs,
+                    replaceQueue: true,
+                    contextLabel: query ? `Search Results · ${query}` : 'Search Results',
+                  })
+                }
+              >
+                Play All Results
+              </button>
+            )}
+          </div>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
             {songs.map((s) => (
-              <SongRow key={s.id} song={s} contextQueue={songs} onNavigate={onNavigate} />
+              <SongRow
+                key={s.id}
+                song={s}
+                playMode="radio"
+                contextLabel={`Taste Radio · ${s.name}`}
+                onNavigate={onNavigate}
+              />
             ))}
           </div>
         </section>

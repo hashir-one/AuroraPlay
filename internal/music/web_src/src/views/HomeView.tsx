@@ -12,7 +12,7 @@ type HomeTab = 'all' | 'mixes' | 'charts' | 'trending'
 
 export function HomeView({ onNavigate }: { onNavigate: (hash: string) => void }) {
   const { isAuthenticated, activeProfile, setAuthModalOpen } = useAuth()
-  const { playSong, togglePlayPause, userPlaylists, currentSong, progress, queue, isPlaying } = usePlayer()
+  const { playSong, togglePlayPause, userPlaylists, currentSong, progress, queue, isPlaying, setOnboardingOpen, tasteRevision } = usePlayer()
   const [feed, setFeed] = useState<HomeFeed | null>(null)
   const [tab, setTab] = useState<HomeTab>('all')
   const [loading, setLoading] = useState(false)
@@ -25,6 +25,9 @@ export function HomeView({ onNavigate }: { onNavigate: (hash: string) => void })
     try {
       const data = await musicApi.home()
       setFeed(data)
+      if (data.needs_onboarding) {
+        setOnboardingOpen(true)
+      }
     } catch (e: unknown) {
       setErr(e instanceof Error ? e.message : 'Failed to load music home')
     } finally {
@@ -34,7 +37,7 @@ export function HomeView({ onNavigate }: { onNavigate: (hash: string) => void })
 
   useEffect(() => {
     void load()
-  }, [isAuthenticated, activeProfile?.id])
+  }, [isAuthenticated, activeProfile?.id, tasteRevision])
 
   if (!isAuthenticated) {
     return (
@@ -72,7 +75,10 @@ export function HomeView({ onNavigate }: { onNavigate: (hash: string) => void })
             </div>
           </div>
 
-          <div style={{ display: 'flex', gap: 8 }}>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            <button className="btn-glass" style={{ padding: '7px 12px', fontSize: 12 }} onClick={() => setOnboardingOpen(true)}>
+              <Sparkles size={14} color="var(--gold-bright)" /> Tune Taste
+            </button>
             <button className="btn-glass" style={{ padding: '7px 12px', fontSize: 12 }} onClick={() => onNavigate('#/analytics')}>
               <BarChart3 size={14} color="var(--cyan)" /> {feed?.stats?.listening_minutes || 0} min listened
             </button>
@@ -270,7 +276,7 @@ export function HomeView({ onNavigate }: { onNavigate: (hash: string) => void })
           <h2 style={{ margin: '0 0 12px 0', fontSize: 18, fontWeight: 700 }}>Jump Back In</h2>
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(min(270px, 100%), 1fr))', gap: 6 }}>
             {feed.jump_back_in.slice(0, 6).map((song) => (
-              <SongRow key={song.id} song={song} contextQueue={feed.jump_back_in} onNavigate={onNavigate} />
+              <SongRow key={song.id} song={song} playMode="radio" contextLabel={`Taste Radio · ${song.name}`} onNavigate={onNavigate} />
             ))}
           </div>
         </section>
@@ -306,7 +312,7 @@ export function HomeView({ onNavigate }: { onNavigate: (hash: string) => void })
           </h2>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
             {feed.trending.slice(0, 15).map((song, idx) => (
-              <SongRow key={song.id} song={song} index={idx} contextQueue={feed.trending} onNavigate={onNavigate} />
+              <SongRow key={song.id} song={song} index={idx} playMode="radio" contextLabel={`Taste Radio · ${song.name}`} onNavigate={onNavigate} />
             ))}
           </div>
         </section>

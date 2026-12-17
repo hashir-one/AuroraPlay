@@ -252,6 +252,7 @@ func (s *Store) DeleteProfile(ctx context.Context, ownerUserKey string, profileI
 	_, _ = s.pool.Exec(ctx, `DELETE FROM tg_music_history WHERE user_key = $1`, scopedKey)
 	_, _ = s.pool.Exec(ctx, `DELETE FROM tg_music_search_history WHERE user_key = $1`, scopedKey)
 	_, _ = s.pool.Exec(ctx, `DELETE FROM tg_music_now_playing WHERE user_key = $1`, scopedKey)
+	_, _ = s.pool.Exec(ctx, `DELETE FROM tg_music_state WHERE key = $1`, "onboarding:"+scopedKey)
 	_, err = s.pool.Exec(ctx, `DELETE FROM tg_user_profiles WHERE id = $1 AND owner_user_key = $2`, profileID, ownerUserKey)
 	return err
 }

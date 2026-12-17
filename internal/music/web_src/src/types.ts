@@ -219,6 +219,23 @@ export interface Analytics {
   top_languages: StatFacet[]
 }
 
+export interface OnboardingArtistOption {
+  id: string
+  name: string
+  image_url: string
+  language?: string
+  subtitle?: string
+  reason?: string
+}
+
+export interface OnboardingState {
+  completed: boolean
+  skipped?: boolean
+  languages?: string[]
+  artists?: OnboardingArtistOption[]
+  updated_at?: string
+}
+
 export interface HomeFeed {
   greeting: string
   continue_listening?: NowPlayingState
@@ -231,6 +248,8 @@ export interface HomeFeed {
   liked_count: number
   following: FollowedArtist[]
   stats: Analytics
+  needs_onboarding?: boolean
+  onboarding_languages?: string[]
 }
 
 export interface UserProfile {
@@ -254,7 +273,7 @@ export interface AppInfo {
 
 export type AudioQuality = '96' | '160' | '320'
 export type RepeatMode = 'off' | 'all' | 'one'
-export type SleepTimerMode = 'off' | '15m' | '30m' | '60m' | 'track'
+export type SleepTimerMode = 'off' | '5m' | '15m' | '30m' | '45m' | '60m' | 'track'
 
 export interface EQPreset {
   id: string

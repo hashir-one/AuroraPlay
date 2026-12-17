@@ -400,6 +400,14 @@ func (p *PGStore) GetState(ctx context.Context, key string) (string, error) {
 	return p.db.GetMusicState(ctx, key)
 }
 
+func (p *PGStore) SetState(ctx context.Context, key, value string) error {
+	return p.db.SetMusicState(ctx, key, value)
+}
+
+func (p *PGStore) ListStatePrefix(ctx context.Context, prefix string) (map[string]string, error) {
+	return p.db.ListMusicStatesByPrefix(ctx, prefix)
+}
+
 func (p *PGStore) ListUnprocessedPlayStarts(ctx context.Context, afterID int64, limit int) ([]MusicEvent, error) {
 	recs, err := p.db.ListUnprocessedMusicPlayStarts(ctx, afterID, limit)
 	if err != nil {
@@ -426,6 +434,10 @@ func (p *PGStore) UpsertCoOccurrences(ctx context.Context, pairs []db.MusicCoPla
 
 func (p *PGStore) ListRecentTasteEvents(ctx context.Context, since time.Time) ([]db.MusicTasteEventRow, error) {
 	return p.db.ListRecentMusicTasteEvents(ctx, since)
+}
+
+func (p *PGStore) UpsertUserTastes(ctx context.Context, rows []db.MusicTasteRecord) error {
+	return p.db.UpsertMusicUserTastes(ctx, rows)
 }
 
 func (p *PGStore) ReplaceUserTastes(ctx context.Context, cutoff time.Time, rows []db.MusicTasteRecord) error {

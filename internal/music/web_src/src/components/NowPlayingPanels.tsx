@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { ArrowDown, ArrowUp, BookmarkPlus, Power, Trash2 } from 'lucide-react'
+import { ArrowDown, ArrowUp, BookmarkPlus, Power, Sparkles, Smartphone, SunMedium, Trash2 } from 'lucide-react'
 import { usePlayer } from '../context/PlayerContext'
 import { formatDuration, getBestImage, getPrimaryArtistLine } from '../utils/api'
 import { EQ_LABELS, EQ_PRESETS } from '../utils/dspEngine'
@@ -107,6 +107,8 @@ export function QueuePanel({ onSelectClose }: { onSelectClose?: () => void }) {
     removeFromQueue,
     clearUpcomingQueue,
     saveQueueAsPlaylist,
+    autoplayRadio,
+    setAutoplayRadio,
   } = usePlayer()
 
   const [playlistTitle, setPlaylistTitle] = useState('')
@@ -126,13 +128,24 @@ export function QueuePanel({ onSelectClose }: { onSelectClose?: () => void }) {
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
         <span style={{ fontSize: 12, fontWeight: 700, color: 'var(--muted)' }}>UPCOMING RADIO &amp; QUEUE</span>
-        {queue.length > queueIndex + 1 && (
-          <button className="btn-glass" style={{ minHeight: 36, padding: '6px 12px', fontSize: 12 }} onClick={clearUpcomingQueue}>
-            Clear Next
+        <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+          <button
+            type="button"
+            className={autoplayRadio ? 'btn-gold' : 'btn-glass'}
+            style={{ minHeight: 32, padding: '4px 10px', fontSize: 11 }}
+            onClick={() => setAutoplayRadio(!autoplayRadio)}
+            title="Toggle automatic Spotify-style Taste Radio continuation"
+          >
+            Radio {autoplayRadio ? 'ON' : 'OFF'}
           </button>
-        )}
+          {queue.length > queueIndex + 1 && (
+            <button className="btn-glass" style={{ minHeight: 32, padding: '4px 10px', fontSize: 11.5 }} onClick={clearUpcomingQueue}>
+              Clear Next
+            </button>
+          )}
+        </div>
       </div>
 
       {queue.length > 0 && (
@@ -194,6 +207,11 @@ export function QueuePanel({ onSelectClose }: { onSelectClose?: () => void }) {
                   <div className="clamp-1" style={{ fontSize: 11, color: 'var(--muted)' }}>
                     {getPrimaryArtistLine(s)} · {formatDuration(s.duration)}
                   </div>
+                  {s.reason && idx > queueIndex && (
+                    <div className="clamp-1" style={{ fontSize: 10.5, color: 'var(--gold)', marginTop: 1 }}>
+                      {s.reason}
+                    </div>
+                  )}
                 </div>
                 {!isCur && (
                   <div style={{ display: 'flex', gap: 6, flexShrink: 0 }} onClick={(e) => e.stopPropagation()}>
@@ -237,7 +255,22 @@ export function QueuePanel({ onSelectClose }: { onSelectClose?: () => void }) {
 }
 
 export function EqualizerPanel({ activeView = true }: { activeView?: boolean }) {
-  const { isPlaying, eqEnabled, toggleEQ, eqPresetId, setEQPreset, eqGains, setEQBand, dsp } = usePlayer()
+  const {
+    isPlaying,
+    eqEnabled,
+    deepBassActive,
+    toggleEQ,
+    toggleDeepBass,
+    eqPresetId,
+    setEQPreset,
+    eqGains,
+    setEQBand,
+    hapticsEnabled,
+    setHapticsEnabled,
+    wakeLockEnabled,
+    setWakeLockEnabled,
+    dsp,
+  } = usePlayer()
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
 
   useEffect(() => {
@@ -290,6 +323,38 @@ export function EqualizerPanel({ activeView = true }: { activeView?: boolean }) 
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+      {/* Aurora Deep Bass Quick Card */}
+      <div
+        className="glass-panel"
+        style={{
+          padding: 12,
+          borderRadius: 14,
+          borderColor: deepBassActive ? 'var(--border-gold)' : 'var(--border)',
+          background: deepBassActive ? 'linear-gradient(125deg, rgba(212,175,55,0.18), rgba(56,189,248,0.06))' : 'var(--glass)',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: 10,
+        }}
+      >
+        <div style={{ minWidth: 0 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 800, fontSize: 13.5, color: deepBassActive ? 'var(--gold-bright)' : 'var(--text)' }}>
+            <Sparkles size={14} color="var(--gold-bright)" /> Aurora Deep Bass Mode
+          </div>
+          <div style={{ fontSize: 11, color: 'var(--muted)', marginTop: 2 }}>
+            +6 dB sub-bass warmth with balanced vocal clarity
+          </div>
+        </div>
+        <button
+          type="button"
+          className={deepBassActive ? 'btn-gold' : 'btn-glass'}
+          style={{ minHeight: 36, padding: '6px 12px', fontSize: 12, flexShrink: 0 }}
+          onClick={toggleDeepBass}
+        >
+          {deepBassActive ? 'ON' : 'Enable'}
+        </button>
+      </div>
+
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
         <div>
           <div style={{ fontWeight: 700, fontSize: 14 }}>10-Band Web Audio EQ</div>
@@ -344,6 +409,37 @@ export function EqualizerPanel({ activeView = true }: { activeView?: boolean }) 
             />
           </div>
         ))}
+      </div>
+
+      {/* Mobile & Stage Comfort Controls */}
+      <div className="glass-panel" style={{ padding: 11, borderRadius: 14, display: 'flex', flexDirection: 'column', gap: 8 }}>
+        <div style={{ fontSize: 11, fontWeight: 700, color: 'var(--muted)', letterSpacing: '0.04em' }}>PLAYER EXPERIENCE OPTIONS</div>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+          <span style={{ fontSize: 12.5, display: 'flex', alignItems: 'center', gap: 7 }}>
+            <SunMedium size={14} color="var(--gold)" /> Keep screen awake in full player
+          </span>
+          <button
+            type="button"
+            className={wakeLockEnabled ? 'btn-gold' : 'btn-glass'}
+            style={{ minHeight: 30, padding: '4px 11px', fontSize: 11.5 }}
+            onClick={() => setWakeLockEnabled(!wakeLockEnabled)}
+          >
+            {wakeLockEnabled ? 'ON' : 'OFF'}
+          </button>
+        </div>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+          <span style={{ fontSize: 12.5, display: 'flex', alignItems: 'center', gap: 7 }}>
+            <Smartphone size={14} color="var(--cyan)" /> Haptic feedback on gestures
+          </span>
+          <button
+            type="button"
+            className={hapticsEnabled ? 'btn-gold' : 'btn-glass'}
+            style={{ minHeight: 30, padding: '4px 11px', fontSize: 11.5 }}
+            onClick={() => setHapticsEnabled(!hapticsEnabled)}
+          >
+            {hapticsEnabled ? 'ON' : 'OFF'}
+          </button>
+        </div>
       </div>
     </div>
   )
