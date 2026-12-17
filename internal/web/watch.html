@@ -311,10 +311,14 @@
       box-shadow: 0 16px 38px rgba(0, 0, 0, 0.78);
       max-height: min(68dvh, 210px);
       overflow-y: auto;
+      scrollbar-width: thin;
     }
+    .plyr__menu__container::-webkit-scrollbar { width: 4px; }
+    .plyr__menu__container::-webkit-scrollbar-thumb { background: rgba(212, 175, 55, 0.4); border-radius: 99px; }
     .plyr__menu__container [role="menuitem"],
     .plyr__menu__container [role="menuitemradio"] {
-      min-height: 40px;
+      min-height: 36px;
+      padding: 6px 12px;
     }
     .plyr:has(.plyr__menu__container:not([hidden])) .plyr__control--overlaid,
     .plyr--menu-open .plyr__control--overlaid {
@@ -828,7 +832,9 @@
       .mini-btn { min-height: 40px; min-width: 46px; padding: 8px 13px; font-size: 0.8rem; }
       .copy-pill { min-height: 38px; min-width: 64px; padding: 7px 14px; }
       .mirror-picker { min-height: 40px; }
-      .icon-btn { min-height: 38px; padding: 7px 12px; }
+      .icon-btn { min-height: 40px; padding: 7px 11px; }
+      .top-actions .icon-btn span { display: none; }
+      .top-actions .icon-btn { width: 40px; height: 40px; padding: 0; }
       .plyr--video .plyr__controls { padding: 26px 8px 8px; gap: 6px; }
       .plyr--video .plyr__controls .plyr__control { min-width: 38px; min-height: 38px; padding: 8px; margin: 0; }
       .plyr--video .plyr__progress { min-width: 92px; }
