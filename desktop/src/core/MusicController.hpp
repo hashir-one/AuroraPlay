@@ -26,8 +26,10 @@ class MusicController : public QObject {
     Q_PROPERTY(double speed READ speed WRITE setSpeed NOTIFY settingsChanged)
     Q_PROPERTY(QString bitrate READ bitrate WRITE setBitrate NOTIFY settingsChanged)
     Q_PROPERTY(bool preferProxy READ preferProxy WRITE setPreferProxy NOTIFY settingsChanged)
+    Q_PROPERTY(bool autoplayRadio READ autoplayRadio WRITE setAutoplayRadio NOTIFY settingsChanged)
     Q_PROPERTY(bool shuffle READ shuffle WRITE setShuffle NOTIFY queueChanged)
     Q_PROPERTY(QString repeatMode READ repeatMode WRITE setRepeatMode NOTIFY queueChanged)
+    Q_PROPERTY(QString playContextLabel READ playContextLabel NOTIFY queueChanged)
     Q_PROPERTY(QVariantMap currentTrack READ currentTrack NOTIFY playbackStateChanged)
     Q_PROPERTY(QString currentSongId READ currentSongId NOTIFY playbackStateChanged)
     Q_PROPERTY(bool isCurrentLiked READ isCurrentLiked NOTIFY playbackStateChanged)
@@ -35,11 +37,19 @@ class MusicController : public QObject {
 
     Q_PROPERTY(bool expandedStage READ expandedStage WRITE setExpandedStage NOTIFY uiStateChanged)
     Q_PROPERTY(bool miniDismissed READ miniDismissed WRITE setMiniDismissed NOTIFY uiStateChanged)
+    Q_PROPERTY(bool onboardingDialogOpen READ onboardingDialogOpen WRITE setOnboardingDialogOpen NOTIFY uiStateChanged)
+
+    Q_PROPERTY(bool needsOnboarding READ needsOnboarding NOTIFY homeChanged)
+    Q_PROPERTY(bool onboardingLoading READ onboardingLoading NOTIFY onboardingChanged)
+    Q_PROPERTY(QVariantList onboardingCatalog READ onboardingCatalog NOTIFY onboardingChanged)
+    Q_PROPERTY(QStringList onboardingSavedLanguages READ onboardingSavedLanguages NOTIFY onboardingChanged)
+    Q_PROPERTY(QVariantList onboardingSavedArtists READ onboardingSavedArtists NOTIFY onboardingChanged)
 
     Q_PROPERTY(QString sleepTimerMode READ sleepTimerMode NOTIFY settingsChanged)
     Q_PROPERTY(int sleepRemainingSec READ sleepRemainingSec NOTIFY settingsChanged)
 
     Q_PROPERTY(bool eqEnabled READ eqEnabled WRITE setEqEnabled NOTIFY eqChanged)
+    Q_PROPERTY(bool deepBassActive READ deepBassActive NOTIFY eqChanged)
     Q_PROPERTY(QString eqPreset READ eqPreset NOTIFY eqChanged)
     Q_PROPERTY(QVariantList eqBands READ eqBands NOTIFY eqChanged)
     Q_PROPERTY(QStringList eqPresetNames READ eqPresetNames CONSTANT)
@@ -91,8 +101,10 @@ public:
     double speed() const { return m_speed; }
     QString bitrate() const { return m_bitrate; }
     bool preferProxy() const { return m_preferProxy; }
+    bool autoplayRadio() const { return m_autoplayRadio; }
     bool shuffle() const { return m_shuffle; }
     QString repeatMode() const { return m_repeatMode; }
+    QString playContextLabel() const { return m_playContextLabel; }
     QVariantMap currentTrack() const { return m_currentTrack; }
     QString currentSongId() const { return m_currentTrack.value(QStringLiteral("id")).toString(); }
     bool isCurrentLiked() const;
@@ -102,11 +114,20 @@ public:
     void setExpandedStage(bool expanded);
     bool miniDismissed() const { return m_miniDismissed; }
     void setMiniDismissed(bool dismissed);
+    bool onboardingDialogOpen() const { return m_onboardingDialogOpen; }
+    void setOnboardingDialogOpen(bool open);
+
+    bool needsOnboarding() const { return m_needsOnboarding; }
+    bool onboardingLoading() const { return m_onboardingLoading; }
+    QVariantList onboardingCatalog() const { return m_onboardingCatalog; }
+    QStringList onboardingSavedLanguages() const { return m_onboardingSavedLanguages; }
+    QVariantList onboardingSavedArtists() const { return m_onboardingSavedArtists; }
 
     QString sleepTimerMode() const { return m_sleepTimerMode; }
     int sleepRemainingSec() const { return m_sleepRemainingSec; }
 
     bool eqEnabled() const { return m_eqEnabled; }
+    bool deepBassActive() const { return m_eqEnabled && m_eqPreset == QStringLiteral("Aurora Deep Bass"); }
     QString eqPreset() const { return m_eqPreset; }
     QVariantList eqBands() const;
     QStringList eqPresetNames() const;
@@ -168,6 +189,10 @@ public:
     Q_INVOKABLE void clearDetail();
 
     Q_INVOKABLE void playSong(const QVariantMap& song, const QVariantList& contextQueue = QVariantList(), int startIndex = -1, double startSec = 0.0);
+    Q_INVOKABLE void playSearchSong(const QVariantMap& song, const QString& queryLabel = QString());
+    Q_INVOKABLE void openOnboardingDialog(bool onlyIfNeeded = false);
+    Q_INVOKABLE void loadOnboardingCatalog(const QStringList& langs, const QString& query = QString(), const QStringList& seedArtistIds = QStringList());
+    Q_INVOKABLE void submitOnboarding(const QStringList& langs, const QVariantList& artists, bool skipped = false);
     Q_INVOKABLE void playQueueIndex(int index);
     Q_INVOKABLE void togglePlayPause();
     Q_INVOKABLE void stopAndDismiss();
@@ -195,14 +220,17 @@ public:
     Q_INVOKABLE void removeSongFromPlaylist(qint64 playlistId, const QString& songId);
 
     Q_INVOKABLE void setVolume(double vol);
+    Q_INVOKABLE void toggleMute();
     Q_INVOKABLE void setSpeed(double rate);
     Q_INVOKABLE void setBitrate(const QString& bitrate);
     Q_INVOKABLE void setPreferProxy(bool prefer);
+    Q_INVOKABLE void setAutoplayRadio(bool enabled);
     Q_INVOKABLE void setShuffle(bool enabled);
     Q_INVOKABLE void cycleRepeatMode();
     Q_INVOKABLE void setRepeatMode(const QString& mode);
 
     Q_INVOKABLE void setEqEnabled(bool enabled);
+    Q_INVOKABLE void toggleDeepBass();
     Q_INVOKABLE void applyEqPreset(const QString& presetName);
     Q_INVOKABLE void setEqBandGain(int index, double gainDb);
     Q_INVOKABLE void setSleepTimer(const QString& mode);
@@ -229,6 +257,7 @@ signals:
     void searchChanged();
     void detailChanged();
     void offlineChanged();
+    void onboardingChanged();
     void toastRequested(const QString& message);
     void musicPlaybackStarted();
 
@@ -247,6 +276,8 @@ private:
     void saveOfflineIndex();
 
     void startTrackCandidateLoad(double startPosSec, bool emitStartEvent);
+    void requestRadioBatch(const QString& seedId, const QString& mode, bool playNextResult, bool replaceTailAfterCurrent = false);
+    QString collectExcludeIdsCsv() const;
     QStringList buildCandidateUrls(const QVariantMap& song) const;
     void handlePlayerEnded(bool reachedEof, const QString& error);
     void recordServerEvent(const QString& eventType, const QVariantMap& song, int posSec);
@@ -285,17 +316,39 @@ private:
 
     bool m_expandedStage = false;
     bool m_miniDismissed = false;
+    bool m_onboardingDialogOpen = false;
+    bool m_needsOnboarding = false;
+    bool m_onboardingPromptedThisSession = false;
+    bool m_onboardingLoading = false;
+    quint64 m_onboardingSeq = 0;
+    QVariantList m_onboardingCatalog;
+    QStringList m_onboardingSavedLanguages;
+    QVariantList m_onboardingSavedArtists;
 
     double m_volume = 85.0;
+    double m_preMuteVolume = 85.0;
     double m_speed = 1.0;
     QString m_bitrate = QStringLiteral("320kbps");
     bool m_preferProxy = false;
+    bool m_autoplayRadio = true;
     bool m_shuffle = false;
     QString m_repeatMode = QStringLiteral("off");
+    QString m_playContextLabel = QStringLiteral("Aurora Radio");
+
+    bool m_radioSeeded = false;
+    QString m_radioMode = QStringLiteral("radio");
+    QString m_prefetchedForId;
+    QString m_engagedSongId;
+    int m_consecutiveEarlySkips = 0;
+    QSet<QString> m_sessionSkippedIds;
 
     bool m_eqEnabled = false;
     QString m_eqPreset = QStringLiteral("Flat");
     QList<double> m_eqBands = QList<double>(10, 0.0);
+    bool m_hasSavedEqSnapshot = false;
+    bool m_prevEqEnabled = false;
+    QString m_prevEqPreset = QStringLiteral("Flat");
+    QList<double> m_prevEqBands = QList<double>(10, 0.0);
 
     QString m_sleepTimerMode = QStringLiteral("off");
     int m_sleepRemainingSec = 0;

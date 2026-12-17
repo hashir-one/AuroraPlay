@@ -140,6 +140,7 @@ qt_add_qml_module(AuroraPlay
         qml/components/QuickSearchModal.qml
         qml/components/MusicMiniDock.qml
         qml/components/MusicStageOverlay.qml
+        qml/components/TasteOnboardingDialog.qml
         qml/components/RoundedSurface.qml
         qml/components/SidebarRail.qml
         qml/components/TitleBar.qml

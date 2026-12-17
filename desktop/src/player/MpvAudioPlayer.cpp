@@ -72,6 +72,32 @@ QString MpvAudioPlayer::buildEqualizerFilter(bool enabled, const QList<double>& 
     return QStringLiteral("lavfi=[") + stages.join(QLatin1Char(',')) + QLatin1Char(']');
 }
 
+QString MpvAudioPlayer::buildAudioFilter(bool enabled, const QList<double>& gainsDb, bool deepBassMode) {
+    if (!enabled) {
+        return {};
+    }
+    if (!deepBassMode) {
+        return buildEqualizerFilter(enabled, gainsDb);
+    }
+    static constexpr std::array<int, 10> kBandFreqs = {32, 64, 125, 250, 500, 1000, 2000, 4000, 8000, 16000};
+    QStringList stages;
+    // Gentle headroom attenuation + warm sub-bass shelf + 10-band curve + soft peak limiter
+    stages << QStringLiteral("volume=-2.0dB")
+           << QStringLiteral("lowshelf=f=50:width_type=s:width=0.7:g=2.5");
+    const int count = qMin(static_cast<int>(kBandFreqs.size()), static_cast<int>(gainsDb.size()));
+    for (int i = 0; i < count; ++i) {
+        const double g = qBound(-12.0, gainsDb.at(i), 12.0);
+        if (qAbs(g) < 0.05) {
+            continue;
+        }
+        stages << QStringLiteral("equalizer=f=%1:width_type=o:width=1.0:g=%2")
+                      .arg(kBandFreqs[static_cast<size_t>(i)])
+                      .arg(QString::number(g, 'f', 1));
+    }
+    stages << QStringLiteral("alimiter=limit=0.94:attack=5:release=60");
+    return QStringLiteral("lavfi=[") + stages.join(QLatin1Char(',')) + QLatin1Char(']');
+}
+
 bool MpvAudioPlayer::ensureEngine() {
     if (m_mpv) {
         return true;
@@ -241,8 +267,9 @@ void MpvAudioPlayer::setSpeed(double rate) {
     }
 }
 
-void MpvAudioPlayer::setEqualizer(bool enabled, const QList<double>& gainsDb) {
+void MpvAudioPlayer::setEqualizer(bool enabled, const QList<double>& gainsDb, bool deepBassMode) {
     m_eqEnabled = enabled;
+    m_deepBassMode = deepBassMode;
     m_eqGains = gainsDb;
     while (m_eqGains.size() < 10) {
         m_eqGains.append(0.0);
@@ -252,7 +279,7 @@ void MpvAudioPlayer::setEqualizer(bool enabled, const QList<double>& gainsDb) {
 
 void MpvAudioPlayer::applyEqualizerProperty() {
     if (!m_mpv) return;
-    const QByteArray filterUtf8 = buildEqualizerFilter(m_eqEnabled, m_eqGains).toUtf8();
+    const QByteArray filterUtf8 = buildAudioFilter(m_eqEnabled, m_eqGains, m_deepBassMode).toUtf8();
     const char* afOpt = filterUtf8.constData();
     m_api.set_property_async(m_mpv, 0, "af", MPV_FORMAT_STRING, &afOpt);
 }

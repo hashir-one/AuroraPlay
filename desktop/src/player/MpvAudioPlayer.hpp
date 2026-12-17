@@ -41,10 +41,12 @@ public:
     Q_INVOKABLE void seekAbsolute(double sec);
     Q_INVOKABLE void setVolume(double vol);
     Q_INVOKABLE void setSpeed(double rate);
-    Q_INVOKABLE void setEqualizer(bool enabled, const QList<double>& gainsDb);
+    Q_INVOKABLE void setEqualizer(bool enabled, const QList<double>& gainsDb, bool deepBassMode = false);
 
     // Builds an FFmpeg/mpv lavfi 10-band equalizer string or empty string when bypassed.
     static QString buildEqualizerFilter(bool enabled, const QList<double>& gainsDb);
+    // Builds an extended lavfi filter chain with optional Aurora Deep Bass sub-bass shaping and peak limiter.
+    static QString buildAudioFilter(bool enabled, const QList<double>& gainsDb, bool deepBassMode);
 
 signals:
     void engineStateChanged();
@@ -77,6 +79,7 @@ private:
     double m_speed = 1.0;
     double m_pendingStartSeekSec = 0.0;
     bool m_eqEnabled = false;
+    bool m_deepBassMode = false;
     QList<double> m_eqGains = QList<double>(10, 0.0);
     QString m_engineError;
 };

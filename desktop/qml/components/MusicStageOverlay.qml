@@ -15,6 +15,7 @@ Item {
     readonly property bool isOffline: controller && songId ? controller.isSongDownloaded(songId) : false
     readonly property bool isDownloading: controller && songId ? controller.isSongDownloading(songId) : false
     property bool saveQueueFormOpen: false
+    property bool showRemainingTime: false
 
     // Absorb background clicks & wheel events while Stage is visible
     MouseArea {
@@ -67,7 +68,7 @@ Item {
                 Text {
                     id: stagePillTxt
                     anchors.centerIn: parent
-                    text: "AURORA MUSIC STAGE \u2022 " + (stage.isOffline ? "OFFLINE FLAC/AAC" : (controller && controller.preferProxy ? "GO PROXY TUNNEL" : (controller ? controller.bitrate.toUpperCase() : "320KBPS")))
+                    text: ((controller && controller.playContextLabel) ? controller.playContextLabel.toUpperCase() : "AURORA MUSIC STAGE") + " \u2022 " + (stage.isOffline ? "OFFLINE FLAC/AAC" : (controller && controller.preferProxy ? "GO PROXY TUNNEL" : (controller ? controller.bitrate.toUpperCase() : "320KBPS")))
                     font.family: Theme.fontMono
                     font.pixelSize: 10
                     font.weight: Font.Bold
@@ -79,19 +80,26 @@ Item {
             Rectangle {
                 visible: controller && controller.eqEnabled
                 height: 24
-                width: eqActiveTxt.implicitWidth + 16
+                width: eqActiveTxt.implicitWidth + 18
                 radius: 12
-                color: Theme.okBg
+                color: (controller && controller.deepBassActive)
+                       ? Qt.rgba(0.83, 0.69, 0.22, Theme.dark ? 0.25 : 0.22)
+                       : Theme.okBg
                 border.width: 1
-                border.color: Theme.okGreen
+                border.color: (controller && controller.deepBassActive) ? Theme.goldBright : Theme.okGreen
                 Text {
                     id: eqActiveTxt
                     anchors.centerIn: parent
-                    text: "EQ: " + (controller ? controller.eqPreset : "")
+                    text: (controller && controller.deepBassActive) ? "AURORA DEEP BASS" : ("EQ: " + (controller ? controller.eqPreset : ""))
                     font.family: Theme.fontMono
                     font.pixelSize: 10
                     font.weight: Font.Bold
-                    color: Theme.okGreen
+                    color: (controller && controller.deepBassActive) ? Theme.goldBright : Theme.okGreen
+                }
+                MouseArea {
+                    anchors.fill: parent
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: controller.toggleDeepBass()
                 }
             }
 
@@ -161,6 +169,16 @@ Item {
                                 fillMode: Image.PreserveAspectCrop
                                 asynchronous: true
                                 smooth: true
+                            }
+
+                            MouseArea {
+                                anchors.fill: parent
+                                cursorShape: Qt.PointingHandCursor
+                                onDoubleClicked: {
+                                    if (controller && stage.songId) {
+                                        controller.toggleLike(track);
+                                    }
+                                }
                             }
                         }
                     }
@@ -337,10 +355,23 @@ Item {
                             }
                             Item { Layout.fillWidth: true }
                             Text {
-                                text: controller ? controller.formatDuration(controller.duration) : "0:00"
+                                text: {
+                                    if (!controller) return "0:00";
+                                    if (stage.showRemainingTime && controller.duration > 0) {
+                                        return "-" + controller.formatDuration(Math.max(0, controller.duration - controller.position));
+                                    }
+                                    return controller.formatDuration(controller.duration);
+                                }
                                 font.family: Theme.fontMono
                                 font.pixelSize: 11
-                                color: Theme.muted
+                                color: durToggleHover.containsMouse ? Theme.goldBright : Theme.muted
+                                MouseArea {
+                                    id: durToggleHover
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: stage.showRemainingTime = !stage.showRemainingTime
+                                }
                             }
                         }
                     }
@@ -500,6 +531,13 @@ Item {
                             variant: "glass"
                             compact: true
                             onClicked: controller.startRadioFromSong(track)
+                        }
+
+                        GoldButton {
+                            text: "Deep Bass"
+                            variant: (controller && controller.deepBassActive) ? "gold" : "glass"
+                            compact: true
+                            onClicked: controller.toggleDeepBass()
                         }
 
                         Item { Layout.fillWidth: true }
@@ -735,6 +773,12 @@ Item {
                                     enabledBtn: controller && controller.hasTrack
                                     onClicked: controller.startRadioFromSong(track)
                                 }
+                                GoldButton {
+                                    text: (controller && controller.autoplayRadio) ? "Auto Radio ON" : "Auto Radio OFF"
+                                    variant: (controller && controller.autoplayRadio) ? "gold" : "glass"
+                                    compact: true
+                                    onClicked: controller.setAutoplayRadio(!controller.autoplayRadio)
+                                }
                                 Item { Layout.fillWidth: true }
                                 GoldButton {
                                     text: "Clear Queue"
@@ -855,10 +899,10 @@ Item {
                                             }
                                             Text {
                                                 Layout.fillWidth: true
-                                                text: modelData.artist || ""
+                                                text: (modelData.artist || "") + ((modelData.reason && index > (controller ? controller.queueIndex : -1)) ? (" \u2022 " + modelData.reason) : "")
                                                 font.family: Theme.fontSans
                                                 font.pixelSize: 11
-                                                color: Theme.textSub
+                                                color: (modelData.reason && index > (controller ? controller.queueIndex : -1)) ? Theme.gold : Theme.textSub
                                                 elide: Text.ElideRight
                                             }
                                         }
@@ -904,6 +948,47 @@ Item {
                             ColumnLayout {
                                 width: Math.max(320, eqScroll.availableWidth - 8)
                                 spacing: 18
+
+                                // Aurora Deep Bass Mode Highlight Card
+                                GlassPanel {
+                                    Layout.fillWidth: true
+                                    Layout.preferredHeight: 74
+                                    panelRadius: 16
+                                    accentRim: !!(controller && controller.deepBassActive)
+                                    highlighted: !!(controller && controller.deepBassActive)
+                                    lightweight: true
+
+                                    RowLayout {
+                                        anchors.fill: parent
+                                        anchors.margins: 14
+                                        spacing: 12
+                                        ColumnLayout {
+                                            Layout.fillWidth: true
+                                            spacing: 2
+                                            Text {
+                                                text: "Aurora Deep Bass Mode"
+                                                font.family: Theme.fontSans
+                                                font.pixelSize: 14
+                                                font.weight: Font.Black
+                                                color: (controller && controller.deepBassActive) ? Theme.goldBright : Theme.text
+                                            }
+                                            Text {
+                                                text: "+6 dB sub-bass shelf \u2022 vocal presence curve \u2022 auto peak limiter (B)"
+                                                font.family: Theme.fontSans
+                                                font.pixelSize: 11
+                                                color: Theme.textSub
+                                                elide: Text.ElideRight
+                                                Layout.fillWidth: true
+                                            }
+                                        }
+                                        GoldButton {
+                                            text: (controller && controller.deepBassActive) ? "Deep Bass ON" : "Enable Deep Bass"
+                                            variant: (controller && controller.deepBassActive) ? "gold" : "glass"
+                                            compact: true
+                                            onClicked: controller.toggleDeepBass()
+                                        }
+                                    }
+                                }
 
                                 // Master EQ Switch & Presets
                                 RowLayout {
@@ -1109,8 +1194,10 @@ Item {
                                                 Repeater {
                                                     model: [
                                                         { key: "off", label: "Off" },
+                                                        { key: "5m", label: "5m" },
                                                         { key: "15m", label: "15m" },
                                                         { key: "30m", label: "30m" },
+                                                        { key: "45m", label: "45m" },
                                                         { key: "60m", label: "60m" },
                                                         { key: "track", label: "End of Track" }
                                                     ]

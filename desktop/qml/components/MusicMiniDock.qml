@@ -646,6 +646,35 @@ GlassPanel {
                 }
             }
 
+            Rectangle {
+                height: 28
+                width: bassTxt.implicitWidth + 16
+                radius: 14
+                color: (controller && controller.deepBassActive)
+                       ? Theme.gold
+                       : (bassHover.containsMouse ? Theme.glassHover : Theme.glass)
+                border.width: 1
+                border.color: (controller && controller.deepBassActive) ? Theme.goldBright : Theme.borderSoft
+                Text {
+                    id: bassTxt
+                    anchors.centerIn: parent
+                    text: "Deep Bass"
+                    font.family: Theme.fontMono
+                    font.pixelSize: 10
+                    font.weight: Font.Bold
+                    color: (controller && controller.deepBassActive) ? Theme.ctaInk : Theme.textSub
+                }
+                MouseArea {
+                    id: bassHover
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: controller.toggleDeepBass()
+                }
+                ToolTip.visible: bassHover.containsMouse
+                ToolTip.text: "Toggle Aurora Deep Bass Mode (B)"
+            }
+
             // Compact Volume Slider
             Item {
                 visible: dock.width >= 960

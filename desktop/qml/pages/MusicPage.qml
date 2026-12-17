@@ -16,6 +16,22 @@ Item {
     Component.onCompleted: {
         if (controller && App.authenticated && App.profileSelected) {
             controller.loadHome(false);
+            controller.openOnboardingDialog(true);
+        }
+    }
+
+    onVisibleChanged: {
+        if (visible && controller && App.authenticated && App.profileSelected) {
+            controller.openOnboardingDialog(true);
+        }
+    }
+
+    Connections {
+        target: controller
+        function onHomeChanged() {
+            if (musicPage.visible && controller && App.authenticated && App.profileSelected) {
+                controller.openOnboardingDialog(true);
+            }
         }
     }
 
@@ -38,6 +54,8 @@ Item {
         property var song: ({})
         property var listContext: []
         property int rowIndex: 0
+        property bool playAsRadio: false
+        property string radioLabel: ""
         property bool showRemoveFromPlaylist: false
         property var playlistIdForRemove: 0
 
@@ -69,7 +87,11 @@ Item {
                 if (isActiveTrack && controller) {
                     controller.togglePlayPause();
                 } else if (controller) {
-                    controller.playSong(sRow.song, sRow.listContext, sRow.rowIndex, 0.0);
+                    if (sRow.playAsRadio) {
+                        controller.playSearchSong(sRow.song, sRow.radioLabel);
+                    } else {
+                        controller.playSong(sRow.song, sRow.listContext, sRow.rowIndex, 0.0);
+                    }
                 }
             }
         }
@@ -243,6 +265,7 @@ Item {
         property string heading: ""
         property var items: []
         property string kind: "album" // "song" | "mix" | "album" | "playlist" | "artist"
+        property bool playAsRadio: false
         visible: items && items.length > 0
         Layout.fillWidth: true
         spacing: 12
@@ -306,7 +329,11 @@ Item {
                             return;
                         }
                         if (eShelf.kind === "song") {
-                            controller.playSong(modelData, eShelf.items, index, 0.0);
+                            if (eShelf.playAsRadio) {
+                                controller.playSearchSong(modelData, "");
+                            } else {
+                                controller.playSong(modelData, eShelf.items, index, 0.0);
+                            }
                         } else if (eShelf.kind === "mix") {
                             controller.openMixDetail(modelData);
                         } else if (eShelf.kind === "album") {
@@ -420,8 +447,8 @@ Item {
             panelRadius: 14
         }
         MenuItem {
-            text: "Play Now"
-            onTriggered: controller.playSong(musicPage.contextSong)
+            text: "Play Now (Taste Radio)"
+            onTriggered: controller.playSearchSong(musicPage.contextSong, "")
         }
         MenuItem {
             text: "Play Next"
@@ -751,6 +778,13 @@ Item {
                     }
 
                     GoldButton {
+                        text: "\u2728 Tune Taste"
+                        variant: "glass"
+                        compact: true
+                        onClicked: controller.openOnboardingDialog(false)
+                    }
+
+                    GoldButton {
                         text: controller && controller.homeLoading ? "Sync..." : "\u21BB"
                         variant: "glass"
                         compact: true
@@ -966,6 +1000,7 @@ Item {
                 EntityShelf {
                     heading: "Jump Back In"
                     kind: "song"
+                    playAsRadio: true
                     items: (controller && controller.homeData.jump_back_in) ? controller.homeData.jump_back_in : []
                 }
 
@@ -992,7 +1027,8 @@ Item {
                         delegate: SongRow {
                             Layout.fillWidth: true
                             song: modelData
-                            listContext: parent.trendingList
+                            playAsRadio: true
+                            radioLabel: modelData.name || "Trending"
                             rowIndex: index
                         }
                     }
@@ -1175,19 +1211,31 @@ Item {
                     visible: srSongs.length > 0
                     Layout.fillWidth: true
                     spacing: 8
-                    Text {
-                        text: "Songs"
-                        font.family: Theme.fontSans
-                        font.pixelSize: 17
-                        font.weight: Font.Black
-                        color: Theme.text
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Text {
+                            text: "Songs \u2022 Taste Radio"
+                            font.family: Theme.fontSans
+                            font.pixelSize: 17
+                            font.weight: Font.Black
+                            color: Theme.text
+                        }
+                        Item { Layout.fillWidth: true }
+                        GoldButton {
+                            visible: parent.parent.srSongs.length > 1
+                            text: "Play All Results"
+                            variant: "glass"
+                            compact: true
+                            onClicked: controller.playSong(parent.parent.srSongs[0], parent.parent.srSongs, 0, 0.0)
+                        }
                     }
                     Repeater {
                         model: parent.srSongs
                         delegate: SongRow {
                             Layout.fillWidth: true
                             song: modelData
-                            listContext: parent.srSongs
+                            playAsRadio: true
+                            radioLabel: musicSearchInput.text.trim()
                             rowIndex: index
                         }
                     }
@@ -1593,4 +1641,6 @@ Item {
         anchors.fill: musicScroll
         target: musicScroll.contentItem
     }
+
+    TasteOnboardingDialog {}
 }

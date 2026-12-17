@@ -725,6 +725,61 @@ void AuroraCoreTests::musicEqualizerFilterAndLrcParser() {
     QVERIFY(lavfi.contains(QStringLiteral("equalizer=f=125:width_type=o:width=1.0:g=-12.0")));
     QVERIFY(!lavfi.contains(QStringLiteral("f=64:")));
 
+    // Aurora Deep Bass builds headroom preamp, lowshelf, 10-band curve, and soft alimiter
+    const QList<double> deepCurve = MusicController::presetGains(QStringLiteral("Aurora Deep Bass"));
+    QCOMPARE(deepCurve, (QList<double>{6, 5, 3, 1, 0, -1, 1, 2, 3, 2}));
+    const QString deepLavfi = MpvAudioPlayer::buildAudioFilter(true, deepCurve, true);
+    QVERIFY(deepLavfi.contains(QStringLiteral("volume=-2.0dB")));
+    QVERIFY(deepLavfi.contains(QStringLiteral("lowshelf=f=50")));
+    QVERIFY(deepLavfi.contains(QStringLiteral("alimiter=limit=0.94")));
+    QCOMPARE(MpvAudioPlayer::buildAudioFilter(false, deepCurve, true), QString());
+
+    // Live libmpv validation: ensure bundled libmpv FFmpeg graph compiles & plays Deep Bass filter cleanly
+    {
+        QTemporaryDir wavTmp;
+        QVERIFY(wavTmp.isValid());
+        const QString wavPath = wavTmp.filePath(QStringLiteral("silence.wav"));
+        QFile wf(wavPath);
+        QVERIFY(wf.open(QIODevice::WriteOnly));
+        const int sampleRate = 44100;
+        const int numSamples = sampleRate / 4; // 250ms stereo 16-bit PCM
+        const quint32 dataBytes = static_cast<quint32>(numSamples * 4);
+        const quint32 chunkSize = 36 + dataBytes;
+        QByteArray hdr;
+        hdr.append("RIFF", 4);
+        hdr.append(reinterpret_cast<const char*>(&chunkSize), 4);
+        hdr.append("WAVEfmt ", 8);
+        const quint32 sub1 = 16; const quint16 fmt = 1; const quint16 ch = 2;
+        const quint32 sr = sampleRate; const quint32 br = sampleRate * 4;
+        const quint16 align = 4; const quint16 bps = 16;
+        hdr.append(reinterpret_cast<const char*>(&sub1), 4);
+        hdr.append(reinterpret_cast<const char*>(&fmt), 2);
+        hdr.append(reinterpret_cast<const char*>(&ch), 2);
+        hdr.append(reinterpret_cast<const char*>(&sr), 4);
+        hdr.append(reinterpret_cast<const char*>(&br), 4);
+        hdr.append(reinterpret_cast<const char*>(&align), 2);
+        hdr.append(reinterpret_cast<const char*>(&bps), 2);
+        hdr.append("data", 4);
+        hdr.append(reinterpret_cast<const char*>(&dataBytes), 4);
+        wf.write(hdr);
+        wf.write(QByteArray(static_cast<int>(dataBytes), '\0'));
+        wf.close();
+
+        MpvAudioPlayer mpv;
+        QVERIFY(mpv.ensureEngine());
+        QString playErr;
+        bool endedCleanly = false;
+        connect(&mpv, &MpvAudioPlayer::trackEnded, &mpv, [&](bool eof, const QString& err) {
+            if (eof) endedCleanly = true;
+            else if (!err.isEmpty()) playErr = err;
+        });
+        mpv.setEqualizer(true, deepCurve, true);
+        mpv.loadAndPlay(wavPath, 0.0, false);
+        QTRY_VERIFY_WITH_TIMEOUT(endedCleanly || !playErr.isEmpty(), 4000);
+        QVERIFY2(playErr.isEmpty(), qPrintable(playErr));
+        QVERIFY(endedCleanly);
+    }
+
     // LRC parser handles multi-tag cues and chronological sorting
     const QString lrc = QStringLiteral("[ar:Test]\n[00:25.00] Chorus Line\n[00:05.50][00:40.250] Hook Line\n");
     const QVariantList parsed = MusicController::parseSyncedLyrics(lrc);
@@ -820,6 +875,113 @@ void AuroraCoreTests::musicControllerPersistenceAndFailover() {
     mc2.handleSessionState(true, QStringLiteral("hashir"), 1);
     QCOMPARE(mc2.hasTrack(), true);
     QCOMPARE(mc2.currentSongId(), QStringLiteral("song_srv"));
+}
+
+void AuroraCoreTests::musicSearchRadioAndOnboarding() {
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+
+    QByteArray lastRadioQuery;
+    QTcpServer srv;
+    QVERIFY(srv.listen(QHostAddress::LocalHost, 0));
+    connect(&srv, &QTcpServer::newConnection, &srv, [&]() {
+        QTcpSocket* s = srv.nextPendingConnection();
+        auto* buf = new QByteArray();
+        connect(s, &QTcpSocket::readyRead, s, [&, s, buf]() {
+            buf->append(s->readAll());
+            const int hdrEnd = buf->indexOf("\r\n\r\n");
+            if (hdrEnd < 0) return;
+            const QByteArray hdr = buf->left(hdrEnd);
+            int contentLen = 0;
+            for (const QByteArray& line : hdr.split('\n')) {
+                if (line.toLower().startsWith("content-length:")) {
+                    contentLen = line.mid(15).trimmed().toInt();
+                }
+            }
+            if (buf->size() < hdrEnd + 4 + contentLen) return;
+            const QByteArray req = *buf;
+            delete buf;
+
+            QByteArray json = R"({"ok":true,"data":{}})";
+            if (req.contains("GET /api/music/home")) {
+                json = R"({"ok":true,"data":{"greeting":"Hi","needs_onboarding":true,"trending":[],"daily_mixes":[]}})";
+            } else if (req.contains("GET /api/music/radio/next")) {
+                const int lineEnd = req.indexOf("\r\n");
+                lastRadioQuery = req.left(lineEnd);
+                json = R"({"ok":true,"data":[{"id":"rad_1","name":"Apna Bana Le","duration":210,"reason":"Matches your taste","artists":{"primary":[{"id":"ar1","name":"Arijit Singh"}]}}]})";
+            } else if (req.contains("GET /api/music/onboarding/catalog")) {
+                json = R"({"ok":true,"data":{"languages":["Hindi","Malayalam"],"artists":[{"id":"ar_sushin","name":"Sushin Shyam","image_url":"","reason":"Similar to Fahadh"}]}})";
+            } else if (req.contains("GET /api/music/onboarding")) {
+                json = R"({"ok":true,"data":{"completed":false,"languages":["Malayalam"],"artists":[]}})";
+            } else if (req.contains("POST /api/music/onboarding")) {
+                json = R"({"ok":true,"data":{"saved":true}})";
+            } else if (req.contains("GET /api/music/library/likes") || req.contains("GET /api/music/library/playlists")) {
+                json = R"({"ok":true,"data":[]})";
+            }
+            const QByteArray resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " +
+                                    QByteArray::number(json.size()) + "\r\nConnection: close\r\n\r\n" + json;
+            s->write(resp);
+            s->disconnectFromHost();
+        });
+        connect(s, &QTcpSocket::disconnected, s, &QObject::deleteLater);
+    });
+
+    AppConfigStore cfg(tmp.path());
+    cfg.setAuthToken(QStringLiteral("tok_onb"));
+    AuroraApiClient api(&cfg);
+    api.setBaseUrlOverrideForTest(QStringLiteral("http://127.0.0.1:%1").arg(srv.serverPort()));
+
+    MusicController mc(&cfg, &api);
+    mc.handleSessionState(true, QStringLiteral("hashir"), 1);
+    QTRY_VERIFY_WITH_TIMEOUT(mc.needsOnboarding(), 3000);
+
+    // Search play seeds single track + fetches mode=search radio + preserves reason
+    mc.playSearchSong({
+        {QStringLiteral("id"), QStringLiteral("seed_k")},
+        {QStringLiteral("name"), QStringLiteral("Kesariya")},
+        {QStringLiteral("artist"), QStringLiteral("Arijit Singh")}
+    }, QStringLiteral("Kesariya"));
+
+    QTRY_COMPARE_WITH_TIMEOUT(mc.queue().size(), 2, 3000);
+    QVERIFY(lastRadioQuery.contains("mode=search"));
+    QVERIFY(lastRadioQuery.contains("exclude_ids=seed_k"));
+    QCOMPARE(mc.queue().at(1).toMap().value(QStringLiteral("reason")).toString(), QStringLiteral("Matches your taste"));
+    QVERIFY(mc.playContextLabel().contains(QStringLiteral("Taste Radio")));
+
+    // Onboarding catalog + save clears needsOnboarding
+    mc.openOnboardingDialog(true);
+    QTRY_VERIFY_WITH_TIMEOUT(!mc.onboardingCatalog().isEmpty(), 3000);
+    mc.submitOnboarding({QStringLiteral("Malayalam")}, {
+        QVariantMap{{QStringLiteral("id"), QStringLiteral("ar_sushin")}, {QStringLiteral("name"), QStringLiteral("Sushin Shyam")}}
+    }, false);
+    QTRY_VERIFY_WITH_TIMEOUT(!mc.needsOnboarding(), 3000);
+
+    mc.setAutoplayRadio(false);
+    QCOMPARE(mc.autoplayRadio(), false);
+
+    // Deep Bass toggle snapshots & restores prior preset, plus mute & 5m/45m sleep presets
+    mc.applyEqPreset(QStringLiteral("Vocal"));
+    mc.setEqEnabled(true);
+    QCOMPARE(mc.deepBassActive(), false);
+    mc.toggleDeepBass();
+    QCOMPARE(mc.deepBassActive(), true);
+    QCOMPARE(mc.eqPreset(), QStringLiteral("Aurora Deep Bass"));
+    mc.toggleDeepBass();
+    QCOMPARE(mc.deepBassActive(), false);
+    QCOMPARE(mc.eqPreset(), QStringLiteral("Vocal"));
+    QCOMPARE(mc.eqEnabled(), true);
+
+    mc.setVolume(72.0);
+    mc.toggleMute();
+    QCOMPARE(qRound(mc.volume()), 0);
+    mc.toggleMute();
+    QCOMPARE(qRound(mc.volume()), 72);
+
+    mc.setSleepTimer(QStringLiteral("5m"));
+    QCOMPARE(mc.sleepRemainingSec(), 300);
+    mc.setSleepTimer(QStringLiteral("45m"));
+    QCOMPARE(mc.sleepRemainingSec(), 2700);
+    mc.setSleepTimer(QStringLiteral("off"));
 }
 
 QTEST_MAIN(AuroraCoreTests)

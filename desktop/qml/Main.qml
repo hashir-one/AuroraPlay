@@ -161,6 +161,29 @@ ApplicationWindow {
         onActivated: App.music.expandedStage = false
     }
 
+    function isTypingInput() {
+        var f = win.activeFocusItem;
+        return !!(f && typeof f.insert === "function");
+    }
+
+    Shortcut {
+        sequence: "B"
+        enabled: App.authenticated && App.profileSelected && !win.fullscreenTheater && App.music.hasTrack && !win.isTypingInput()
+        onActivated: App.music.toggleDeepBass()
+    }
+
+    Shortcut {
+        sequence: "M"
+        enabled: App.authenticated && App.profileSelected && !win.fullscreenTheater && App.music.hasTrack && (win.currentPage === "music" || App.music.expandedStage) && !win.isTypingInput()
+        onActivated: App.music.toggleMute()
+    }
+
+    Shortcut {
+        sequence: "Space"
+        enabled: App.authenticated && App.profileSelected && !win.fullscreenTheater && App.music.hasTrack && (win.currentPage === "music" || App.music.expandedStage) && !win.isTypingInput()
+        onActivated: App.music.togglePlayPause()
+    }
+
     // Cached Smoked / Ivory Studio Liquid Glass Backdrop (home.html .ambient-stage)
     Rectangle {
         anchors.fill: parent

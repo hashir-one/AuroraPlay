@@ -25,4 +25,5 @@ private slots:
     void desktopUpdaterPrefersMsiAndDetectsHeaders();
     void musicEqualizerFilterAndLrcParser();
     void musicControllerPersistenceAndFailover();
+    void musicSearchRadioAndOnboarding();
 };
