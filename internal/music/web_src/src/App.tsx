@@ -174,42 +174,54 @@ function MusicWorkspace() {
             <header className="topbar">
               <div style={{ display: 'flex', alignItems: 'center', gap: 8, flex: '1 1 auto', minWidth: 0 }}>
                 <button
+                  type="button"
                   className="btn-glass mobile-only-controls"
-                  style={{ padding: 4, borderRadius: 10, flexShrink: 0 }}
+                  style={{ width: 38, height: 38, padding: 0, borderRadius: 11, flexShrink: 0 }}
                   onClick={() => navigate('#/home')}
                   aria-label="Aurora Music"
                 >
                   <BrandMark size={24} />
                 </button>
-                <div
+                <button
+                  type="button"
                   className="glass-panel"
                   onClick={() => navigate('#/search')}
                   style={{
-                    padding: '7px 12px',
+                    minHeight: 38,
+                    padding: '7px 14px',
                     borderRadius: 9999,
                     display: 'flex',
                     alignItems: 'center',
                     gap: 8,
                     cursor: 'pointer',
-                    fontSize: 13,
+                    fontSize: 13.5,
                     color: 'var(--muted)',
                     flex: '1 1 auto',
                     minWidth: 0,
                     maxWidth: 320,
+                    textAlign: 'left',
                   }}
                 >
                   <Search size={14} color="var(--gold)" style={{ flexShrink: 0 }} />
                   <span className="clamp-1">Search music...</span>
-                </div>
+                </button>
               </div>
 
-              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
-                <button className="btn-glass" style={{ padding: 7 }} onClick={toggleTheme} title="Toggle Pearl / Obsidian Theme">
-                  {theme === 'dark' ? <Sun size={15} color="var(--gold)" /> : <Moon size={15} color="var(--gold-bright)" />}
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
+                <button
+                  type="button"
+                  className="btn-glass"
+                  style={{ width: 38, height: 38, padding: 0 }}
+                  onClick={toggleTheme}
+                  title="Toggle Pearl / Obsidian Theme"
+                  aria-label="Toggle Pearl or Obsidian Theme"
+                >
+                  {theme === 'dark' ? <Sun size={16} color="var(--gold)" /> : <Moon size={16} color="var(--gold-bright)" />}
                 </button>
                 <button
+                  type="button"
                   className="btn-glass"
-                  style={{ padding: '6px 10px', fontSize: 12, maxWidth: 126, borderColor: isAuthenticated ? 'var(--border-gold)' : 'var(--border)' }}
+                  style={{ minHeight: 38, padding: '6px 12px', fontSize: 12.5, maxWidth: 136, borderColor: isAuthenticated ? 'var(--border-gold)' : 'var(--border)' }}
                   onClick={() => setAuthModalOpen(true)}
                 >
                   <UserCircle2 size={15} color="var(--gold-bright)" style={{ flexShrink: 0 }} />

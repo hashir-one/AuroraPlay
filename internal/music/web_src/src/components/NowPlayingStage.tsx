@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
   AudioLines,
   Check,
@@ -83,12 +83,33 @@ export function NowPlayingStage({ onNavigate }: { onNavigate: (hash: string) => 
   const [isFullscreen, setIsFullscreen] = useState(false)
   const [showRemaining, setShowRemaining] = useState(false)
   const [plOpen, setPlOpen] = useState(false)
+  const plWrapRef = useRef<HTMLDivElement | null>(null)
 
   useEffect(() => {
     const onFs = () => setIsFullscreen(Boolean(document.fullscreenElement))
     document.addEventListener('fullscreenchange', onFs)
     return () => document.removeEventListener('fullscreenchange', onFs)
   }, [])
+
+  useEffect(() => {
+    if (!plOpen) return
+    const onOutside = (e: MouseEvent | TouchEvent) => {
+      if (plWrapRef.current && !plWrapRef.current.contains(e.target as Node)) {
+        setPlOpen(false)
+      }
+    }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setPlOpen(false)
+    }
+    document.addEventListener('mousedown', onOutside)
+    document.addEventListener('touchstart', onOutside, { passive: true })
+    window.addEventListener('keydown', onKey)
+    return () => {
+      document.removeEventListener('mousedown', onOutside)
+      document.removeEventListener('touchstart', onOutside)
+      window.removeEventListener('keydown', onKey)
+    }
+  }, [plOpen])
 
   if (!expandedPlayer) return null
 
@@ -154,11 +175,11 @@ export function NowPlayingStage({ onNavigate }: { onNavigate: (hash: string) => 
         <header className="stage-header">
           <button
             className="btn-glass"
-            style={{ padding: '7px 12px', fontSize: 12.5 }}
+            style={{ minWidth: 40, minHeight: 40, padding: '8px 13px', fontSize: 12.5 }}
             onClick={() => setExpandedPlayer(false)}
             aria-label="Minimize Now Playing"
           >
-            <ChevronDown size={18} />
+            <ChevronDown size={19} />
             <span className="desktop-only">Minimize</span>
           </button>
 
@@ -175,28 +196,28 @@ export function NowPlayingStage({ onNavigate }: { onNavigate: (hash: string) => 
             {currentSong && (
               <>
                 <button
-                  className="btn-glass"
-                  style={{ padding: 8 }}
+                  className="btn-glass stage-icon-btn"
                   onClick={() => void startSongRadio(currentSong)}
                   title="Start Song Radio"
+                  aria-label="Start Song Radio"
                 >
-                  <Radio size={15} color="var(--gold)" />
+                  <Radio size={16} color="var(--gold)" />
                 </button>
                 <button
-                  className="btn-glass"
-                  style={{ padding: 8 }}
+                  className="btn-glass stage-icon-btn"
                   onClick={() => void toggleOfflineSong(currentSong)}
                   title={isOffline ? 'Remove offline copy' : 'Download offline'}
+                  aria-label={isOffline ? 'Remove offline copy' : 'Download offline'}
                 >
-                  {isOffline ? <Check size={15} color="var(--emerald)" /> : <Download size={15} className={isSavingOffline ? 'spin' : ''} />}
+                  {isOffline ? <Check size={16} color="var(--emerald)" /> : <Download size={16} className={isSavingOffline ? 'spin' : ''} />}
                 </button>
-                <button className="btn-glass" style={{ padding: 8 }} onClick={() => void handleShare()} title="Copy Share Link">
-                  <Share2 size={15} />
+                <button className="btn-glass stage-icon-btn" onClick={() => void handleShare()} title="Copy Share Link" aria-label="Copy Share Link">
+                  <Share2 size={16} />
                 </button>
               </>
             )}
-            <button className="btn-glass desktop-only" style={{ padding: 8 }} onClick={() => void toggleFs()} title="Toggle Browser Fullscreen">
-              {isFullscreen ? <Minimize size={15} /> : <Maximize size={15} />}
+            <button className="btn-glass stage-icon-btn desktop-only" onClick={() => void toggleFs()} title="Toggle Browser Fullscreen" aria-label="Fullscreen">
+              {isFullscreen ? <Minimize size={16} /> : <Maximize size={16} />}
             </button>
           </div>
         </header>
@@ -208,13 +229,13 @@ export function NowPlayingStage({ onNavigate }: { onNavigate: (hash: string) => 
               ['player', 'Player'],
               ['lyrics', 'Lyrics'],
               ['queue', `Queue (${queue.length})`],
-              ['eq', 'EQ & FX'],
+              ['eq', eqEnabled ? 'EQ ON' : 'EQ & FX'],
             ] as [StageTab, string][]
           ).map(([id, label]) => (
             <button
               key={id}
               className={mobileTab === id ? 'btn-gold' : 'btn-glass'}
-              style={{ padding: '6px 12px', fontSize: 12, flex: 1 }}
+              style={{ minHeight: 38, padding: '8px 10px', fontSize: 12, flex: 1 }}
               onClick={() => setMobileTab(id)}
             >
               {label}
@@ -288,18 +309,18 @@ export function NowPlayingStage({ onNavigate }: { onNavigate: (hash: string) => 
                 </div>
 
                 {currentSong && (
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, position: 'relative', flexShrink: 0 }}>
+                  <div ref={plWrapRef} style={{ display: 'flex', alignItems: 'center', gap: 8, position: 'relative', flexShrink: 0 }}>
                     <button
-                      className="btn-glass"
-                      style={{ padding: 9, borderColor: liked ? 'var(--border-gold)' : 'var(--border)' }}
+                      className="btn-glass stage-icon-btn"
+                      style={{ width: 42, height: 42, borderColor: liked ? 'var(--border-gold)' : 'var(--border)' }}
                       onClick={() => void toggleLikeCurrentOrSong(currentSong)}
                       aria-label={liked ? 'Unlike track' : 'Like track'}
                     >
                       <Heart size={19} color={liked ? 'var(--gold)' : 'currentColor'} fill={liked ? 'var(--gold)' : 'none'} />
                     </button>
                     <button
-                      className="btn-glass"
-                      style={{ padding: 9 }}
+                      className="btn-glass stage-icon-btn"
+                      style={{ width: 42, height: 42 }}
                       onClick={() => setPlOpen((o) => !o)}
                       aria-label="Add track to playlist"
                     >
@@ -378,15 +399,15 @@ export function NowPlayingStage({ onNavigate }: { onNavigate: (hash: string) => 
               </div>
 
               {/* Hero Transport Buttons */}
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '0 4px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '0 2px' }}>
                 <button
-                  className={`btn-icon-plain ${shuffle ? 'is-active' : ''}`}
+                  className={`btn-icon-plain stage-transport-btn ${shuffle ? 'is-active' : ''}`}
                   onClick={toggleShuffle}
                   aria-label="Shuffle"
                 >
                   <Shuffle size={19} />
                 </button>
-                <button className="btn-icon-plain" onClick={skipPrevious} aria-label="Previous track">
+                <button className="btn-icon-plain stage-transport-btn" onClick={skipPrevious} aria-label="Previous track">
                   <SkipBack size={26} fill="currentColor" />
                 </button>
                 <button
@@ -397,11 +418,11 @@ export function NowPlayingStage({ onNavigate }: { onNavigate: (hash: string) => 
                 >
                   {isLoadingAudio ? <Disc3 size={24} className="spin" /> : isPlaying ? <Pause size={26} fill="currentColor" /> : <Play size={26} fill="currentColor" />}
                 </button>
-                <button className="btn-icon-plain" onClick={() => void skipNext()} aria-label="Next track">
+                <button className="btn-icon-plain stage-transport-btn" onClick={() => void skipNext()} aria-label="Next track">
                   <SkipForward size={26} fill="currentColor" />
                 </button>
                 <button
-                  className={`btn-icon-plain ${repeat !== 'off' ? 'is-active' : ''}`}
+                  className={`btn-icon-plain stage-transport-btn ${repeat !== 'off' ? 'is-active' : ''}`}
                   onClick={cycleRepeat}
                   aria-label={`Repeat ${repeat}`}
                 >
@@ -411,24 +432,24 @@ export function NowPlayingStage({ onNavigate }: { onNavigate: (hash: string) => 
 
               {/* Utility Pills Row */}
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
-                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                  <button className="btn-glass" style={{ padding: '5px 10px', fontSize: 11.5 }} onClick={cycleRate} title="Playback Speed">
-                    <Gauge size={13} /> {playbackRate}×
+                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                  <button className="btn-glass stage-pill-btn" onClick={cycleRate} title="Playback Speed">
+                    <Gauge size={14} /> {playbackRate}×
                   </button>
-                  <button className="btn-glass" style={{ padding: '5px 10px', fontSize: 11.5 }} onClick={cycleQuality} title="Audio Bitrate">
+                  <button className="btn-glass stage-pill-btn" onClick={cycleQuality} title="Audio Bitrate">
                     {quality}k
                   </button>
                   <button
-                    className="btn-glass"
-                    style={{ padding: '5px 10px', fontSize: 11.5, color: sleepMode !== 'off' ? 'var(--cyan)' : 'var(--text)' }}
+                    className="btn-glass stage-pill-btn"
+                    style={{ color: sleepMode !== 'off' ? 'var(--cyan)' : 'var(--text)' }}
                     onClick={cycleSleep}
                     title="Sleep Timer"
                   >
-                    <Moon size={13} /> {sleepRemainingSec > 0 ? formatDuration(sleepRemainingSec) : sleepMode === 'track' ? 'Track' : 'Sleep'}
+                    <Moon size={14} /> {sleepRemainingSec > 0 ? formatDuration(sleepRemainingSec) : sleepMode === 'track' ? 'Track' : 'Sleep'}
                   </button>
                   <button
-                    className="btn-glass"
-                    style={{ padding: '5px 10px', fontSize: 11.5, color: usingProxyActive ? 'var(--emerald)' : 'var(--text)' }}
+                    className="btn-glass stage-pill-btn"
+                    style={{ color: usingProxyActive ? 'var(--emerald)' : 'var(--text)' }}
                     onClick={() => setUseProxy(!useProxy)}
                   >
                     {usingProxyActive ? 'Proxy' : 'CDN'}

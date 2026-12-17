@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
   AudioLines,
   ChevronUp,
@@ -66,16 +66,40 @@ export function PlayerBar({ onNavigate }: { onNavigate: (hash: string) => void }
   } = usePlayer()
 
   const scrubRef = useRef<HTMLDivElement | null>(null)
+  const dockRef = useRef<HTMLElement | null>(null)
   const [hoverTime, setHoverTime] = useState<{ pct: number; sec: number } | null>(null)
   const [showRemaining, setShowRemaining] = useState(false)
   const [toolsOpen, setToolsOpen] = useState(false)
   const [playlistOpen, setPlaylistOpen] = useState(false)
 
+  useEffect(() => {
+    if (!toolsOpen && !playlistOpen) return
+    const onOutside = (e: MouseEvent | TouchEvent) => {
+      if (dockRef.current && !dockRef.current.contains(e.target as Node)) {
+        setToolsOpen(false)
+        setPlaylistOpen(false)
+      }
+    }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setToolsOpen(false)
+        setPlaylistOpen(false)
+      }
+    }
+    document.addEventListener('mousedown', onOutside)
+    document.addEventListener('touchstart', onOutside, { passive: true })
+    window.addEventListener('keydown', onKey)
+    return () => {
+      document.removeEventListener('mousedown', onOutside)
+      document.removeEventListener('touchstart', onOutside)
+      window.removeEventListener('keydown', onKey)
+    }
+  }, [toolsOpen, playlistOpen])
+
   const cover = currentSong ? getBestImage(currentSong.image, '150x150') : ''
   const maxDur = Math.max(1, duration || currentSong?.duration || 1)
   const progPct = Math.min(100, (progress / maxDur) * 100)
   const liked = isSongLiked(currentSong)
-  const firstArtist = currentSong?.artists?.primary?.[0]
   const hasToolsActive = eqEnabled || sleepMode !== 'off' || playbackRate !== 1 || usingProxyActive
 
   const handleScrubMove = (e: React.MouseEvent<HTMLDivElement>) => {
@@ -88,6 +112,7 @@ export function PlayerBar({ onNavigate }: { onNavigate: (hash: string) => void }
 
   return (
     <footer
+      ref={dockRef}
       className={`player-dock glass-strong ${currentSong ? 'has-track' : 'is-idle'}`}
       aria-label="Music Player Controls"
     >
@@ -98,8 +123,8 @@ export function PlayerBar({ onNavigate }: { onNavigate: (hash: string) => void }
         </div>
       )}
 
-      {/* Left Track Info (Desktop: navigate links / expand; Mobile: tap row -> open Full Stage) */}
-      <div style={{ display: 'flex', alignItems: 'center', gap: 11, minWidth: 0 }}>
+      {/* Left Track Info (Desktop: cover expands stage, text opens album; Mobile: whole block taps cleanly to Full Stage) */}
+      <div className="dock-left-region">
         <button
           type="button"
           className="dock-cover-btn"
@@ -119,8 +144,9 @@ export function PlayerBar({ onNavigate }: { onNavigate: (hash: string) => void }
           )}
         </button>
 
-        <div
-          style={{ minWidth: 0, flex: 1, cursor: currentSong ? 'pointer' : 'default' }}
+        <button
+          type="button"
+          className="dock-tap-expand"
           onClick={() => {
             if (!currentSong) return
             if (window.innerWidth <= 900) {
@@ -131,40 +157,38 @@ export function PlayerBar({ onNavigate }: { onNavigate: (hash: string) => void }
               setExpandedPlayer(true)
             }
           }}
+          aria-label={currentSong ? `Open details for ${currentSong.name}` : 'Aurora Music Studio'}
         >
-          <div className="clamp-1" style={{ fontWeight: 700, fontSize: 13.5 }}>
-            {currentSong ? currentSong.name : 'Aurora Music Studio'}
+          <div style={{ minWidth: 0, flex: 1, textAlign: 'left' }}>
+            <div className="clamp-1" style={{ fontWeight: 700, fontSize: 13.5, color: 'var(--text)' }}>
+              {currentSong ? currentSong.name : 'Aurora Music Studio'}
+            </div>
+            <div className="clamp-1" style={{ fontSize: 12, color: 'var(--muted)' }}>
+              {currentSong ? getPrimaryArtistLine(currentSong) : 'Pick any track to stream Hi-Res'}
+            </div>
           </div>
-          <div
-            className="clamp-1"
-            style={{ fontSize: 12, color: 'var(--muted)' }}
-            onClick={(e) => {
-              if (window.innerWidth > 900 && firstArtist?.id) {
-                e.stopPropagation()
-                onNavigate(`#/artist/${firstArtist.id}`)
-              }
-            }}
-          >
-            {currentSong ? getPrimaryArtistLine(currentSong) : 'Pick any track to stream Hi-Res'}
-          </div>
-        </div>
+        </button>
 
         {currentSong && (
-          <div style={{ display: 'flex', alignItems: 'center', gap: 2, position: 'relative', flexShrink: 0 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, position: 'relative', flexShrink: 0 }}>
             <button
-              className="btn-icon-plain"
-              style={{ padding: 7 }}
+              type="button"
+              className="btn-icon-plain dock-action-btn"
               onClick={() => void toggleLikeCurrentOrSong(currentSong)}
               title={liked ? 'Remove Like' : 'Like Song'}
               aria-label={liked ? 'Unlike Song' : 'Like Song'}
             >
-              <Heart size={17} color={liked ? 'var(--gold)' : 'var(--muted)'} fill={liked ? 'var(--gold)' : 'none'} />
+              <Heart size={18} color={liked ? 'var(--gold)' : 'var(--muted)'} fill={liked ? 'var(--gold)' : 'none'} />
             </button>
 
             <button
+              type="button"
               className="btn-icon-plain desktop-only"
               style={{ padding: 7 }}
-              onClick={() => setPlaylistOpen((o) => !o)}
+              onClick={() => {
+                setToolsOpen(false)
+                setPlaylistOpen((o) => !o)
+              }}
               title="Add to Playlist"
               aria-label="Add to Playlist"
             >
@@ -300,7 +324,7 @@ export function PlayerBar({ onNavigate }: { onNavigate: (hash: string) => void }
       </div>
 
       {/* Right Studio Controls (Desktop) & Clean Non-Clipping Controls (Mobile) */}
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 4, flexShrink: 0, position: 'relative' }}>
+      <div className="dock-right-region" style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 8, flexShrink: 0, position: 'relative' }}>
         <button
           className={`btn-icon-plain desktop-only ${drawerTab === 'lyrics' ? 'is-active' : ''}`}
           style={{ padding: 7 }}
@@ -334,7 +358,10 @@ export function PlayerBar({ onNavigate }: { onNavigate: (hash: string) => void }
         <button
           className="btn-icon-plain desktop-only"
           style={{ padding: 7, color: hasToolsActive ? 'var(--gold-bright)' : undefined }}
-          onClick={() => setToolsOpen((o) => !o)}
+          onClick={() => {
+            setPlaylistOpen(false)
+            setToolsOpen((o) => !o)
+          }}
           title="Audio Quality, Speed, Sleep Timer & Proxy"
           aria-label="Audio Settings"
         >
@@ -453,11 +480,11 @@ export function PlayerBar({ onNavigate }: { onNavigate: (hash: string) => void }
           <Maximize2 size={15} />
         </button>
 
-        {/* Mobile compact controls (Skip Next + Gold Play/Pause only -> zero clipping!) */}
+        {/* Mobile compact controls (40px+ spacing with zero dead-zone collision!) */}
         {currentSong && (
           <button
-            className="btn-icon-plain mobile-only-controls"
-            style={{ padding: 7 }}
+            type="button"
+            className="btn-icon-plain mobile-only-controls dock-action-btn"
             onClick={() => void skipNext()}
             aria-label="Next track"
           >
@@ -465,12 +492,13 @@ export function PlayerBar({ onNavigate }: { onNavigate: (hash: string) => void }
           </button>
         )}
         <button
+          type="button"
           className="btn-gold mobile-play-btn"
-          style={{ width: 36, height: 36, flexShrink: 0 }}
+          style={{ width: 42, height: 42, flexShrink: 0 }}
           onClick={togglePlayPause}
           aria-label={isPlaying ? 'Pause' : 'Play'}
         >
-          {isLoadingAudio ? <Disc3 size={16} className="spin" /> : isPlaying ? <Pause size={16} fill="currentColor" /> : <Play size={16} fill="currentColor" />}
+          {isLoadingAudio ? <Disc3 size={17} className="spin" /> : isPlaying ? <Pause size={17} fill="currentColor" /> : <Play size={17} fill="currentColor" />}
         </button>
       </div>
     </footer>

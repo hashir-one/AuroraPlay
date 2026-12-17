@@ -21,19 +21,53 @@ export class WebAudioDSP {
   private gainNode: GainNode | null = null
   private connectedEl: HTMLAudioElement | null = null
   private freqBuf: Uint8Array<ArrayBuffer> | null = null
+  private shouldStayRunning: (() => boolean) | null = null
+  private onStateSuspendedWhilePlaying: (() => void) | null = null
+  private recoveryTimer: number | null = null
+
+  setCallbacks(opts: {
+    shouldStayRunning?: () => boolean
+    onStateSuspendedWhilePlaying?: () => void
+  }) {
+    this.shouldStayRunning = opts.shouldStayRunning || null
+    this.onStateSuspendedWhilePlaying = opts.onStateSuspendedWhilePlaying || null
+  }
 
   attach(audioEl: HTMLAudioElement): boolean {
     if (this.connectedEl === audioEl && this.ctx) {
-      if (this.ctx.state === 'suspended') {
-        void this.ctx.resume().catch(() => {})
-      }
+      void this.resume()
       return true
     }
-    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext
     if (!AudioCtx) return false
 
     try {
-      const ctx = new AudioCtx()
+      let ctx: AudioContext
+      try {
+        ctx = new AudioCtx({ latencyHint: 'playback' })
+      } catch {
+        ctx = new AudioCtx()
+      }
+
+      ctx.addEventListener('statechange', () => {
+        const st = ctx.state as string
+        if ((st === 'suspended' || st === 'interrupted') && this.shouldStayRunning?.()) {
+          void ctx.resume().catch(() => {})
+          if (this.recoveryTimer !== null) {
+            window.clearTimeout(this.recoveryTimer)
+          }
+          this.recoveryTimer = window.setTimeout(() => {
+            this.recoveryTimer = null
+            const cur = ctx.state as string
+            if ((cur === 'suspended' || cur === 'interrupted') && this.shouldStayRunning?.()) {
+              this.onStateSuspendedWhilePlaying?.()
+            }
+          }, 320)
+        }
+      })
+
       const src = ctx.createMediaElementSource(audioEl)
       const filters = EQ_FREQUENCIES.map((freq, idx) => {
         const f = ctx.createBiquadFilter()
@@ -79,7 +113,11 @@ export class WebAudioDSP {
     this.filters.forEach((f, idx) => {
       const val = enabled ? Math.max(-12, Math.min(12, gains[idx] ?? 0)) : 0
       if (this.ctx) {
-        f.gain.setTargetAtTime(val, this.ctx.currentTime, 0.03)
+        try {
+          f.gain.setTargetAtTime(val, this.ctx.currentTime, 0.03)
+        } catch {
+          f.gain.value = val
+        }
       } else {
         f.gain.value = val
       }
@@ -92,10 +130,20 @@ export class WebAudioDSP {
     return this.freqBuf
   }
 
-  resume() {
-    if (this.ctx && this.ctx.state === 'suspended') {
-      void this.ctx.resume().catch(() => {})
+  getState(): string {
+    return this.ctx ? (this.ctx.state as string) : 'uninitialized'
+  }
+
+  resume(): Promise<string | null> {
+    if (!this.ctx) return Promise.resolve(null)
+    const st = this.ctx.state as string
+    if (st === 'suspended' || st === 'interrupted') {
+      return this.ctx
+        .resume()
+        .then(() => (this.ctx?.state as string) || null)
+        .catch(() => (this.ctx?.state as string) || null)
     }
+    return Promise.resolve(st)
   }
 
   isAttached(): boolean {

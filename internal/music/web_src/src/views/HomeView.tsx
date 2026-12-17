@@ -79,7 +79,7 @@ export function HomeView({ onNavigate }: { onNavigate: (hash: string) => void })
         </div>
 
         {/* Spotify-style Focus Chips */}
-        <div style={{ display: 'flex', gap: 7, flexWrap: 'wrap' }}>
+        <div className="chips-scroll-row">
           {(
             [
               ['all', 'All'],
@@ -91,7 +91,7 @@ export function HomeView({ onNavigate }: { onNavigate: (hash: string) => void })
             <button
               key={id}
               className={tab === id ? 'btn-gold' : 'btn-glass'}
-              style={{ padding: '6px 14px', fontSize: 12.5 }}
+              style={{ minHeight: 38, padding: '8px 15px', fontSize: 13, flexShrink: 0, whiteSpace: 'nowrap' }}
               onClick={() => setTab(id)}
             >
               {label}
@@ -109,7 +109,7 @@ export function HomeView({ onNavigate }: { onNavigate: (hash: string) => void })
       {/* Spotify Quick-Picks 2-Column Tiles (Liked + Top Playlists + Mixes) */}
       {(tab === 'all' || tab === 'mixes') && (
         <section className="quick-picks-grid" aria-label="Quick Picks">
-          <div className="quick-pick-tile" onClick={() => onNavigate('#/library/likes')} role="button" tabIndex={0}>
+          <button type="button" className="quick-pick-tile" onClick={() => onNavigate('#/library/likes')}>
             <div
               style={{
                 width: 54,
@@ -125,47 +125,45 @@ export function HomeView({ onNavigate }: { onNavigate: (hash: string) => void })
             >
               <Heart size={22} fill="currentColor" />
             </div>
-            <div className="clamp-1" style={{ fontWeight: 700, fontSize: 13.5, flex: 1 }}>
+            <div className="clamp-1" style={{ fontWeight: 700, fontSize: 13.5, flex: 1, textAlign: 'left' }}>
               Liked Songs
             </div>
-          </div>
+          </button>
 
           {userPlaylists.slice(0, 3).map((pl) => (
-            <div
+            <button
               key={`qp-pl-${pl.id}`}
+              type="button"
               className="quick-pick-tile"
               onClick={() => onNavigate(`#/my-playlist/${pl.id}`)}
-              role="button"
-              tabIndex={0}
             >
               <PlaylistCoverCollage images={pl.cover_images} size={54} radius={10} />
-              <div style={{ minWidth: 0, flex: 1 }}>
+              <div style={{ minWidth: 0, flex: 1, textAlign: 'left' }}>
                 <div className="clamp-1" style={{ fontWeight: 700, fontSize: 13.5 }}>{pl.name}</div>
                 <div style={{ fontSize: 11, color: 'var(--muted)' }}>{pl.song_count} tracks</div>
               </div>
-            </div>
+            </button>
           ))}
 
           {(feed?.daily_mixes || []).slice(0, Math.max(2, 5 - Math.min(3, userPlaylists.length))).map((mix) => (
-            <div
+            <button
               key={`qp-mix-${mix.id}`}
+              type="button"
               className="quick-pick-tile"
               onClick={() =>
                 mix.songs.length > 0 &&
                 playSong(mix.songs[0], { queue: mix.songs, contextLabel: mix.title })
               }
-              role="button"
-              tabIndex={0}
             >
               <PlaylistCoverCollage images={mix.cover_images} size={54} radius={10} />
-              <div style={{ minWidth: 0, flex: 1 }}>
+              <div style={{ minWidth: 0, flex: 1, textAlign: 'left' }}>
                 <div className="clamp-1" style={{ fontWeight: 700, fontSize: 13.5 }}>{mix.title}</div>
                 <div className="clamp-1" style={{ fontSize: 11, color: 'var(--muted)' }}>{mix.subtitle}</div>
               </div>
               <span className="quick-pick-play" aria-hidden="true">
                 <Play size={15} fill="currentColor" />
               </span>
-            </div>
+            </button>
           ))}
         </section>
       )}

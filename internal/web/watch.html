@@ -304,10 +304,22 @@
       padding-top: 26px;
     }
     .plyr__menu__container {
-      background: rgba(12, 12, 16, 0.95);
-      border: 1px solid rgba(212, 175, 55, 0.3);
+      background: rgba(8, 9, 14, 0.98);
+      border: 1px solid rgba(212, 175, 55, 0.44);
       color: #faf7f0;
-      backdrop-filter: blur(16px);
+      backdrop-filter: blur(18px);
+      box-shadow: 0 16px 38px rgba(0, 0, 0, 0.78);
+      max-height: min(68dvh, 210px);
+      overflow-y: auto;
+    }
+    .plyr__menu__container [role="menuitem"],
+    .plyr__menu__container [role="menuitemradio"] {
+      min-height: 40px;
+    }
+    .plyr:has(.plyr__menu__container:not([hidden])) .plyr__control--overlaid,
+    .plyr--menu-open .plyr__control--overlaid {
+      opacity: 0 !important;
+      pointer-events: none !important;
     }
 
     .player-bar {
@@ -337,16 +349,18 @@
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      gap: 5px;
-      min-height: 32px;
-      padding: 5px 11px;
-      border-radius: 8px;
-      border: 1px solid rgba(212, 175, 55, 0.22);
-      background: rgba(24, 23, 29, 0.9);
+      gap: 6px;
+      min-height: 36px;
+      min-width: 42px;
+      padding: 6px 12px;
+      border-radius: 9px;
+      border: 1px solid rgba(212, 175, 55, 0.24);
+      background: rgba(24, 23, 29, 0.92);
       color: #f4ebd0;
-      font-size: 0.76rem;
+      font-size: 0.78rem;
       font-weight: 600;
       cursor: pointer;
+      touch-action: manipulation;
       transition: border-color 0.15s ease, background 0.15s ease, color 0.15s ease;
     }
     .mini-btn:hover { border-color: #f6df8a; background: rgba(212, 175, 55, 0.16); color: #fff; }
@@ -569,14 +583,17 @@
       outline: none;
     }
     .copy-pill {
-      padding: 5px 10px;
-      border-radius: 8px;
+      min-height: 36px;
+      min-width: 58px;
+      padding: 6px 13px;
+      border-radius: 9px;
       border: 1px solid var(--border);
       background: rgba(212, 175, 55, 0.12);
       color: var(--gold-bright);
-      font-size: 0.74rem;
-      font-weight: 600;
+      font-size: 0.76rem;
+      font-weight: 650;
       cursor: pointer;
+      touch-action: manipulation;
       white-space: nowrap;
       flex-shrink: 0;
     }
@@ -688,21 +705,23 @@
     .mirror-picker {
       display: inline-flex;
       align-items: center;
-      gap: 7px;
-      padding: 4px 10px;
+      gap: 8px;
+      min-height: 38px;
+      padding: 4px 12px;
       border-radius: 10px;
       background: var(--surface);
       border: 1px solid var(--border);
-      font-size: 0.76rem;
+      font-size: 0.78rem;
       color: var(--muted);
     }
     .mirror-picker.hidden { display: none; }
     .mirror-select {
+      min-height: 30px;
       border: 0;
       background: transparent;
       color: var(--text);
       font-weight: 700;
-      font-size: 0.78rem;
+      font-size: 0.8rem;
       outline: none;
       cursor: pointer;
     }
@@ -802,10 +821,18 @@
       .media-badge { width: 40px; height: 40px; border-radius: 11px; }
       .file-title { font-size: 1.05rem; }
       .meta-row { gap: 6px; margin-bottom: 14px; }
-      .pill { font-size: 0.72rem; padding: 4px 9px; }
+      .pill { font-size: 0.72rem; padding: 5px 10px; }
       .shortcuts, .brand-tag, #theaterBtn, .deck-sub { display: none; }
-      .player-bar { justify-content: center; padding: 9px 10px; }
-      .btn { font-size: 0.81rem; padding: 10px 10px; }
+      .player-bar { justify-content: center; padding: 10px; }
+      .quick-controls { gap: 8px; }
+      .mini-btn { min-height: 40px; min-width: 46px; padding: 8px 13px; font-size: 0.8rem; }
+      .copy-pill { min-height: 38px; min-width: 64px; padding: 7px 14px; }
+      .mirror-picker { min-height: 40px; }
+      .icon-btn { min-height: 38px; padding: 7px 12px; }
+      .plyr--video .plyr__controls { padding: 26px 8px 8px; gap: 6px; }
+      .plyr--video .plyr__controls .plyr__control { min-width: 38px; min-height: 38px; padding: 8px; margin: 0; }
+      .plyr--video .plyr__progress { min-width: 92px; }
+      .btn { font-size: 0.82rem; padding: 10px 12px; }
       .app-promo { flex-direction: column; align-items: stretch; }
       .app-promo-actions { width: 100%; flex-direction: column; align-items: stretch; }
       .app-promo-actions .btn { width: 100%; }
@@ -813,6 +840,12 @@
       .player-grid { grid-template-columns: minmax(0, 1fr); }
       .toast { left: 16px; right: 16px; bottom: max(18px, env(safe-area-inset-bottom)); text-align: center; }
     }
+    html {
+      scrollbar-width: thin;
+      scrollbar-color: rgba(212, 175, 55, 0.35) transparent;
+    }
+    ::-webkit-scrollbar { width: 6px; height: 6px; }
+    ::-webkit-scrollbar-thumb { background: rgba(212, 175, 55, 0.32); border-radius: 999px; }
   </style>
 </head>
 <body>
@@ -1297,7 +1330,7 @@
           try {
             const controls = mediaEl.tagName === 'VIDEO'
               ? (isCompact
-                  ? ['play-large', 'play', 'progress', 'current-time', 'duration', 'mute', 'settings', 'fullscreen']
+                  ? ['play-large', 'play', 'progress', 'current-time', 'mute', 'settings', 'fullscreen']
                   : ['play-large', 'rewind', 'play', 'fast-forward', 'progress', 'current-time', 'duration', 'mute', 'volume', 'settings', 'pip', 'fullscreen'])
               : (isCompact
                   ? ['play', 'progress', 'current-time', 'duration', 'mute']
@@ -1308,6 +1341,14 @@
               storage: { enabled: true, key: 'tgdirl_plyr' },
               speed: { selected: 1, options: [0.5, 0.75, 1, 1.25, 1.5, 2] },
             });
+            const rootEl = plyrInstance.elements && plyrInstance.elements.container;
+            const settingsBtn = rootEl ? rootEl.querySelector('[data-plyr="settings"]') : null;
+            if (rootEl && settingsBtn && 'MutationObserver' in window) {
+              const syncMenu = () => {
+                rootEl.classList.toggle('plyr--menu-open', settingsBtn.getAttribute('aria-expanded') === 'true');
+              };
+              new MutationObserver(syncMenu).observe(settingsBtn, { attributes: true, attributeFilter: ['aria-expanded'] });
+            }
           } catch (_) {}
         }
 

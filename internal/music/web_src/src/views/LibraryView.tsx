@@ -76,21 +76,22 @@ export function LibraryView({
             style={{
               flex: '1 1 150px',
               minWidth: 0,
-              padding: '8px 13px',
+              minHeight: 40,
+              padding: '9px 14px',
               borderRadius: 9999,
               border: '1px solid var(--border)',
               background: 'var(--glass)',
               color: 'var(--text)',
-              fontSize: 13,
+              fontSize: 13.5,
             }}
           />
-          <button type="submit" className="btn-gold" style={{ padding: '8px 14px', fontSize: 13 }}>
+          <button type="submit" className="btn-gold" style={{ minHeight: 40, padding: '9px 16px', fontSize: 13 }}>
             <Plus size={15} /> Create
           </button>
         </form>
       </div>
 
-      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', minWidth: 0 }}>
+      <div className="chips-scroll-row" style={{ minWidth: 0 }}>
         {(
           [
             ['playlists', `Playlists (${userPlaylists.length})`],
@@ -104,7 +105,7 @@ export function LibraryView({
           <button
             key={id}
             className={tab === id ? 'btn-gold' : 'btn-glass'}
-            style={{ padding: '7px 14px', fontSize: 12.5, whiteSpace: 'nowrap' }}
+            style={{ minHeight: 38, padding: '8px 15px', fontSize: 13, whiteSpace: 'nowrap', flexShrink: 0 }}
             onClick={() => setTab(id)}
           >
             {label}
@@ -212,8 +213,9 @@ export function LibraryView({
               onNavigate={onNavigate}
               extraAction={
                 <button
+                  type="button"
                   className="btn-glass"
-                  style={{ padding: '4px 8px', fontSize: 11, color: 'var(--danger)' }}
+                  style={{ minHeight: 38, padding: '6px 10px', fontSize: 12, color: 'var(--danger)' }}
                   onClick={async () => {
                     await removeOfflineSong(item.song.id)
                     await refreshOfflineIds()
@@ -221,7 +223,7 @@ export function LibraryView({
                     showToast('Deleted offline track')
                   }}
                 >
-                  <Trash2 size={12} /> {(item.sizeBytes / (1024 * 1024)).toFixed(1)}MB
+                  <Trash2 size={14} /> {(item.sizeBytes / (1024 * 1024)).toFixed(1)}MB
                 </button>
               }
             />

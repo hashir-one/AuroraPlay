@@ -14,13 +14,40 @@ import {
   getProxyStreamUrl,
   musicApi,
 } from '../utils/api'
-import { EQ_PRESETS, WebAudioDSP } from '../utils/dspEngine'
+import { EQ_FREQUENCIES, EQ_PRESETS, WebAudioDSP } from '../utils/dspEngine'
 import { getOfflineSongBlobURL, listOfflineSongs, removeOfflineSong, saveSongOffline } from '../utils/offlineDb'
 import { useAuth } from './AuthContext'
 
 // Matches SimpMusic RadioQueueTrim.kt constants
 const KEEP_HISTORY = 100
 const TRIM_ABOVE_HISTORY = 120
+const EQ_ENABLED_KEY = 'aurora_music_eq_enabled'
+const EQ_PRESET_KEY = 'aurora_music_eq_preset'
+const EQ_GAINS_KEY = 'aurora_music_eq_gains'
+
+function loadSavedEQPresetId(): string {
+  try {
+    const raw = localStorage.getItem(EQ_PRESET_KEY)
+    if (raw && (raw === 'custom' || EQ_PRESETS.some((p) => p.id === raw))) return raw
+  } catch {}
+  return 'flat'
+}
+
+function loadSavedEQGains(presetId: string): number[] {
+  try {
+    const raw = localStorage.getItem(EQ_GAINS_KEY)
+    if (raw) {
+      const parsed = JSON.parse(raw)
+      if (Array.isArray(parsed) && parsed.length === EQ_FREQUENCIES.length) {
+        return parsed.map((v) => {
+          const n = Number(v)
+          return Number.isFinite(n) ? Math.max(-12, Math.min(12, n)) : 0
+        })
+      }
+    }
+  } catch {}
+  return [...(EQ_PRESETS.find((p) => p.id === presetId)?.gains || EQ_PRESETS[0].gains)]
+}
 
 export type DrawerTab = 'closed' | 'lyrics' | 'queue' | 'eq'
 
@@ -127,9 +154,9 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
   const [useProxy, setUseProxyState] = useState<boolean>(() => localStorage.getItem('aurora_music_proxy') === '1')
   const [autoProxyFallback, setAutoProxyFallback] = useState<boolean>(false)
 
-  const [eqEnabled, setEqEnabled] = useState<boolean>(false)
-  const [eqPresetId, setEqPresetId] = useState<string>('flat')
-  const [eqGains, setEqGains] = useState<number[]>(EQ_PRESETS[0].gains)
+  const [eqEnabled, setEqEnabled] = useState<boolean>(() => localStorage.getItem(EQ_ENABLED_KEY) === '1')
+  const [eqPresetId, setEqPresetId] = useState<string>(() => loadSavedEQPresetId())
+  const [eqGains, setEqGains] = useState<number[]>(() => loadSavedEQGains(loadSavedEQPresetId()))
 
   const [sleepMode, setSleepMode] = useState<SleepTimerMode>('off')
   const [sleepRemainingSec, setSleepRemainingSec] = useState<number>(0)
@@ -150,6 +177,37 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
   const [offlineSavingIds, setOfflineSavingIds] = useState<Set<string>>(new Set())
   const [toastMsg, setToastMsg] = useState<string>('')
 
+  // Synchronous refs keep active element tracking, EQ state, and MediaSession immune to async React closure lag
+  const activeElRef = useRef<'direct' | 'proxy'>(localStorage.getItem(EQ_ENABLED_KEY) === '1' ? 'proxy' : 'direct')
+  const eqEnabledRef = useRef<boolean>(eqEnabled)
+  const eqGainsRef = useRef<number[]>(eqGains)
+  const useProxyRef = useRef<boolean>(useProxy)
+  const autoProxyFallbackRef = useRef<boolean>(autoProxyFallback)
+  const qualityRef = useRef<AudioQuality>(quality)
+  const volumeRef = useRef<number>(volume)
+  const mutedRef = useRef<boolean>(muted)
+  const playbackRateRef = useRef<number>(playbackRate)
+  const bgNativeBypassRef = useRef<boolean>(false)
+  const bgSwapInFlightRef = useRef<boolean>(false)
+  const intendedPlayingRef = useRef<boolean>(false)
+  const userPausedAtRef = useRef<number>(0)
+  const currentSongRef = useRef<Song | null>(currentSong)
+  const progressRef = useRef<number>(progress)
+  const durationRef = useRef<number>(duration)
+  const lastMediaSessionPosRef = useRef<number>(0)
+
+  eqEnabledRef.current = eqEnabled
+  eqGainsRef.current = eqGains
+  useProxyRef.current = useProxy
+  autoProxyFallbackRef.current = autoProxyFallback
+  qualityRef.current = quality
+  volumeRef.current = volume
+  mutedRef.current = muted
+  playbackRateRef.current = playbackRate
+  currentSongRef.current = currentSong
+  progressRef.current = progress
+  durationRef.current = duration
+
   const showToast = useCallback((msg: string) => {
     setToastMsg(msg)
     window.setTimeout(() => setToastMsg((cur) => (cur === msg ? '' : cur)), 3000)
@@ -158,8 +216,8 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
   const needsProxyAudio = useMemo(() => eqEnabled || useProxy || autoProxyFallback, [eqEnabled, useProxy, autoProxyFallback])
 
   const getActiveAudio = useCallback((): HTMLAudioElement | null => {
-    return needsProxyAudio ? proxyAudioRef.current : directAudioRef.current
-  }, [needsProxyAudio])
+    return activeElRef.current === 'proxy' ? proxyAudioRef.current : directAudioRef.current
+  }, [])
 
   const refreshPlaylists = useCallback(async () => {
     if (!isAuthenticated) return
@@ -193,13 +251,12 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
     void refreshOfflineIds()
   }, [refreshPlaylists, refreshLikes, refreshOfflineIds])
 
-  // Apply Web Audio EQ filters whenever gains or toggle update
+  // Apply Web Audio EQ filters whenever gains or toggle update (without prematurely creating pre-gesture AudioContext)
   useEffect(() => {
-    if (needsProxyAudio && proxyAudioRef.current) {
-      dspRef.current.attach(proxyAudioRef.current)
+    if (dspRef.current.isAttached()) {
       dspRef.current.applyBands(eqGains, eqEnabled)
     }
-  }, [needsProxyAudio, eqGains, eqEnabled])
+  }, [eqGains, eqEnabled])
 
   // Sleep Timer countdown
   useEffect(() => {
@@ -210,6 +267,8 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
     const id = window.setInterval(() => {
       setSleepRemainingSec((prev) => {
         if (prev <= 1) {
+          userPausedAtRef.current = Date.now()
+          intendedPlayingRef.current = false
           getActiveAudio()?.pause()
           setIsPlaying(false)
           setSleepMode('off')
@@ -287,52 +346,70 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
   const toggleExpandedPlayer = useCallback(() => setExpandedPlayer((v) => !v), [])
 
   const applyAndPlayAudioUrl = useCallback(
-    async (active: HTMLAudioElement, song: Song, targetUrl: string, usePrx: boolean, startSec?: number) => {
-      if (usePrx) {
+    async (
+      active: HTMLAudioElement,
+      song: Song,
+      targetUrl: string,
+      useWebAudio: boolean,
+      startSec?: number,
+      pauseAfterLoad = false
+    ) => {
+      activeElRef.current = useWebAudio ? 'proxy' : 'direct'
+      intendedPlayingRef.current = !pauseAfterLoad
+
+      if (useWebAudio) {
         active.crossOrigin = 'anonymous'
         dspRef.current.attach(active)
-        dspRef.current.applyBands(eqGains, eqEnabled)
-        dspRef.current.resume()
+        dspRef.current.applyBands(eqGainsRef.current, true)
+        void dspRef.current.resume()
       } else {
         active.removeAttribute('crossorigin')
       }
 
       pendingResumeRef.current = startSec !== undefined && startSec > 0 ? startSec : null
-      active.playbackRate = playbackRate
-      active.volume = muted ? 0 : volume
+      active.playbackRate = playbackRateRef.current
+      active.volume = mutedRef.current ? 0 : volumeRef.current
       active.src = targetUrl
       active.load()
 
-      // Call play() immediately before any awaits so mobile touch gesture unlock is preserved!
+      if (pauseAfterLoad) {
+        intendedPlayingRef.current = false
+        setIsPlaying(false)
+        setIsLoadingAudio(false)
+        return
+      }
+
+      // Call play() immediately before any awaits so mobile touch gesture unlock is preserved
       const playAttempt = active.play()
       try {
         await playAttempt
         setIsPlaying(true)
+        if ('mediaSession' in navigator) {
+          navigator.mediaSession.playbackState = 'playing'
+        }
       } catch (err: unknown) {
         const name = err instanceof DOMException ? err.name : ''
         if (name === 'AbortError') return
-        if (!usePrx) {
-          // Automatic fallback to Range Proxy stream when direct CDN rejects
-          const proxyUrl = getProxyStreamUrl(song, quality)
+        if (!useWebAudio && !useProxyRef.current && !autoProxyFallbackRef.current) {
+          // Automatic fallback to Go Range Proxy on unattached direct element (stays background-safe)
+          const proxyUrl = getProxyStreamUrl(song, qualityRef.current)
           setAutoProxyFallback(true)
-          active.pause()
-          const prx = proxyAudioRef.current
-          if (prx && proxyUrl) {
-            prx.crossOrigin = 'anonymous'
-            dspRef.current.attach(prx)
-            dspRef.current.applyBands(eqGains, eqEnabled)
-            dspRef.current.resume()
-            prx.playbackRate = playbackRate
-            prx.volume = muted ? 0 : volume
-            prx.src = proxyUrl
-            prx.load()
+          autoProxyFallbackRef.current = true
+          if (proxyUrl) {
+            active.pause()
+            active.removeAttribute('crossorigin')
+            active.playbackRate = playbackRateRef.current
+            active.volume = mutedRef.current ? 0 : volumeRef.current
+            active.src = proxyUrl
+            active.load()
             try {
-              await prx.play()
+              await active.play()
               setIsPlaying(true)
               return
             } catch {}
           }
         }
+        intendedPlayingRef.current = false
         setIsPlaying(false)
         if (name === 'NotAllowedError') {
           showToast('Tap Play to start audio')
@@ -341,17 +418,31 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
         setIsLoadingAudio(false)
       }
     },
-    [eqGains, eqEnabled, playbackRate, muted, volume, quality, showToast]
+    [showToast]
   )
 
   const startAudioSource = useCallback(
-    async (song: Song, startSec?: number, forceProxyMode?: boolean) => {
-      const usePrx = forceProxyMode ?? (eqEnabled || useProxy || autoProxyFallback)
-      const active = usePrx ? proxyAudioRef.current : directAudioRef.current
-      const inactive = usePrx ? directAudioRef.current : proxyAudioRef.current
+    async (
+      song: Song,
+      startSec?: number,
+      opts?: { useWebAudio?: boolean; forceProxyUrl?: boolean; pauseAfterLoad?: boolean }
+    ) => {
+      const useWebAudio =
+        opts?.useWebAudio !== undefined
+          ? opts.useWebAudio
+          : eqEnabledRef.current && !bgNativeBypassRef.current
+      const useProxyUrl =
+        Boolean(opts?.forceProxyUrl) || useWebAudio || useProxyRef.current || autoProxyFallbackRef.current
+
+      const active = useWebAudio ? proxyAudioRef.current : directAudioRef.current
+      const inactive = useWebAudio ? directAudioRef.current : proxyAudioRef.current
+
+      // Update activeElRef BEFORE halting inactive element so ignored inactive onPause never clears UI state
+      activeElRef.current = useWebAudio ? 'proxy' : 'direct'
       if (inactive) {
         inactive.pause()
         inactive.removeAttribute('src')
+        inactive.load()
       }
       if (!active) return
 
@@ -361,13 +452,13 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
         blobUrlRef.current = null
       }
 
-      // Synchronous URL path first whenever track is not stored offline so touch-to-play never loses activation
+      // Synchronous URL path first whenever track is not stored offline so touch-to-play preserves activation
       if (!offlineIds.has(song.id)) {
-        const onlineUrl = usePrx
-          ? getProxyStreamUrl(song, quality)
-          : getDirectCDNUrl(song, quality) || getProxyStreamUrl(song, quality)
+        const onlineUrl = useProxyUrl
+          ? getProxyStreamUrl(song, qualityRef.current)
+          : getDirectCDNUrl(song, qualityRef.current) || getProxyStreamUrl(song, qualityRef.current)
         if (onlineUrl) {
-          await applyAndPlayAudioUrl(active, song, onlineUrl, usePrx, startSec)
+          await applyAndPlayAudioUrl(active, song, onlineUrl, useWebAudio, startSec, opts?.pauseAfterLoad)
           return
         }
       }
@@ -376,19 +467,23 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
       if (targetUrl) {
         blobUrlRef.current = targetUrl
       } else {
-        targetUrl = usePrx
-          ? getProxyStreamUrl(song, quality)
-          : getDirectCDNUrl(song, quality) || getProxyStreamUrl(song, quality)
+        targetUrl = useProxyUrl
+          ? getProxyStreamUrl(song, qualityRef.current)
+          : getDirectCDNUrl(song, qualityRef.current) || getProxyStreamUrl(song, qualityRef.current)
       }
-      await applyAndPlayAudioUrl(active, song, targetUrl, usePrx, startSec)
+      await applyAndPlayAudioUrl(active, song, targetUrl, useWebAudio, startSec, opts?.pauseAfterLoad)
     },
-    [eqEnabled, useProxy, autoProxyFallback, offlineIds, quality, applyAndPlayAudioUrl]
+    [offlineIds, applyAndPlayAudioUrl]
   )
 
   const playSong = useCallback(
     (song: Song, opts?: { queue?: Song[]; startSec?: number; contextLabel?: string }) => {
       if (!song?.id) return
       setAutoProxyFallback(false)
+      autoProxyFallbackRef.current = false
+      if (!document.hidden) {
+        bgNativeBypassRef.current = false
+      }
       completeReportedRef.current = ''
       prefetchedForRef.current = ''
       if (opts?.contextLabel) {
@@ -407,10 +502,14 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
       setQueue(trimmed.list)
       setQueueIndex(trimmed.idx)
       setCurrentSong(song)
+      currentSongRef.current = song
       setProgress(opts?.startSec || 0)
       setDuration(song.duration || 0)
 
-      void startAudioSource(song, opts?.startSec, false)
+      if (eqEnabledRef.current && !bgNativeBypassRef.current) {
+        void dspRef.current.resume()
+      }
+      void startAudioSource(song, opts?.startSec)
       void loadLyricsFor(song.id)
 
       if (isAuthenticated) {
@@ -453,9 +552,14 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
     const a = getActiveAudio()
     if (!a || !currentSong) return
     if (a.paused) {
-      dspRef.current.resume()
+      intendedPlayingRef.current = true
+      if (activeElRef.current === 'proxy') {
+        void dspRef.current.resume()
+      }
       void a.play().then(() => setIsPlaying(true)).catch(() => {})
     } else {
+      userPausedAtRef.current = Date.now()
+      intendedPlayingRef.current = false
       a.pause()
       setIsPlaying(false)
     }
@@ -519,65 +623,103 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
     }
   }, [progress, seekTo, queueIndex, queue, playSong])
 
-  // Seamless proxy/EQ switch preserving playback timestamp
+  // Seamless proxy/EQ switch preserving playback timestamp & persisting ON/OFF preference
   const toggleEQ = useCallback(() => {
     const curAudio = getActiveAudio()
-    const savedPos = curAudio ? curAudio.currentTime : progress
-    const wasPlaying = isPlaying
-    setEqEnabled((prev) => {
-      const next = !prev
-      showToast(next ? '10-Band EQ & Visualizer active (CORS Proxy stream)' : '10-Band EQ bypassed')
-      if (currentSong && next !== prev) {
-        window.setTimeout(() => {
-          void startAudioSource(currentSong, savedPos, next || useProxy || autoProxyFallback).then(() => {
-            if (!wasPlaying) getActiveAudio()?.pause()
-          })
-        }, 0)
-      }
-      return next
-    })
-  }, [getActiveAudio, progress, isPlaying, currentSong, useProxy, autoProxyFallback, startAudioSource, showToast])
+    const savedPos = curAudio && Number.isFinite(curAudio.currentTime) ? curAudio.currentTime : progressRef.current
+    const wasPlaying = Boolean(curAudio ? !curAudio.paused : isPlaying)
+    const next = !eqEnabledRef.current
+
+    eqEnabledRef.current = next
+    bgNativeBypassRef.current = false
+    try {
+      localStorage.setItem(EQ_ENABLED_KEY, next ? '1' : '0')
+    } catch {}
+    setEqEnabled(next)
+
+    if (next && proxyAudioRef.current) {
+      // Unlock AudioContext directly inside user click gesture
+      dspRef.current.attach(proxyAudioRef.current)
+      dspRef.current.applyBands(eqGainsRef.current, true)
+      void dspRef.current.resume()
+    } else if (dspRef.current.isAttached()) {
+      dspRef.current.applyBands(eqGainsRef.current, false)
+    }
+
+    showToast(next ? '10-Band EQ & Visualizer active' : '10-Band EQ bypassed')
+    if (currentSong) {
+      void startAudioSource(currentSong, savedPos, {
+        useWebAudio: next,
+        pauseAfterLoad: !wasPlaying,
+      })
+    }
+  }, [getActiveAudio, isPlaying, currentSong, startAudioSource, showToast])
 
   const setUseProxy = useCallback(
     (v: boolean) => {
-      localStorage.setItem('aurora_music_proxy', v ? '1' : '0')
-      const curPos = getActiveAudio()?.currentTime || progress
+      try {
+        localStorage.setItem('aurora_music_proxy', v ? '1' : '0')
+      } catch {}
+      const curAudio = getActiveAudio()
+      const curPos = curAudio ? curAudio.currentTime : progressRef.current
+      const wasPlaying = Boolean(curAudio ? !curAudio.paused : isPlaying)
+      useProxyRef.current = v
       setUseProxyState(v)
       showToast(v ? 'Go Proxy Range stream enabled' : 'Direct CDN stream enabled')
       if (currentSong) {
-        window.setTimeout(() => {
-          void startAudioSource(currentSong, curPos, v || eqEnabled)
-        }, 0)
+        void startAudioSource(currentSong, curPos, {
+          forceProxyUrl: v,
+          pauseAfterLoad: !wasPlaying,
+        })
       }
     },
-    [getActiveAudio, progress, currentSong, eqEnabled, startAudioSource, showToast]
+    [getActiveAudio, isPlaying, currentSong, startAudioSource, showToast]
   )
 
   const setQuality = useCallback(
     (q: AudioQuality) => {
-      localStorage.setItem('aurora_music_quality', q)
+      try {
+        localStorage.setItem('aurora_music_quality', q)
+      } catch {}
+      qualityRef.current = q
       setQualityState(q)
-      const curPos = getActiveAudio()?.currentTime || progress
+      const curAudio = getActiveAudio()
+      const curPos = curAudio ? curAudio.currentTime : progressRef.current
+      const wasPlaying = Boolean(curAudio ? !curAudio.paused : isPlaying)
       showToast(`Audio bitrate set to ${q}kbps`)
       if (currentSong) {
-        window.setTimeout(() => {
-          void startAudioSource(currentSong, curPos)
-        }, 0)
+        void startAudioSource(currentSong, curPos, {
+          pauseAfterLoad: !wasPlaying,
+        })
       }
     },
-    [getActiveAudio, progress, currentSong, startAudioSource, showToast]
+    [getActiveAudio, isPlaying, currentSong, startAudioSource, showToast]
   )
 
   const setEQPreset = useCallback((presetId: string) => {
     const found = EQ_PRESETS.find((p) => p.id === presetId)
     if (!found) return
+    const nextGains = [...found.gains]
+    eqGainsRef.current = nextGains
+    try {
+      localStorage.setItem(EQ_PRESET_KEY, found.id)
+      localStorage.setItem(EQ_GAINS_KEY, JSON.stringify(nextGains))
+    } catch {}
     setEqPresetId(found.id)
-    setEqGains([...found.gains])
+    setEqGains(nextGains)
   }, [])
 
   const setEQBand = useCallback((idx: number, gainDb: number) => {
     setEqPresetId('custom')
-    setEqGains((prev) => prev.map((v, i) => (i === idx ? Math.max(-12, Math.min(12, gainDb)) : v)))
+    setEqGains((prev) => {
+      const next = prev.map((v, i) => (i === idx ? Math.max(-12, Math.min(12, gainDb)) : v))
+      eqGainsRef.current = next
+      try {
+        localStorage.setItem(EQ_PRESET_KEY, 'custom')
+        localStorage.setItem(EQ_GAINS_KEY, JSON.stringify(next))
+      } catch {}
+      return next
+    })
   }, [])
 
   const setVolume = useCallback(
@@ -798,7 +940,149 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
     return () => window.removeEventListener('keydown', onKey)
   }, [togglePlayPause, seekTo, progress, skipNext, skipPrevious, toggleMute])
 
-  // Hardware & lock-screen Media Session handlers
+  // Reactive background continuity: keeps AudioContext alive on lock/background, or seamlessly swaps to
+  // unattached native <audio> if Android OS forcibly suspends WebAudio in hidden mode, then restores EQ on wake.
+  const enterBackgroundNativeContinuity = useCallback(() => {
+    if (bgSwapInFlightRef.current || bgNativeBypassRef.current || !eqEnabledRef.current || !intendedPlayingRef.current) {
+      return
+    }
+    const song = currentSongRef.current
+    if (!song) return
+    bgSwapInFlightRef.current = true
+    bgNativeBypassRef.current = true
+    const pos = proxyAudioRef.current?.currentTime || progressRef.current
+    void startAudioSource(song, pos, {
+      useWebAudio: false,
+      forceProxyUrl: useProxyRef.current || autoProxyFallbackRef.current,
+    }).finally(() => {
+      bgSwapInFlightRef.current = false
+    })
+  }, [startAudioSource])
+
+  const restoreForegroundEQ = useCallback(() => {
+    if (bgSwapInFlightRef.current || !bgNativeBypassRef.current || !eqEnabledRef.current) return
+    const song = currentSongRef.current
+    if (!song) {
+      bgNativeBypassRef.current = false
+      return
+    }
+    bgSwapInFlightRef.current = true
+    bgNativeBypassRef.current = false
+    const pos = directAudioRef.current?.currentTime || progressRef.current
+    const shouldPlay = intendedPlayingRef.current && !(directAudioRef.current?.paused ?? true)
+    void dspRef.current.resume()
+    void startAudioSource(song, pos, {
+      useWebAudio: true,
+      pauseAfterLoad: !shouldPlay,
+    }).finally(() => {
+      bgSwapInFlightRef.current = false
+    })
+  }, [startAudioSource])
+
+  useEffect(() => {
+    dspRef.current.setCallbacks({
+      shouldStayRunning: () => intendedPlayingRef.current && eqEnabledRef.current && !bgNativeBypassRef.current,
+      onStateSuspendedWhilePlaying: () => {
+        if (document.hidden && eqEnabledRef.current && intendedPlayingRef.current) {
+          enterBackgroundNativeContinuity()
+        }
+      },
+    })
+  }, [enterBackgroundNativeContinuity])
+
+  useEffect(() => {
+    const syncVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        if (eqEnabledRef.current && bgNativeBypassRef.current) {
+          restoreForegroundEQ()
+          return
+        }
+        if (eqEnabledRef.current && intendedPlayingRef.current) {
+          void dspRef.current.resume().then(() => {
+            const a = getActiveAudio()
+            if (a && a.paused && intendedPlayingRef.current && Date.now() - userPausedAtRef.current > 1000) {
+              void a.play().catch(() => {})
+            }
+          })
+        }
+      } else if (document.visibilityState === 'hidden') {
+        if (eqEnabledRef.current && intendedPlayingRef.current && !bgNativeBypassRef.current) {
+          void dspRef.current.resume()
+          window.setTimeout(() => {
+            if (!document.hidden || !eqEnabledRef.current || !intendedPlayingRef.current || bgNativeBypassRef.current) return
+            if (Date.now() - userPausedAtRef.current <= 1200) return
+            const st = dspRef.current.getState()
+            const prx = proxyAudioRef.current
+            if (st === 'suspended' || st === 'interrupted' || (prx && prx.paused)) {
+              enterBackgroundNativeContinuity()
+            }
+          }, 650)
+        }
+      }
+    }
+
+    const onWake = () => {
+      if (!document.hidden && eqEnabledRef.current && intendedPlayingRef.current) {
+        if (bgNativeBypassRef.current) {
+          restoreForegroundEQ()
+        } else {
+          void dspRef.current.resume()
+        }
+      }
+    }
+
+    document.addEventListener('visibilitychange', syncVisibility)
+    window.addEventListener('focus', onWake)
+    window.addEventListener('pageshow', onWake)
+    return () => {
+      document.removeEventListener('visibilitychange', syncVisibility)
+      window.removeEventListener('focus', onWake)
+      window.removeEventListener('pageshow', onWake)
+    }
+  }, [enterBackgroundNativeContinuity, restoreForegroundEQ, getActiveAudio])
+
+  // Hardware & lock-screen Media Session handlers held via refs so handlers NEVER flicker to null on track change
+  const mediaHandlersRef = useRef({
+    play: () => {
+      const a = getActiveAudio()
+      if (!a || !currentSongRef.current) return
+      intendedPlayingRef.current = true
+      if (activeElRef.current === 'proxy') void dspRef.current.resume()
+      void a.play().then(() => setIsPlaying(true)).catch(() => {})
+    },
+    pause: () => {
+      const a = getActiveAudio()
+      userPausedAtRef.current = Date.now()
+      intendedPlayingRef.current = false
+      a?.pause()
+      setIsPlaying(false)
+    },
+    prev: () => skipPrevious(),
+    next: () => void skipNext(),
+    seekTo: (t: number) => seekTo(t),
+    seekOffset: (d: number) => seekTo(progressRef.current + d),
+  })
+  mediaHandlersRef.current = {
+    play: () => {
+      const a = getActiveAudio()
+      if (!a || !currentSongRef.current) return
+      intendedPlayingRef.current = true
+      if (activeElRef.current === 'proxy') void dspRef.current.resume()
+      void a.play().then(() => setIsPlaying(true)).catch(() => {})
+    },
+    pause: () => {
+      const a = getActiveAudio()
+      userPausedAtRef.current = Date.now()
+      intendedPlayingRef.current = false
+      a?.pause()
+      setIsPlaying(false)
+    },
+    prev: () => skipPrevious(),
+    next: () => void skipNext(),
+    seekTo: (t: number) => seekTo(t),
+    seekOffset: (d: number) => seekTo(progressRef.current + d),
+  }
+
   useEffect(() => {
     if (!('mediaSession' in navigator)) return
     const ms = navigator.mediaSession
@@ -807,12 +1091,18 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
         ms.setActionHandler(action, handler)
       } catch {}
     }
-    safeBind('play', () => togglePlayPause())
-    safeBind('pause', () => togglePlayPause())
-    safeBind('previoustrack', () => skipPrevious())
-    safeBind('nexttrack', () => void skipNext())
+    safeBind('play', () => mediaHandlersRef.current.play())
+    safeBind('pause', () => mediaHandlersRef.current.pause())
+    safeBind('previoustrack', () => mediaHandlersRef.current.prev())
+    safeBind('nexttrack', () => mediaHandlersRef.current.next())
     safeBind('seekto', (details) => {
-      if (typeof details.seekTime === 'number') seekTo(details.seekTime)
+      if (typeof details.seekTime === 'number') mediaHandlersRef.current.seekTo(details.seekTime)
+    })
+    safeBind('seekbackward', (details) => {
+      mediaHandlersRef.current.seekOffset(-(details.seekOffset || 10))
+    })
+    safeBind('seekforward', (details) => {
+      mediaHandlersRef.current.seekOffset(details.seekOffset || 10)
     })
     return () => {
       safeBind('play', null)
@@ -820,15 +1110,23 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
       safeBind('previoustrack', null)
       safeBind('nexttrack', null)
       safeBind('seekto', null)
+      safeBind('seekbackward', null)
+      safeBind('seekforward', null)
     }
-  }, [togglePlayPause, skipPrevious, skipNext, seekTo])
+  }, [])
 
   useEffect(() => {
     if (!('mediaSession' in navigator) || !currentSong) return
     try {
       navigator.mediaSession.playbackState = isPlaying ? 'playing' : 'paused'
       const dur = duration || currentSong.duration || 0
-      if (dur > 0 && 'setPositionState' in navigator.mediaSession) {
+      const now = Date.now()
+      if (
+        dur > 0 &&
+        'setPositionState' in navigator.mediaSession &&
+        (now - lastMediaSessionPosRef.current >= 4000 || !isPlaying || progress < 1)
+      ) {
+        lastMediaSessionPosRef.current = now
         navigator.mediaSession.setPositionState({
           duration: dur,
           playbackRate,
@@ -838,59 +1136,106 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
     } catch {}
   }, [isPlaying, progress, duration, playbackRate, currentSong])
 
-  // Audio event binding handler factory (shared by direct & proxy audio elements)
-  const bindAudioHandlers = (isProxyEl: boolean) => ({
-    onLoadedMetadata: (e: React.SyntheticEvent<HTMLAudioElement>) => {
-      if (isProxyEl !== needsProxyAudio) return
-      const a = e.currentTarget
-      if (Number.isFinite(a.duration) && a.duration > 0) setDuration(a.duration)
-      if (pendingResumeRef.current && pendingResumeRef.current > 0) {
-        a.currentTime = pendingResumeRef.current
-        setProgress(pendingResumeRef.current)
-        pendingResumeRef.current = null
-      }
-    },
-    onTimeUpdate: (e: React.SyntheticEvent<HTMLAudioElement>) => {
-      if (isProxyEl !== needsProxyAudio || !currentSong) return
-      const a = e.currentTarget
-      setProgress(a.currentTime)
-      if (a.buffered.length > 0 && a.duration > 0) {
-        setBufferedPct(Math.min(100, (a.buffered.end(a.buffered.length - 1) / a.duration) * 100))
-      }
-      if (isAuthenticated && Math.abs(a.currentTime - lastSavedPosRef.current) >= 12) {
-        lastSavedPosRef.current = a.currentTime
-        void musicApi.saveNowPlaying(currentSong.id, Math.floor(a.currentTime), currentSong, queue.slice(Math.max(0, queueIndex), Math.max(0, queueIndex) + 30)).catch(() => {})
-      }
-      if (isAuthenticated && a.duration > 10 && a.currentTime >= Math.min(30, a.duration * 0.5) && completeReportedRef.current !== currentSong.id) {
-        completeReportedRef.current = currentSong.id
-        void musicApi.recordEvent(currentSong.id, 'play_complete', sessionIdRef.current, Math.floor(a.currentTime), currentSong).catch(() => {})
-      }
-    },
-    onEnded: () => {
-      if (isProxyEl !== needsProxyAudio) return
-      setIsPlaying(false)
-      if (sleepMode === 'track') {
-        setSleepMode('off')
-        showToast('Stopped after track completed')
-        return
-      }
-      void skipNext()
-    },
-    onError: () => {
-      if (isProxyEl !== needsProxyAudio || !currentSong) return
-      if (!isProxyEl && !autoProxyFallback) {
-        setAutoProxyFallback(true)
-        showToast('Direct CDN blocked — switching to Go Range Proxy fallback')
-        void startAudioSource(currentSong, progress, true)
-      }
-    },
-    onPlay: () => {
-      if (isProxyEl === needsProxyAudio) setIsPlaying(true)
-    },
-    onPause: () => {
-      if (isProxyEl === needsProxyAudio) setIsPlaying(false)
-    },
-  })
+  // Audio event binding handler factory (synchronized via activeElRef so UI progress never desyncs)
+  const applyPendingResume = (a: HTMLAudioElement) => {
+    if (pendingResumeRef.current && pendingResumeRef.current > 0 && a.readyState >= 1) {
+      const target = pendingResumeRef.current
+      pendingResumeRef.current = null
+      try {
+        a.currentTime = target
+        setProgress(target)
+      } catch {}
+    }
+  }
+
+  const bindAudioHandlers = (isProxyEl: boolean) => {
+    const matchesActive = () => (isProxyEl ? activeElRef.current === 'proxy' : activeElRef.current === 'direct')
+    return {
+      onLoadedMetadata: (e: React.SyntheticEvent<HTMLAudioElement>) => {
+        if (!matchesActive()) return
+        const a = e.currentTarget
+        if (Number.isFinite(a.duration) && a.duration > 0) setDuration(a.duration)
+        applyPendingResume(a)
+      },
+      onDurationChange: (e: React.SyntheticEvent<HTMLAudioElement>) => {
+        if (!matchesActive()) return
+        const a = e.currentTarget
+        if (Number.isFinite(a.duration) && a.duration > 0) setDuration(a.duration)
+      },
+      onCanPlay: (e: React.SyntheticEvent<HTMLAudioElement>) => {
+        if (!matchesActive()) return
+        applyPendingResume(e.currentTarget)
+      },
+      onTimeUpdate: (e: React.SyntheticEvent<HTMLAudioElement>) => {
+        if (!matchesActive() || !currentSong) return
+        const a = e.currentTarget
+        if (pendingResumeRef.current && pendingResumeRef.current > 0 && a.currentTime < 1) {
+          applyPendingResume(a)
+          return
+        }
+        setProgress(a.currentTime)
+        if (a.buffered.length > 0 && a.duration > 0) {
+          setBufferedPct(Math.min(100, (a.buffered.end(a.buffered.length - 1) / a.duration) * 100))
+        }
+        if (isAuthenticated && Math.abs(a.currentTime - lastSavedPosRef.current) >= 12) {
+          lastSavedPosRef.current = a.currentTime
+          void musicApi.saveNowPlaying(currentSong.id, Math.floor(a.currentTime), currentSong, queue.slice(Math.max(0, queueIndex), Math.max(0, queueIndex) + 30)).catch(() => {})
+        }
+        if (isAuthenticated && a.duration > 10 && a.currentTime >= Math.min(30, a.duration * 0.5) && completeReportedRef.current !== currentSong.id) {
+          completeReportedRef.current = currentSong.id
+          void musicApi.recordEvent(currentSong.id, 'play_complete', sessionIdRef.current, Math.floor(a.currentTime), currentSong).catch(() => {})
+        }
+      },
+      onEnded: () => {
+        if (!matchesActive()) return
+        setIsPlaying(false)
+        if (sleepMode === 'track') {
+          intendedPlayingRef.current = false
+          setSleepMode('off')
+          showToast('Stopped after track completed')
+          return
+        }
+        void skipNext()
+      },
+      onError: () => {
+        if (!matchesActive() || !currentSong) return
+        if (!isProxyEl && !autoProxyFallbackRef.current) {
+          setAutoProxyFallback(true)
+          autoProxyFallbackRef.current = true
+          showToast('Direct CDN blocked — switching to Go Range Proxy fallback')
+          void startAudioSource(currentSong, progressRef.current, { useWebAudio: eqEnabledRef.current && !bgNativeBypassRef.current, forceProxyUrl: true })
+        }
+      },
+      onPlay: () => {
+        if (!matchesActive()) return
+        setIsPlaying(true)
+        if (isProxyEl) void dspRef.current.resume()
+      },
+      onPause: (e: React.SyntheticEvent<HTMLAudioElement>) => {
+        if (!matchesActive()) return
+        const a = e.currentTarget
+        if (a.ended) return
+        if (
+          isProxyEl &&
+          document.hidden &&
+          eqEnabledRef.current &&
+          intendedPlayingRef.current &&
+          !bgNativeBypassRef.current &&
+          Date.now() - userPausedAtRef.current > 1200
+        ) {
+          // OS/Chrome paused WebAudio-bound element when backgrounded/locked — recover immediately
+          void dspRef.current.resume().then((st) => {
+            if (!document.hidden || !intendedPlayingRef.current || bgNativeBypassRef.current) return
+            if (st !== 'running' || proxyAudioRef.current?.paused) {
+              enterBackgroundNativeContinuity()
+            }
+          })
+          return
+        }
+        setIsPlaying(false)
+      },
+    }
+  }
 
   return (
     <PlayerContext.Provider

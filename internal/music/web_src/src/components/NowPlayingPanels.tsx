@@ -129,7 +129,7 @@ export function QueuePanel({ onSelectClose }: { onSelectClose?: () => void }) {
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
         <span style={{ fontSize: 12, fontWeight: 700, color: 'var(--muted)' }}>UPCOMING RADIO &amp; QUEUE</span>
         {queue.length > queueIndex + 1 && (
-          <button className="btn-glass" style={{ padding: '4px 10px', fontSize: 11 }} onClick={clearUpcomingQueue}>
+          <button className="btn-glass" style={{ minHeight: 36, padding: '6px 12px', fontSize: 12 }} onClick={clearUpcomingQueue}>
             Clear Next
           </button>
         )}
@@ -196,15 +196,34 @@ export function QueuePanel({ onSelectClose }: { onSelectClose?: () => void }) {
                   </div>
                 </div>
                 {!isCur && (
-                  <div style={{ display: 'flex', gap: 2, flexShrink: 0 }} onClick={(e) => e.stopPropagation()}>
-                    <button className="btn-glass" style={{ padding: 5, border: 'none' }} onClick={() => moveQueueItem(idx, idx - 1)} title="Move up">
-                      <ArrowUp size={13} />
+                  <div style={{ display: 'flex', gap: 6, flexShrink: 0 }} onClick={(e) => e.stopPropagation()}>
+                    <button
+                      type="button"
+                      className="btn-glass queue-row-btn"
+                      onClick={() => moveQueueItem(idx, idx - 1)}
+                      title="Move up"
+                      aria-label={`Move ${s.name} up`}
+                    >
+                      <ArrowUp size={15} />
                     </button>
-                    <button className="btn-glass" style={{ padding: 5, border: 'none' }} onClick={() => moveQueueItem(idx, idx + 1)} title="Move down">
-                      <ArrowDown size={13} />
+                    <button
+                      type="button"
+                      className="btn-glass queue-row-btn"
+                      onClick={() => moveQueueItem(idx, idx + 1)}
+                      title="Move down"
+                      aria-label={`Move ${s.name} down`}
+                    >
+                      <ArrowDown size={15} />
                     </button>
-                    <button className="btn-glass" style={{ padding: 5, border: 'none', color: 'var(--danger)' }} onClick={() => removeFromQueue(idx)} title="Remove">
-                      <Trash2 size={13} />
+                    <button
+                      type="button"
+                      className="btn-glass queue-row-btn"
+                      style={{ color: 'var(--danger)' }}
+                      onClick={() => removeFromQueue(idx)}
+                      title="Remove"
+                      aria-label={`Remove ${s.name}`}
+                    >
+                      <Trash2 size={15} />
                     </button>
                   </div>
                 )}
@@ -257,10 +276,11 @@ export function EqualizerPanel({ activeView = true }: { activeView?: boolean }) 
     }
 
     drawFrame()
-    if (!isPlaying || !eqEnabled) return
+    if (!isPlaying || !eqEnabled || document.hidden) return
 
     let raf = 0
     const tick = () => {
+      if (document.hidden) return
       drawFrame()
       raf = requestAnimationFrame(tick)
     }
@@ -274,11 +294,15 @@ export function EqualizerPanel({ activeView = true }: { activeView?: boolean }) 
         <div>
           <div style={{ fontWeight: 700, fontSize: 14 }}>10-Band Web Audio EQ</div>
           <div style={{ fontSize: 11, color: 'var(--muted)' }}>
-            Routes stream through CORS-safe `/api/music/stream` proxy when active
+            {eqEnabled ? 'Active & saved across tracks and reloads' : 'Tap ON to shape sound & lock presets'}
           </div>
         </div>
-        <button className={eqEnabled ? 'btn-gold' : 'btn-glass'} style={{ padding: '7px 12px', fontSize: 12, flexShrink: 0 }} onClick={toggleEQ}>
-          <Power size={13} /> {eqEnabled ? 'ON' : 'OFF'}
+        <button
+          className={eqEnabled ? 'btn-gold' : 'btn-glass'}
+          style={{ minWidth: 74, minHeight: 40, padding: '8px 14px', fontSize: 13, flexShrink: 0 }}
+          onClick={toggleEQ}
+        >
+          <Power size={14} /> {eqEnabled ? 'ON' : 'OFF'}
         </button>
       </div>
 
@@ -286,12 +310,12 @@ export function EqualizerPanel({ activeView = true }: { activeView?: boolean }) 
         <canvas ref={canvasRef} width={340} height={88} style={{ width: '100%', height: 88, display: 'block' }} />
       </div>
 
-      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
         {EQ_PRESETS.map((p) => (
           <button
             key={p.id}
             className={eqPresetId === p.id ? 'btn-gold' : 'btn-glass'}
-            style={{ padding: '6px 11px', fontSize: 11.5 }}
+            style={{ minHeight: 36, padding: '7px 13px', fontSize: 12 }}
             onClick={() => setEQPreset(p.id)}
           >
             {p.label}
@@ -299,12 +323,15 @@ export function EqualizerPanel({ activeView = true }: { activeView?: boolean }) 
         ))}
       </div>
 
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(5, 1fr)', gap: 10 }}>
+      <div className="eq-bands-grid">
         {EQ_LABELS.map((lbl, idx) => (
-          <div key={lbl} style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 4 }}>
-            <span style={{ fontSize: 10, fontWeight: 700, color: 'var(--gold-bright)' }}>
-              {eqGains[idx] > 0 ? `+${eqGains[idx]}` : eqGains[idx]}dB
-            </span>
+          <div key={lbl} className="eq-band-cell">
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', width: '100%', gap: 6 }}>
+              <span style={{ fontSize: 11, fontWeight: 600, color: 'var(--muted)' }}>{lbl} Hz</span>
+              <span style={{ fontSize: 11, fontWeight: 700, color: 'var(--gold-bright)', fontVariantNumeric: 'tabular-nums' }}>
+                {eqGains[idx] > 0 ? `+${eqGains[idx]}` : eqGains[idx]}dB
+              </span>
+            </div>
             <input
               type="range"
               min={-12}
@@ -312,11 +339,9 @@ export function EqualizerPanel({ activeView = true }: { activeView?: boolean }) 
               step={1}
               value={eqGains[idx]}
               onChange={(e) => setEQBand(idx, Number(e.target.value))}
-              className="aurora-range"
-              style={{ width: '100%' }}
+              className="aurora-range eq-band-slider"
               aria-label={`${lbl} Hz gain`}
             />
-            <span style={{ fontSize: 10, color: 'var(--muted)' }}>{lbl}</span>
           </div>
         ))}
       </div>

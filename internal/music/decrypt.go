@@ -106,7 +106,7 @@ func unpadPKCS5(data []byte, blockSize int) ([]byte, error) {
 // TransformImageURLs converts a raw JioSaavn artwork link into crisp 50x50, 150x150, and 500x500 HTTPS URLs.
 func TransformImageURLs(raw string) []ImageURL {
 	link := normalizeHTTPS(strings.TrimSpace(raw))
-	if link == "" {
+	if link == "" || !strings.HasPrefix(link, "https://") || strings.ContainsAny(link, "<> \t\r\n") {
 		return []ImageURL{}
 	}
 	sizes := []string{"50x50", "150x150", "500x500"}

@@ -105,8 +105,13 @@ export function AuthModal() {
             </div>
           </div>
           {isAuthenticated && (
-            <button className="btn-glass" style={{ padding: 8 }} onClick={() => setAuthModalOpen(false)} aria-label="Close">
-              <X size={16} />
+            <button
+              className="btn-glass"
+              style={{ width: 40, height: 40, padding: 0, flexShrink: 0 }}
+              onClick={() => setAuthModalOpen(false)}
+              aria-label="Close"
+            >
+              <X size={18} />
             </button>
           )}
         </div>
@@ -137,8 +142,9 @@ export function AuthModal() {
                     key={p.id}
                     className="btn-glass"
                     style={{
+                      minHeight: 46,
                       justifyContent: 'space-between',
-                      padding: '10px 14px',
+                      padding: '11px 14px',
                       borderRadius: 14,
                       borderColor: active ? 'var(--gold)' : 'var(--border)',
                       background: active ? 'rgba(212,175,55,0.14)' : 'var(--glass)',
@@ -169,15 +175,16 @@ export function AuthModal() {
                 onChange={(e) => setNewProfileName(e.target.value)}
                 style={{
                   flex: 1,
-                  padding: '9px 12px',
+                  minHeight: 44,
+                  padding: '10px 12px',
                   borderRadius: 12,
                   border: '1px solid var(--border)',
                   background: 'var(--glass)',
                   color: 'var(--text)',
-                  fontSize: 13,
+                  fontSize: 13.5,
                 }}
               />
-              <button type="submit" className="btn-gold" style={{ padding: '9px 14px', fontSize: 13 }}>
+              <button type="submit" className="btn-gold" style={{ minHeight: 44, padding: '10px 16px', fontSize: 13 }}>
                 <Plus size={15} /> Add
               </button>
             </form>
@@ -186,7 +193,7 @@ export function AuthModal() {
               <span style={{ fontSize: 12, color: 'var(--muted)', display: 'flex', alignItems: 'center', gap: 6 }}>
                 <ShieldCheck size={14} color="var(--emerald)" /> Unified AuroraPlay Token
               </span>
-              <button className="btn-glass" style={{ padding: '7px 14px', fontSize: 12, color: 'var(--danger)' }} onClick={logout}>
+              <button className="btn-glass" style={{ minHeight: 40, padding: '8px 16px', fontSize: 13, color: 'var(--danger)' }} onClick={logout}>
                 Sign Out
               </button>
             </div>

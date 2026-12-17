@@ -185,14 +185,20 @@ html, body, #root {
   overflow-y: auto;
   overflow-x: hidden;
   padding: 18px 20px 32px 20px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border) transparent;
 }
 
 .scroll-body::-webkit-scrollbar,
-.side-scroll::-webkit-scrollbar {
-  width: 6px;
+.side-scroll::-webkit-scrollbar,
+.music-bottom-sheet::-webkit-scrollbar,
+.music-context-popover::-webkit-scrollbar {
+  width: 5px;
 }
 .scroll-body::-webkit-scrollbar-thumb,
-.side-scroll::-webkit-scrollbar-thumb {
+.side-scroll::-webkit-scrollbar-thumb,
+.music-bottom-sheet::-webkit-scrollbar-thumb,
+.music-context-popover::-webkit-scrollbar-thumb {
   background: var(--border);
   border-radius: 999px;
 }
@@ -200,6 +206,8 @@ html, body, #root {
 .side-scroll {
   overflow-y: auto;
   min-height: 0;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border) transparent;
 }
 
 .bottom-chrome {
@@ -470,27 +478,242 @@ html, body, #root {
 }
 
 .song-row {
-  display: grid;
-  grid-template-columns: 46px minmax(0, 1fr) auto auto;
-  min-height: 56px;
+  display: flex;
+  min-height: 58px;
   min-width: 0;
   max-width: 100%;
   align-items: center;
-  gap: 10px;
-  padding: 7px 10px;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 8px;
   border-radius: 12px;
-  cursor: pointer;
-  touch-action: manipulation;
-  user-select: none;
   transition: background 0.14s ease, transform 0.1s ease;
-}
-.song-row:active {
-  background: var(--glass-hover);
-  transform: scale(0.992);
 }
 .song-row.playing {
   background: rgba(212, 175, 55, 0.11);
   border: 1px solid var(--border-gold);
+}
+.song-row-primary {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.song-row-play-area {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 3px 4px;
+  border: none;
+  border-radius: 10px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  touch-action: manipulation;
+  user-select: none;
+}
+.song-row-play-area:active {
+  transform: scale(0.99);
+}
+.song-row-quick-links {
+  display: flex;
+  align-items: center;
+  opacity: 0;
+  transition: opacity 0.15s ease;
+}
+.song-row-link-btn {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+}
+.song-row-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+.song-row-action-btn {
+  width: 40px;
+  height: 40px;
+  padding: 0;
+}
+.song-row-dur {
+  font-size: 12px;
+  color: var(--muted);
+  min-width: 34px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Portaled Track Options Overlay & Mobile Bottom Sheet */
+.music-menu-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 95;
+  display: flex;
+}
+.music-menu-backdrop.is-sheet {
+  background: rgba(2, 4, 8, 0.62);
+  backdrop-filter: blur(5px);
+  align-items: flex-end;
+  justify-content: center;
+}
+.music-menu-backdrop.is-popover {
+  background: transparent;
+}
+.music-bottom-sheet {
+  width: 100%;
+  max-width: 520px;
+  max-height: 78dvh;
+  overflow-y: auto;
+  border-radius: 22px 22px 0 0;
+  padding: 12px 14px calc(18px + env(safe-area-inset-bottom, 0px)) 14px;
+  box-shadow: 0 -16px 48px rgba(0, 0, 0, 0.62);
+  border-bottom: none;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.music-context-popover {
+  position: fixed;
+  width: 248px;
+  max-height: min(76vh, 480px);
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border) transparent;
+  border-radius: 14px;
+  padding: 6px;
+  box-shadow: var(--shadow);
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.music-context-popover .song-menu-item {
+  min-height: 36px;
+  padding: 7px 10px;
+  font-size: 13px;
+}
+.sheet-header-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 4px 4px 10px 4px;
+  margin-bottom: 4px;
+  border-bottom: 1px solid var(--border-soft);
+}
+.song-menu-item {
+  min-height: 44px;
+  padding: 9px 12px;
+  font-size: 13.5px;
+  border-radius: 11px;
+}
+
+/* Horizontal Filter Strips & Search History Pills */
+.chips-scroll-row {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.recent-chip-pill {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 9999px;
+  padding: 2px 4px 2px 6px;
+  max-width: 100%;
+}
+.recent-chip-query {
+  min-height: 36px;
+  padding: 6px 10px;
+  border: none;
+  background: transparent;
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+.recent-chip-del {
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  flex-shrink: 0;
+}
+
+/* Stage & Queue & Equalizer Responsive Touch Grids */
+.stage-icon-btn {
+  width: 40px;
+  height: 40px;
+  padding: 0;
+}
+.stage-transport-btn {
+  width: 44px;
+  height: 44px;
+  padding: 0;
+}
+.stage-pill-btn {
+  min-height: 38px;
+  padding: 7px 13px;
+  font-size: 12px;
+}
+.queue-row-btn {
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border-color: var(--border-soft);
+}
+.eq-bands-grid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 10px 12px;
+}
+.eq-band-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: 12px;
+  background: var(--glass);
+  border: 1px solid var(--border-soft);
+}
+input[type="range"].aurora-range.eq-band-slider {
+  width: 100%;
+  height: 30px;
+  margin: 0;
+  touch-action: pan-y;
+}
+
+/* Dock Touch Areas */
+.dock-left-region {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.dock-tap-expand {
+  flex: 1;
+  min-width: 0;
+  min-height: 48px;
+  padding: 2px 4px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  border: none;
+  border-radius: 12px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  touch-action: manipulation;
+  user-select: none;
+}
+.dock-action-btn {
+  width: 40px;
+  height: 40px;
+  padding: 0;
 }
 
 .hover-link {
@@ -538,6 +761,9 @@ html, body, #root {
   }
   .song-row:hover {
     background: var(--glass-hover);
+  }
+  .song-row:hover .song-row-quick-links {
+    opacity: 1;
   }
   .song-row:hover .song-row-play-mask {
     opacity: 1 !important;
@@ -609,6 +835,27 @@ html, body, #root {
   font-variant-numeric: tabular-nums;
   pointer-events: none;
   z-index: 4;
+}
+
+/* Always show touch thumb & generous scrubber target on touch devices (no :hover required!) */
+@media (hover: none), (pointer: coarse), (max-width: 900px) {
+  .spotify-scrubber {
+    height: 30px;
+  }
+  .spotify-scrub-track {
+    height: 5px;
+  }
+  .spotify-range-input {
+    opacity: 1;
+  }
+  input[type="range"].aurora-range::-webkit-slider-thumb {
+    height: 16px;
+    width: 16px;
+    margin-top: -6px;
+  }
+  .quick-pick-play {
+    display: none !important;
+  }
 }
 
 /* Range Inputs (EQ sliders + Scrubber hover thumb) */
@@ -953,6 +1200,28 @@ input[type="range"].aurora-range::-webkit-slider-thumb {
   }
   .scroll-body {
     padding: 12px 12px 24px 12px;
+  }
+  .eq-bands-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
+  input[type="range"].aurora-range.eq-band-slider {
+    height: 36px;
+  }
+  .chips-scroll-row {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+    padding-bottom: 2px;
+  }
+  .chips-scroll-row::-webkit-scrollbar {
+    display: none;
+  }
+  .quick-pick-tile:last-child:nth-child(odd) {
+    grid-column: 1 / -1;
+  }
+  .song-row-dur {
+    display: none;
   }
 }
 

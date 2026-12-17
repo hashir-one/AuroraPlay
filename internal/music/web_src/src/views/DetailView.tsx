@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { ArrowDown, ArrowUp, Ban, Check, Download, Edit3, ListEnd, Play, Shuffle, Trash2, UserPlus } from 'lucide-react'
+import { ArrowDown, ArrowUp, ArrowUpDown, Ban, Check, Download, Edit3, ListEnd, Play, Shuffle, Trash2, UserPlus } from 'lucide-react'
 import { PlaylistCoverCollage } from '../components/PlaylistCoverCollage'
 import { SongRow } from '../components/SongRow'
 import { usePlayer } from '../context/PlayerContext'
@@ -30,6 +30,7 @@ export function DetailView({ kind, id, onNavigate }: DetailViewProps) {
   const [myPl, setMyPl] = useState<UserPlaylist | null>(null)
   const [editingName, setEditingName] = useState('')
   const [editingMode, setEditingMode] = useState(false)
+  const [reorderMode, setReorderMode] = useState(false)
   const [downloadingAll, setDownloadingAll] = useState(false)
   const [err, setErr] = useState('')
 
@@ -282,12 +283,21 @@ export function DetailView({ kind, id, onNavigate }: DetailViewProps) {
 
             {myPl && (
               <>
-                <button className="btn-glass" style={{ padding: '9px 12px', fontSize: 12 }} onClick={() => setEditingMode((v) => !v)}>
+                {songs.length > 1 && (
+                  <button
+                    className={reorderMode ? 'btn-gold' : 'btn-glass'}
+                    style={{ padding: '9px 14px', fontSize: 12.5, minHeight: 38 }}
+                    onClick={() => setReorderMode((v) => !v)}
+                  >
+                    <ArrowUpDown size={14} /> {reorderMode ? 'Done Reordering' : 'Reorder'}
+                  </button>
+                )}
+                <button className="btn-glass" style={{ padding: '9px 12px', fontSize: 12.5, minHeight: 38 }} onClick={() => setEditingMode((v) => !v)}>
                   <Edit3 size={14} /> Rename
                 </button>
                 <button
                   className="btn-glass"
-                  style={{ padding: '9px 12px', fontSize: 12, color: 'var(--danger)' }}
+                  style={{ padding: '9px 12px', fontSize: 12.5, minHeight: 38, color: 'var(--danger)' }}
                   onClick={async () => {
                     await musicApi.deletePlaylist(myPl.id)
                     await refreshPlaylists()
@@ -320,23 +330,29 @@ export function DetailView({ kind, id, onNavigate }: DetailViewProps) {
                 : undefined
             }
             extraAction={
-              myPl ? (
-                <div style={{ display: 'flex', gap: 2 }}>
+              myPl && reorderMode ? (
+                <div style={{ display: 'flex', gap: 6 }}>
                   <button
+                    type="button"
                     className="btn-glass"
-                    style={{ padding: 4, border: 'none' }}
+                    disabled={idx === 0}
+                    style={{ width: 38, height: 38, padding: 0, opacity: idx === 0 ? 0.35 : 1 }}
                     onClick={() => void movePlaylistSong(idx, -1)}
                     title="Move up"
+                    aria-label="Move track up"
                   >
-                    <ArrowUp size={13} />
+                    <ArrowUp size={15} />
                   </button>
                   <button
+                    type="button"
                     className="btn-glass"
-                    style={{ padding: 4, border: 'none' }}
+                    disabled={idx === songs.length - 1}
+                    style={{ width: 38, height: 38, padding: 0, opacity: idx === songs.length - 1 ? 0.35 : 1 }}
                     onClick={() => void movePlaylistSong(idx, 1)}
                     title="Move down"
+                    aria-label="Move track down"
                   >
-                    <ArrowDown size={13} />
+                    <ArrowDown size={15} />
                   </button>
                 </div>
               ) : undefined

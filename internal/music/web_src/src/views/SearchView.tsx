@@ -108,24 +108,25 @@ export function SearchView({
           />
           {query && (
             <button
+              type="button"
               className="btn-icon-plain"
-              style={{ padding: 4 }}
+              style={{ width: 38, height: 38, padding: 0 }}
               onClick={() => setQuery('')}
               aria-label="Clear search"
             >
-              <X size={15} />
+              <X size={16} />
             </button>
           )}
         </div>
       </div>
 
       {/* Category Pills */}
-      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', minWidth: 0 }}>
+      <div className="chips-scroll-row" style={{ minWidth: 0 }}>
         {(['all', 'songs', 'albums', 'artists', 'playlists'] as SearchFilter[]).map((f) => (
           <button
             key={f}
             className={filter === f ? 'btn-gold' : 'btn-glass'}
-            style={{ padding: '7px 14px', fontSize: 12.5, textTransform: 'capitalize' }}
+            style={{ minHeight: 38, padding: '8px 15px', fontSize: 13, textTransform: 'capitalize', flexShrink: 0 }}
             onClick={() => setFilter(f)}
           >
             {f}
@@ -133,39 +134,42 @@ export function SearchView({
         ))}
       </div>
 
-      {/* Recent Search History Chips (non-clipping wrap on 390px) */}
+      {/* Recent Search History Chips (clean sibling buttons: zero nested interactive mis-taps!) */}
       {!query.trim() && recent.length > 0 && (
         <section style={{ minWidth: 0 }}>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, marginBottom: 10 }}>
             <h3 style={{ margin: 0, fontSize: 15, fontWeight: 700 }}>Recent Searches</h3>
             <button
               className="btn-glass"
-              style={{ padding: '5px 11px', fontSize: 11.5, flexShrink: 0 }}
+              style={{ minHeight: 36, padding: '6px 13px', fontSize: 12, flexShrink: 0 }}
               onClick={async () => {
                 await musicApi.clearSearchHistory()
                 setRecent([])
               }}
             >
-              <Trash2 size={12} /> Clear All
+              <Trash2 size={13} /> Clear All
             </button>
           </div>
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
             {recent.map((q) => (
-              <div
-                key={q}
-                className="btn-glass"
-                style={{ padding: '6px 12px', fontSize: 12.5, gap: 8 }}
-                onClick={() => setQuery(q)}
-              >
-                <span>{q}</span>
-                <X
-                  size={12}
-                  color="var(--muted)"
-                  onClick={(e) => {
-                    e.stopPropagation()
+              <div key={q} className="glass-panel recent-chip-pill">
+                <button
+                  type="button"
+                  className="recent-chip-query"
+                  onClick={() => setQuery(q)}
+                >
+                  {q}
+                </button>
+                <button
+                  type="button"
+                  className="btn-icon-plain recent-chip-del"
+                  aria-label={`Remove recent search ${q}`}
+                  onClick={() => {
                     void musicApi.clearSearchHistory(q).then(() => setRecent((r) => r.filter((x) => x !== q)))
                   }}
-                />
+                >
+                  <X size={14} />
+                </button>
               </div>
             ))}
           </div>

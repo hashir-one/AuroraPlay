@@ -236,10 +236,15 @@ export const musicApi = {
 
 export function getBestImage(images?: { quality: string; url: string }[], preferred: '500x500' | '150x150' | '50x50' = '500x500'): string {
   if (!images || images.length === 0) return ''
+  const valid = images.filter((i) => {
+    const u = (i?.url || '').trim()
+    return (u.startsWith('https://') || u.startsWith('http://')) && !u.includes('<')
+  })
+  if (valid.length === 0) return ''
   return (
-    images.find((i) => i.quality === preferred)?.url ||
-    images[images.length - 1]?.url ||
-    images[0]?.url ||
+    valid.find((i) => i.quality === preferred)?.url ||
+    valid[valid.length - 1]?.url ||
+    valid[0]?.url ||
     ''
   )
 }

@@ -49,6 +49,9 @@ func TestDecryptMediaURLsAndHelpers(t *testing.T) {
 	if len(imgs) != 3 || imgs[2].Quality != "500x500" || imgs[2].URL != "https://c.saavncdn.com/123/art-500x500.jpg" {
 		t.Fatalf("unexpected transformed images: %+v", imgs)
 	}
+	if bad := TransformImageURLs("<!doctype html><title>500 Internal Server Error</title>"); len(bad) != 0 {
+		t.Fatalf("expected invalid HTML image string to be ignored, got %+v", bad)
+	}
 
 	if got := DecodeHTML("Kesariya &amp; Co &#039;22&quot;"); got != `Kesariya & Co '22"` {
 		t.Fatalf("DecodeHTML got %q", got)

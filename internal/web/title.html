@@ -157,16 +157,16 @@
     }
     .btn-glass:hover { transform: translateY(-1px); border-color: var(--border-gold); background: var(--glass-hover); }
     .icon-btn {
-      width: 36px; height: 36px; min-height: 36px; padding: 0; border-radius: 10px;
+      width: 40px; height: 40px; min-height: 40px; padding: 0; border-radius: 11px;
       background: var(--glass); border: 1px solid var(--border); color: var(--gold-bright);
       display: inline-flex; align-items: center; justify-content: center; cursor: pointer;
     }
-    .icon-btn svg { width: 16px; height: 16px; }
+    .icon-btn svg { width: 17px; height: 17px; }
 
     .crumb-bar { padding: 18px 0 12px; display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
     .back-link {
-      display: inline-flex; align-items: center; gap: 6px; font-size: 0.84rem; font-weight: 650;
-      color: var(--text-soft); padding: 6px 12px; border-radius: 10px; background: var(--glass); border: 1px solid var(--border);
+      display: inline-flex; align-items: center; gap: 6px; min-height: 38px; font-size: 0.84rem; font-weight: 650;
+      color: var(--text-soft); padding: 7px 14px; border-radius: 10px; background: var(--glass); border: 1px solid var(--border);
     }
     .back-link:hover { border-color: var(--border-gold); color: var(--gold-bright); }
 
@@ -203,8 +203,10 @@
     .season-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; margin: 4px 0 14px; }
     .season-tabs { display: flex; flex-wrap: wrap; gap: 8px; }
     .s-pill {
-      padding: 8px 15px; border-radius: 999px; font-size: 0.82rem; font-weight: 700;
+      min-height: 40px; display: inline-flex; align-items: center; justify-content: center;
+      padding: 8px 16px; border-radius: 999px; font-size: 0.84rem; font-weight: 700;
       border: 1px solid var(--border); background: var(--glass); color: var(--text-soft); cursor: pointer;
+      touch-action: manipulation;
     }
     .s-pill.active {
       background: linear-gradient(135deg, #fbe8a6 0%, #dfc053 52%, #b5891d 100%);
@@ -249,13 +251,20 @@
 
     @media (max-width: 760px) {
       .hero-card { padding: 18px; }
-      .hero-inner { grid-template-columns: 112px minmax(0, 1fr); gap: 15px; }
-      .overview { grid-column: 1 / -1; }
+      .hero-inner { grid-template-columns: minmax(0, 1fr); gap: 16px; }
+      .poster-box { max-width: 156px; margin: 0 auto; }
       .top-search { order: 3; max-width: 100%; flex-basis: 100%; }
       .ed-row { padding: 14px; }
       .ed-actions { width: 100%; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
       .ed-actions .btn-gold { grid-column: 1 / -1; }
+      .copy-btn { min-height: 42px; }
     }
+    html {
+      scrollbar-width: thin;
+      scrollbar-color: rgba(212, 175, 55, 0.35) transparent;
+    }
+    ::-webkit-scrollbar { width: 6px; height: 6px; }
+    ::-webkit-scrollbar-thumb { background: rgba(212, 175, 55, 0.32); border-radius: 999px; }
   </style>
 </head>
 

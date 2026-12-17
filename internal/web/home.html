@@ -1015,6 +1015,7 @@
       flex: 1;
       overflow: hidden;
       cursor: pointer;
+      touch-action: manipulation;
       background:
         radial-gradient(ellipse 90% 60% at 75% 20%, rgba(212, 175, 55, 0.22), transparent 65%),
         linear-gradient(155deg, rgba(22, 23, 31, 0.9), rgba(7, 7, 10, 0.98));
@@ -1036,21 +1037,41 @@
     .spot-dots {
       display: flex;
       align-items: center;
-      gap: 6px;
+      gap: 2px;
+      padding: 2px 4px;
+      border-radius: 999px;
+      background: rgba(8, 10, 16, 0.42);
+      backdrop-filter: blur(8px);
     }
 
     .spot-dot {
+      min-width: 24px;
+      min-height: 34px;
+      border: none;
+      padding: 0;
+      margin: 0;
+      cursor: pointer;
+      touch-action: manipulation;
+      background: transparent;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .spot-dot::before {
+      content: "";
       width: 7px;
       height: 7px;
       border-radius: 999px;
-      border: none;
-      padding: 0;
-      cursor: pointer;
-      background: rgba(255, 255, 255, 0.36);
-      transition: width 0.24s ease, background-color 0.24s ease;
+      background: rgba(255, 255, 255, 0.40);
+      transition: width 0.24s ease, background-color 0.24s ease, box-shadow 0.24s ease;
     }
 
     .spot-dot.active {
+      min-width: 30px;
+    }
+
+    .spot-dot.active::before {
       width: 20px;
       background: #fae39c;
       box-shadow: 0 0 10px rgba(250, 227, 156, 0.55);
@@ -2249,12 +2270,69 @@
         display: none;
       }
 
+      .modal-close {
+        width: 40px;
+        height: 40px;
+        font-size: 1.05rem;
+        touch-action: manipulation;
+      }
+
+      .search-clear {
+        width: 36px;
+        height: 36px;
+        touch-action: manipulation;
+      }
+
+      .search-reset-btn {
+        min-height: 36px;
+        padding: 7px 14px;
+        font-size: 0.8rem;
+      }
+
+      .modal-ed-links {
+        gap: 8px;
+        flex-wrap: wrap;
+      }
+
+      .modal-mini-link {
+        min-height: 40px;
+        min-width: 48px;
+        padding: 8px 13px;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        font-size: 0.8rem;
+        touch-action: manipulation;
+      }
+
+      .icon-toggle {
+        width: 40px;
+        height: 40px;
+      }
+
+      .util-chip {
+        min-height: 36px;
+      }
+
       .toast {
         left: 14px;
         right: 14px;
         bottom: max(16px, env(safe-area-inset-bottom));
         text-align: center;
       }
+    }
+
+    html {
+      scrollbar-width: thin;
+      scrollbar-color: rgba(212, 175, 55, 0.35) transparent;
+    }
+    ::-webkit-scrollbar {
+      width: 6px;
+      height: 6px;
+    }
+    ::-webkit-scrollbar-thumb {
+      background: rgba(212, 175, 55, 0.32);
+      border-radius: 999px;
     }
 
     @media (prefers-reduced-motion: reduce) {
@@ -3083,6 +3161,10 @@
           });
           spotDotsEl.appendChild(btn);
         });
+      }
+
+      if (spotDotsEl) {
+        spotDotsEl.addEventListener('click', (ev) => ev.stopPropagation());
       }
 
       function resetSpotAutoTimer() {
