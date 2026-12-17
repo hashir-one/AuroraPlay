@@ -16,8 +16,6 @@ public:
     QString thumbCacheDir() const;
 
     static QString fixedServerUrl() { return QStringLiteral("https://oracle.hxdev.in"); }
-    static QString fixedPublicWebUrl() { return QStringLiteral("https://play.hxdev.in"); }
-    static QString musicPlatformUrl() { return QStringLiteral("https://play.hxdev.in/music/"); }
     QString serverUrl() const { return fixedServerUrl(); }
     void setServerUrl(const QString& url);
 

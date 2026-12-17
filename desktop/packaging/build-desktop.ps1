@@ -1,4 +1,4 @@
-param(
+﻿param(
     [string]$Version = "1.0.0",
     [string]$QtPrefix = "",
     [switch]$SkipInstaller
@@ -60,12 +60,15 @@ if (-not (Test-Path $builtExe)) { throw "Missing compiled $builtExe" }
 
 Write-Host "==> Verifying compiled QML components..."
 $prevQpa = $env:QT_QPA_PLATFORM
+$prevQpaDir = $env:QT_QPA_PLATFORM_PLUGIN_PATH
 $env:QT_QPA_PLATFORM = "offscreen"
+$env:QT_QPA_PLATFORM_PLUGIN_PATH = Join-Path $QtPrefix "plugins\platforms"
 try {
     & $builtExe --verify-qml
     if ($LASTEXITCODE -ne 0) { throw "QML runtime verification failed with exit code $LASTEXITCODE" }
 } finally {
     if ($null -eq $prevQpa) { Remove-Item Env:QT_QPA_PLATFORM -ErrorAction SilentlyContinue } else { $env:QT_QPA_PLATFORM = $prevQpa }
+    if ($null -eq $prevQpaDir) { Remove-Item Env:QT_QPA_PLATFORM_PLUGIN_PATH -ErrorAction SilentlyContinue } else { $env:QT_QPA_PLATFORM_PLUGIN_PATH = $prevQpaDir }
 }
 
 Copy-Item $builtExe $StageDir -Force
@@ -93,12 +96,50 @@ foreach ($rr in $redistRoots) {
     }
 }
 
+# Optional Authenticode signing of app binaries BEFORE packaging archives & installers
+& (Join-Path $PSScriptRoot "sign-artifacts.ps1") -Paths @(
+    (Join-Path $StageDir "AuroraPlay.exe")
+) -Description "AuroraPlay Desktop v$Version"
+
 $zipPath = Join-Path $DistDir ("AuroraPlay-v{0}-win-x64.zip" -f $Version)
 if (Test-Path $zipPath) { Remove-Item $zipPath -Force }
 Compress-Archive -Path (Join-Path $StageDir "*") -DestinationPath $zipPath -CompressionLevel Optimal
-Write-Host "Portable ZIP: $zipPath"
+$zipSha = (Get-FileHash $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+"$zipSha *$(Split-Path $zipPath -Leaf)" | Set-Content -Path ($zipPath + ".sha256.txt") -Encoding ASCII
+Write-Host "Portable ZIP: $zipPath ($((Get-Item $zipPath).Length) bytes, SHA256=$zipSha)"
 
 if (-not $SkipInstaller) {
+    # 1. Build clean Windows Installer (.msi via WiX v5) — executed natively by msiexec.exe with zero SFX dropper stub
+    $wixCmd = Get-Command wix -ErrorAction SilentlyContinue
+    if (-not $wixCmd) {
+        $dotnetWix = Join-Path $env:USERPROFILE ".dotnet\tools\wix.exe"
+        if (Test-Path $dotnetWix) { $wixCmd = Get-Command $dotnetWix }
+    }
+    if (-not $wixCmd -and (Get-Command dotnet -ErrorAction SilentlyContinue)) {
+        Write-Host "==> Installing WiX Toolset CLI v5..."
+        dotnet tool install --global wix --version 5.* | Out-Null
+        $env:PATH = "$env:USERPROFILE\.dotnet\tools;$env:PATH"
+        $wixCmd = Get-Command wix -ErrorAction SilentlyContinue
+    }
+    if ($wixCmd) {
+        $setupMsi = Join-Path $DistDir ("AuroraPlay-Setup-v{0}.msi" -f $Version)
+        Write-Host "==> Compiling Windows Installer MSI via $($wixCmd.Source)..."
+        & $wixCmd.Source build (Join-Path $PSScriptRoot "AuroraPlay.wxs") `
+            -arch x64 `
+            -d ("MyAppVersion=$Version") `
+            -d ("StageDir=$StageDir") `
+            -d ("IconPath=" + (Join-Path $DesktopDir "resources\icons\auroraplay.ico")) `
+            -o $setupMsi
+        if ($LASTEXITCODE -ne 0) { throw "WiX build failed with exit code $LASTEXITCODE" }
+        & (Join-Path $PSScriptRoot "sign-artifacts.ps1") -Paths @($setupMsi) -Description "AuroraPlay Desktop v$Version Installer"
+        $msiSha = (Get-FileHash $setupMsi -Algorithm SHA256).Hash.ToLowerInvariant()
+        "$msiSha *$(Split-Path $setupMsi -Leaf)" | Set-Content -Path ($setupMsi + ".sha256.txt") -Encoding ASCII
+        Write-Host "Installer MSI: $setupMsi ($((Get-Item $setupMsi).Length) bytes, SHA256=$msiSha)"
+    } else {
+        Write-Warning "WiX CLI unavailable; skipping .msi packaging."
+    }
+
+    # 2. Build hardened non-solid Inno Setup EXE (legacy OTA compatibility for v1.0.3 clients)
     $iscc = $null
     foreach ($ic in @(
         "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
@@ -113,11 +154,19 @@ if (-not $SkipInstaller) {
     }
     if (-not $iscc) { throw "Inno Setup ISCC.exe not found!" }
 
-    Write-Host "==> Compiling Windows Setup Installer via $iscc..."
-    & $iscc "/DMyAppVersion=$Version" "/DStageDir=$StageDir" "/DOutputDir=$DistDir" (Join-Path $PSScriptRoot "AuroraPlay.iss")
+    Write-Host "==> Compiling Windows Setup Installer EXE via $iscc..."
+    $isccArgs = @("/DMyAppVersion=$Version", "/DStageDir=$StageDir", "/DOutputDir=$DistDir")
+    if ($env:SIGNING_PFX_B64 -or ($env:AZURE_SIGNING_ENDPOINT -and $env:AZURE_SIGNING_ACCOUNT)) {
+        $signPs = (Resolve-Path (Join-Path $PSScriptRoot "sign-artifacts.ps1")).Path
+        $isccArgs += "/DSignCmd=1"
+        $isccArgs += "/Sauroraplay_sign=powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$signPs`" -Paths `$f"
+    }
+    $isccArgs += (Join-Path $PSScriptRoot "auroraplay.iss")
+    & $iscc @isccArgs
     if ($LASTEXITCODE -ne 0) { throw "ISCC failed with exit code $LASTEXITCODE" }
 
     $setupExe = Join-Path $DistDir ("AuroraPlay-Setup-v{0}.exe" -f $Version)
+    & (Join-Path $PSScriptRoot "sign-artifacts.ps1") -Paths @($setupExe) -Description "AuroraPlay Desktop v$Version Setup"
     $sha = (Get-FileHash $setupExe -Algorithm SHA256).Hash.ToLowerInvariant()
     "$sha *$(Split-Path $setupExe -Leaf)" | Set-Content -Path ($setupExe + ".sha256.txt") -Encoding ASCII
     Write-Host "Installer EXE: $setupExe ($((Get-Item $setupExe).Length) bytes, SHA256=$sha)"

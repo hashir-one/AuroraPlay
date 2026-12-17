@@ -21,5 +21,8 @@ private slots:
     void playerCumulativeSeekAndBrightnessClamping();
     void configStoreVolumeDebounceDoesNotDropFinalValue();
     void downloadManagerOffThreadSegmentPlanAndState();
-    void serverInfoUpdatesMusicAvailabilityAndUrl();
+    void serverInfoUpdatesMusicAvailabilityAndController();
+    void desktopUpdaterPrefersMsiAndDetectsHeaders();
+    void musicEqualizerFilterAndLrcParser();
+    void musicControllerPersistenceAndFailover();
 };

@@ -286,6 +286,15 @@ AppController::AppController(AppConfigStore* config,
             showToast(QStringLiteral("Download ready offline: %1").arg(QFileInfo(localPath).fileName()));
         });
     }
+
+    m_music = new MusicController(m_config, m_api, this);
+    connect(m_music, &MusicController::toastRequested, this, &AppController::showToast);
+    connect(m_music, &MusicController::musicPlaybackStarted, this, &AppController::pauseVideoForMusic);
+    connect(this, &AppController::sessionChanged, this, [this]() {
+        if (m_music) {
+            m_music->handleSessionState(authenticated(), username(), m_config ? m_config->activeProfileId() : 0);
+        }
+    });
 }
 
 bool AppController::authenticated() const { return m_config && !m_config->authToken().isEmpty(); }
@@ -319,6 +328,9 @@ void AppController::bootstrap() {
         loadProfiles();
         if (m_config->activeProfileId() > 0) {
             // Re-validate session & fetch profiles; home starts cleanly once profile verified
+            if (m_music) {
+                m_music->handleSessionState(true, username(), m_config->activeProfileId());
+            }
             refreshHome();
         }
     }
@@ -573,6 +585,7 @@ void AppController::playMedia(qint64 titleId, int msgId, const QString& title, c
                               const QString& streamUrl, const QString& downloadUrl, const QString& fileName,
                               const QString& qualityLabel, const QString& posterUrl, double resumeSec,
                               const QVariantList& subtitleTracks, const QVariantMap& nextEpisode) {
+    if (m_music) m_music->pauseForExternalVideo();
     QString effectiveUrl;
     bool isOffline = false;
     if (m_downloads && titleId > 0) {
@@ -620,6 +633,7 @@ void AppController::playMedia(qint64 titleId, int msgId, const QString& title, c
 
 void AppController::playOfflineFile(const QString& downloadId) {
     if (!m_downloads) return;
+    if (m_music) m_music->pauseForExternalVideo();
     for (const QVariant& itemVar : m_downloads->items()) {
         const QVariantMap item = itemVar.toMap();
         if (item.value(QStringLiteral("id")).toString() == downloadId) {
@@ -715,6 +729,7 @@ void AppController::toggleLiveFavorite(const QString& channelId, bool currentlyF
 }
 
 void AppController::playLiveChannel(const QVariantMap& channel, int streamIndex) {
+    if (m_music) m_music->pauseForExternalVideo();
     const QVariantList streams = channel.value(QStringLiteral("streams")).toList();
     if (streams.isEmpty()) {
         showToast(QStringLiteral("No stream URL available for this channel"));
@@ -790,31 +805,6 @@ void AppController::applyServerInfo(const QVariantMap& info) {
     m_liveTvEnabled = info.value(QStringLiteral("live_tv_enabled"), true).toBool();
     m_musicEnabled = info.value(QStringLiteral("music_enabled"), true).toBool();
 
-    QString resolvedMusicUrl = AppConfigStore::musicPlatformUrl();
-    const QString rawMusicUrl = info.value(QStringLiteral("music_url")).toString().trimmed();
-    if (!rawMusicUrl.isEmpty()) {
-        if (rawMusicUrl.startsWith('/')) {
-            resolvedMusicUrl = AppConfigStore::fixedPublicWebUrl() + rawMusicUrl;
-        } else {
-            const QUrl u(rawMusicUrl);
-            if (u.isValid() && !u.host().isEmpty() &&
-                (u.scheme().compare(QStringLiteral("https"), Qt::CaseInsensitive) == 0 ||
-                 u.scheme().compare(QStringLiteral("http"), Qt::CaseInsensitive) == 0)) {
-                resolvedMusicUrl = rawMusicUrl;
-            }
-        }
-    } else {
-        QString pubUrl = info.value(QStringLiteral("public_url")).toString().trimmed();
-        while (pubUrl.endsWith('/')) pubUrl.chop(1);
-        const QUrl pu(pubUrl);
-        if (!pubUrl.isEmpty() && pu.isValid() && !pu.host().isEmpty() &&
-            (pu.scheme().compare(QStringLiteral("https"), Qt::CaseInsensitive) == 0 ||
-             pu.scheme().compare(QStringLiteral("http"), Qt::CaseInsensitive) == 0)) {
-            resolvedMusicUrl = pubUrl + QStringLiteral("/music/");
-        }
-    }
-    m_musicWebUrl = resolvedMusicUrl;
-
     const QString brand = info.value(QStringLiteral("brand_name")).toString().trimmed();
     if (!brand.isEmpty() && m_config) {
         m_config->setBrandName(brand);
@@ -828,18 +818,6 @@ void AppController::applyServerInfo(const QVariantMap& info) {
 void AppController::showToast(const QString& message) {
     m_toastMessage = message;
     emit toastChanged();
-}
-
-void AppController::openMusicPlatform() {
-    if (!m_musicEnabled) {
-        showToast(QStringLiteral("Aurora Music is currently disabled on this cluster"));
-        return;
-    }
-    const QString target = m_musicWebUrl.trimmed().isEmpty()
-                               ? AppConfigStore::musicPlatformUrl()
-                               : m_musicWebUrl.trimmed();
-    openExternalUrl(target);
-    showToast(QStringLiteral("Opening Aurora Music Studio in your browser..."));
 }
 
 void AppController::openExternalUrl(const QString& url) const {

@@ -184,9 +184,21 @@ func (s *Server) handleAppInfo(w http.ResponseWriter, r *http.Request) {
 		apkDownloadURL = s.requestBaseURL(r) + "/download/auroraplay.apk"
 	}
 	dRel, dAvailable, _ := s.inspectDesktopAvailability()
-	var desktopDownloadURL string
+	var desktopDownloadURL, desktopMSIURL, desktopZIPURL, desktopMSISHA, desktopZIPSHA string
+	var desktopMSISize, desktopZIPSize int64
 	if dAvailable {
 		desktopDownloadURL = s.requestBaseURL(r) + "/download/auroraplay-setup.exe"
+	}
+	comp := s.loadDesktopCompanions()
+	if mRel, hasMSI := s.inspectCompanionOnDisk(s.localDesktopMSIPath(), comp.MSI, "AuroraPlay-Setup.msi"); hasMSI {
+		desktopMSIURL = s.requestBaseURL(r) + "/download/auroraplay-setup.msi"
+		desktopMSISize = mRel.Size
+		desktopMSISHA = mRel.SHA256
+	}
+	if zRel, hasZIP := s.inspectCompanionOnDisk(s.localDesktopZIPPath(), comp.ZIP, "AuroraPlay-win-x64.zip"); hasZIP {
+		desktopZIPURL = s.requestBaseURL(r) + "/download/auroraplay-win.zip"
+		desktopZIPSize = zRel.Size
+		desktopZIPSHA = zRel.SHA256
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -204,6 +216,12 @@ func (s *Server) handleAppInfo(w http.ResponseWriter, r *http.Request) {
 		"desktop_download_url":  desktopDownloadURL,
 		"desktop_size":          dRel.Size,
 		"desktop_sha256":        dRel.SHA256,
+		"desktop_msi_url":       desktopMSIURL,
+		"desktop_msi_size":      desktopMSISize,
+		"desktop_msi_sha256":    desktopMSISHA,
+		"desktop_zip_url":       desktopZIPURL,
+		"desktop_zip_size":      desktopZIPSize,
+		"desktop_zip_sha256":    desktopZIPSHA,
 		"desktop_release_notes": dRel.ReleaseNotes,
 	})
 }

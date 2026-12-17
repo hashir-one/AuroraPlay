@@ -9,6 +9,7 @@
 #include "core/DesktopUpdater.hpp"
 #include "core/DownloadManager.hpp"
 #include "core/LocalFailoverProxy.hpp"
+#include "core/MusicController.hpp"
 #include "core/VlcLauncher.hpp"
 
 class AppConfigStore;
@@ -31,7 +32,6 @@ class AppController : public QObject {
     Q_PROPERTY(bool signupEnabled READ signupEnabled NOTIFY serverInfoChanged)
     Q_PROPERTY(bool liveTvEnabled READ liveTvEnabled NOTIFY homeDataChanged)
     Q_PROPERTY(bool musicEnabled READ musicEnabled NOTIFY serverInfoChanged)
-    Q_PROPERTY(QString musicWebUrl READ musicWebUrl NOTIFY serverInfoChanged)
     Q_PROPERTY(int clusterWorkers READ clusterWorkers NOTIFY homeDataChanged)
     Q_PROPERTY(QStringList clusterNodes READ clusterNodes NOTIFY homeDataChanged)
 
@@ -75,6 +75,7 @@ class AppController : public QObject {
     Q_PROPERTY(LocalFailoverProxy* proxy READ proxy CONSTANT)
     Q_PROPERTY(VlcLauncher* vlc READ vlc CONSTANT)
     Q_PROPERTY(DesktopUpdater* updater READ updater CONSTANT)
+    Q_PROPERTY(MusicController* music READ music CONSTANT)
 
 public:
     explicit AppController(AppConfigStore* config,
@@ -101,7 +102,6 @@ public:
     bool signupEnabled() const { return m_signupEnabled; }
     bool liveTvEnabled() const { return m_liveTvEnabled; }
     bool musicEnabled() const { return m_musicEnabled; }
-    QString musicWebUrl() const { return m_musicWebUrl; }
     int clusterWorkers() const { return m_clusterWorkers; }
     QStringList clusterNodes() const { return m_clusterNodes; }
 
@@ -145,6 +145,7 @@ public:
     LocalFailoverProxy* proxy() const { return m_proxy; }
     VlcLauncher* vlc() const { return m_vlc; }
     DesktopUpdater* updater() const { return m_updater; }
+    MusicController* music() const { return m_music; }
 
     Q_INVOKABLE void bootstrap();
     Q_INVOKABLE void login(const QString& username, const QString& password);
@@ -198,7 +199,6 @@ public:
     Q_INVOKABLE QString formatDuration(double seconds) const;
     Q_INVOKABLE void showToast(const QString& message);
     Q_INVOKABLE void applyServerInfo(const QVariantMap& info);
-    Q_INVOKABLE void openMusicPlatform();
     Q_INVOKABLE void openExternalUrl(const QString& url) const;
     Q_INVOKABLE QString urlToLocalPath(const QUrl& url) const;
 
@@ -219,6 +219,7 @@ signals:
     void playbackChanged();
 
     void theaterRequested(const QVariantMap& playback);
+    void pauseVideoForMusic();
     void pinChallengeRequired(int profileId, const QString& profileName, const QString& err);
     void passwordChangeResult(bool ok, const QString& err);
 
@@ -231,13 +232,13 @@ private:
     DownloadManager* m_downloads = nullptr;
     VlcLauncher* m_vlc = nullptr;
     DesktopUpdater* m_updater = nullptr;
+    MusicController* m_music = nullptr;
 
     bool m_profilePicked = false;
     bool m_allowAutoSelectProfile = true;
     bool m_signupEnabled = true;
     bool m_liveTvEnabled = true;
     bool m_musicEnabled = true;
-    QString m_musicWebUrl = QStringLiteral("https://play.hxdev.in/music/");
     int m_clusterWorkers = 0;
     QStringList m_clusterNodes;
 

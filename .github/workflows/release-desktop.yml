@@ -55,8 +55,15 @@ jobs:
           "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           "tag=$outTag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
 
-      - name: Build, test, and package Inno Setup installer
+      - name: Build, test, and package Windows MSI, EXE & Portable ZIP
         shell: pwsh
+        env:
+          SIGNING_PFX_B64: ${{ secrets.SIGNING_PFX_B64 }}
+          SIGNING_PFX_PASS: ${{ secrets.SIGNING_PFX_PASS }}
+          SIGNING_TIMESTAMP_URL: ${{ secrets.SIGNING_TIMESTAMP_URL }}
+          AZURE_SIGNING_ENDPOINT: ${{ secrets.AZURE_SIGNING_ENDPOINT }}
+          AZURE_SIGNING_ACCOUNT: ${{ secrets.AZURE_SIGNING_ACCOUNT }}
+          AZURE_SIGNING_PROFILE: ${{ secrets.AZURE_SIGNING_PROFILE }}
         run: ./desktop/packaging/build-desktop.ps1 -Version "${{ steps.meta.outputs.version }}"
 
       - name: Upload Windows artifacts
@@ -74,9 +81,13 @@ jobs:
         run: |
           TAG="${{ steps.meta.outputs.tag }}"
           VER="${{ steps.meta.outputs.version }}"
-          SHA_FILE="dist/AuroraPlay-Setup-v${VER}.exe.sha256.txt"
-          SHA_VAL="$(awk '{print $1}' "$SHA_FILE")"
-          printf -v NOTES 'AuroraPlay Windows Desktop `%s` (Qt 6 + libmpv).\nSHA-256: `%s`\nPublish onto main site via `/ops -> Releases` or `go run ./cmd/deploy -desktop`.' "$TAG" "$SHA_VAL"
+          MSI_SHA_FILE="dist/AuroraPlay-Setup-v${VER}.msi.sha256.txt"
+          MSI_SHA_VAL="$(awk '{print $1}' "$MSI_SHA_FILE" 2>/dev/null || echo 'pending')"
+          EXE_SHA_FILE="dist/AuroraPlay-Setup-v${VER}.exe.sha256.txt"
+          EXE_SHA_VAL="$(awk '{print $1}' "$EXE_SHA_FILE" 2>/dev/null || echo 'pending')"
+          ZIP_SHA_FILE="dist/AuroraPlay-v${VER}-win-x64.zip.sha256.txt"
+          ZIP_SHA_VAL="$(awk '{print $1}' "$ZIP_SHA_FILE" 2>/dev/null || echo 'pending')"
+          printf -v NOTES 'AuroraPlay Windows Desktop `%s` (Qt 6 + libmpv + Native Aurora Music).\n- Windows MSI (AV-friendly): `%s`\n- Setup EXE: `%s`\n- Portable ZIP: `%s`\nPublish onto main site via `/ops -> Releases` or `go run ./cmd/deploy -desktop`.' "$TAG" "$MSI_SHA_VAL" "$EXE_SHA_VAL" "$ZIP_SHA_VAL"
 
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" dist/AuroraPlay-* --clobber

@@ -40,9 +40,25 @@ int DesktopUpdater::compareVersions(const QString& a, const QString& b) {
 
 void DesktopUpdater::applyFromAppInfo(const QVariantMap& info) {
     m_latestVersion = info.value(QStringLiteral("desktop_version")).toString().trimmed();
-    m_downloadUrl = info.value(QStringLiteral("desktop_download_url")).toString().trimmed();
-    m_expectedSize = static_cast<qint64>(info.value(QStringLiteral("desktop_size")).toDouble());
-    m_expectedSha256 = info.value(QStringLiteral("desktop_sha256")).toString().trimmed().toLower();
+    QString msiUrl = info.value(QStringLiteral("desktop_msi_url")).toString().trimmed();
+    QString exeUrl = info.value(QStringLiteral("desktop_download_url")).toString().trimmed();
+    QString base = m_config ? m_config->serverUrl() : QStringLiteral("https://oracle.hxdev.in");
+    while (base.endsWith('/')) base.chop(1);
+    auto resolveRel = [&base](const QString& u) {
+        if (u.startsWith('/')) return base + u;
+        return u;
+    };
+    msiUrl = resolveRel(msiUrl);
+    exeUrl = resolveRel(exeUrl);
+    if (!msiUrl.isEmpty()) {
+        m_downloadUrl = msiUrl;
+        m_expectedSize = static_cast<qint64>(info.value(QStringLiteral("desktop_msi_size")).toDouble());
+        m_expectedSha256 = info.value(QStringLiteral("desktop_msi_sha256")).toString().trimmed().toLower();
+    } else {
+        m_downloadUrl = exeUrl;
+        m_expectedSize = static_cast<qint64>(info.value(QStringLiteral("desktop_size")).toDouble());
+        m_expectedSha256 = info.value(QStringLiteral("desktop_sha256")).toString().trimmed().toLower();
+    }
     m_releaseNotes = info.value(QStringLiteral("desktop_release_notes")).toString().trimmed();
 
     m_updateAvailable = !m_latestVersion.isEmpty() && !m_downloadUrl.isEmpty() &&
@@ -86,6 +102,21 @@ void DesktopUpdater::checkForUpdates() {
     });
 }
 
+QString DesktopUpdater::detectInstallerKind(const QByteArray& bytes) {
+    // Windows Installer MSI is an OLE Compound File (D0 CF 11 E0 A1 B1 1A E1)
+    if (bytes.size() >= 8 &&
+        static_cast<unsigned char>(bytes.at(0)) == 0xD0 &&
+        static_cast<unsigned char>(bytes.at(1)) == 0xCF &&
+        static_cast<unsigned char>(bytes.at(2)) == 0x11 &&
+        static_cast<unsigned char>(bytes.at(3)) == 0xE0) {
+        return QStringLiteral("msi");
+    }
+    if (bytes.size() >= 2 && bytes.at(0) == 'M' && bytes.at(1) == 'Z') {
+        return QStringLiteral("exe");
+    }
+    return QString();
+}
+
 void DesktopUpdater::downloadAndInstall() {
     if (m_downloading || m_downloadUrl.isEmpty()) return;
     m_downloading = true;
@@ -93,10 +124,13 @@ void DesktopUpdater::downloadAndInstall() {
     m_statusMessage = QStringLiteral("Downloading AuroraPlay v%1 setup...").arg(m_latestVersion);
     emit statusChanged();
 
+    const bool expectsMsi = m_downloadUrl.contains(QStringLiteral(".msi"), Qt::CaseInsensitive);
     const QString updDir = (m_config ? m_config->configDir() : QDir::tempPath()) + QStringLiteral("/updates");
     QDir().mkpath(updDir);
-    const QString setupPath = QDir(updDir).filePath(QStringLiteral("AuroraPlay-Setup-v%1.exe").arg(m_latestVersion.isEmpty() ? QStringLiteral("latest") : m_latestVersion));
-    QFile::remove(setupPath);
+    const QString ext = expectsMsi ? QStringLiteral("msi") : QStringLiteral("exe");
+    const QString baseSetupPath = QDir(updDir).filePath(QStringLiteral("AuroraPlay-Setup-v%1.%2")
+                                                            .arg(m_latestVersion.isEmpty() ? QStringLiteral("latest") : m_latestVersion, ext));
+    QFile::remove(baseSetupPath);
 
     QNetworkRequest req{QUrl(m_downloadUrl)};
     req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
@@ -112,7 +146,7 @@ void DesktopUpdater::downloadAndInstall() {
         }
     });
 
-    connect(reply, &QNetworkReply::finished, this, [this, reply, setupPath]() {
+    connect(reply, &QNetworkReply::finished, this, [this, reply, updDir]() {
         m_downloading = false;
         if (reply->error() != QNetworkReply::NoError) {
             m_statusMessage = QStringLiteral("Update download failed: %1").arg(reply->errorString());
@@ -122,8 +156,9 @@ void DesktopUpdater::downloadAndInstall() {
         }
         const QByteArray data = reply->readAll();
         reply->deleteLater();
-        if (data.size() < 2 || data.at(0) != 'M' || data.at(1) != 'Z') {
-            m_statusMessage = QStringLiteral("Downloaded installer is not a valid Windows executable.");
+        const QString kind = detectInstallerKind(data);
+        if (kind.isEmpty()) {
+            m_statusMessage = QStringLiteral("Downloaded installer is not a valid Windows MSI or executable.");
             emit statusChanged();
             return;
         }
@@ -135,6 +170,10 @@ void DesktopUpdater::downloadAndInstall() {
                 return;
             }
         }
+        const QString setupPath = QDir(updDir).filePath(
+            QStringLiteral("AuroraPlay-Setup-v%1.%2")
+                .arg(m_latestVersion.isEmpty() ? QStringLiteral("latest") : m_latestVersion, kind));
+        QFile::remove(setupPath);
         QFile out(setupPath);
         if (!out.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
             m_statusMessage = QStringLiteral("Cannot write installer to disk.");
@@ -148,7 +187,15 @@ void DesktopUpdater::downloadAndInstall() {
         m_statusMessage = QStringLiteral("Launching AuroraPlay v%1 installer...").arg(m_latestVersion);
         emit statusChanged();
 
-        if (QProcess::startDetached(setupPath, {QStringLiteral("/SILENT")})) {
+        bool started = false;
+        if (kind == QStringLiteral("msi")) {
+            started = QProcess::startDetached(
+                QStringLiteral("msiexec.exe"),
+                {QStringLiteral("/i"), QDir::toNativeSeparators(setupPath), QStringLiteral("/passive"), QStringLiteral("/norestart")});
+        } else {
+            started = QProcess::startDetached(setupPath, {QStringLiteral("/SILENT")});
+        }
+        if (started) {
             emit readyToRestartForUpdate();
         } else {
             m_statusMessage = QStringLiteral("Failed to launch installer at %1").arg(setupPath);

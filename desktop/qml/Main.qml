@@ -90,10 +90,6 @@ ApplicationWindow {
     }
 
     function applyPageNav(key) {
-        if (key === "music") {
-            App.openMusicPlatform();
-            return;
-        }
         if (key === "profiles") {
             App.switchProfileRequest();
             return;
@@ -111,6 +107,7 @@ ApplicationWindow {
             return;
         }
         if (key === "livetv") liveLoader.activated = true;
+        else if (key === "music") musicLoader.activated = true;
         else if (key === "downloads") downloadsLoader.activated = true;
         else if (key === "settings") settingsLoader.activated = true;
         currentPage = key;
@@ -156,6 +153,12 @@ ApplicationWindow {
             if (searchModal.visible) searchModal.closeModal();
             else searchModal.openModal();
         }
+    }
+
+    Shortcut {
+        sequence: "Escape"
+        enabled: App.authenticated && App.profileSelected && App.music.expandedStage
+        onActivated: App.music.expandedStage = false
     }
 
     // Cached Smoked / Ivory Studio Liquid Glass Backdrop (home.html .ambient-stage)
@@ -309,23 +312,29 @@ ApplicationWindow {
                     onToggleCollapsedRequested: win.sidebarUserCollapsed = !win.sidebarUserCollapsed
                 }
 
-                Item {
+                ColumnLayout {
                     Layout.fillWidth: true
                     Layout.fillHeight: true
+                    spacing: 0
 
-                    Loader {
-                        id: homeLoader
-                        anchors.fill: parent
-                        active: App.authenticated && App.profileSelected
-                        opacity: win.currentPage === "home" ? 1.0 : 0.0
-                        visible: active && opacity > 0.01
-                        Behavior on opacity { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
-                        sourceComponent: HomePage {
-                            onOpenTitle: function(t) { win.openDetail(t); }
-                            onOpenGenre: function(g) { win.openCatalogWithFilters("", g, ""); }
-                            onBrowseSection: function(mt) { win.openCatalogWithFilters(mt, "", ""); }
+                    Item {
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+
+                        Loader {
+                            id: homeLoader
+                            anchors.fill: parent
+                            active: App.authenticated && App.profileSelected
+                            opacity: win.currentPage === "home" ? 1.0 : 0.0
+                            visible: active && opacity > 0.01
+                            Behavior on opacity { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
+                            sourceComponent: HomePage {
+                                onOpenTitle: function(t) { win.openDetail(t); }
+                                onOpenGenre: function(g) { win.openCatalogWithFilters("", g, ""); }
+                                onBrowseSection: function(mt) { win.openCatalogWithFilters(mt, "", ""); }
+                                onOpenMusic: win.applyPageNav("music")
+                            }
                         }
-                    }
 
                     Loader {
                         id: catalogLoader
@@ -429,7 +438,60 @@ ApplicationWindow {
                         Behavior on opacity { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
                         sourceComponent: SettingsPage {}
                     }
+
+                    Loader {
+                        id: musicLoader
+                        property bool activated: false
+                        anchors.fill: parent
+                        active: (App.authenticated && App.profileSelected) && (activated || win.currentPage === "music")
+                        opacity: win.currentPage === "music" ? 1.0 : 0.0
+                        visible: active && opacity > 0.01
+                        Behavior on opacity { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
+                        sourceComponent: MusicPage {}
+                    }
                 }
+
+                MusicMiniDock {
+                    id: musicMiniDock
+                    Layout.fillWidth: true
+                    Layout.leftMargin: 16
+                    Layout.rightMargin: 16
+                    Layout.bottomMargin: 12
+                    visible: App.authenticated && App.profileSelected && win.currentPage !== "theater" && !App.music.expandedStage && !App.music.miniDismissed && App.music.hasTrack
+                    onNavigateToMusicRequested: function(tabIdx) {
+                        musicStageOverlay.activeTab = tabIdx;
+                        App.music.expandedStage = true;
+                    }
+                    onOpenArtistRequested: function(artistId) {
+                        win.applyPageNav("music");
+                        App.music.openArtist(artistId);
+                    }
+                }
+            }
+        }
+
+        MusicStageOverlay {
+            id: musicStageOverlay
+            anchors.fill: parent
+            visible: App.authenticated && App.profileSelected && App.music.expandedStage
+            z: 60
+            onOpenArtistRequested: function(artistId) {
+                win.applyPageNav("music");
+                App.music.openArtist(artistId);
+            }
+            onOpenAlbumRequested: function(albumId) {
+                win.applyPageNav("music");
+                App.music.openAlbum(albumId);
+            }
+        }
+        }
+    }
+
+    Connections {
+        target: App
+        function onPauseVideoForMusic() {
+            if (theaterLoader.item && theaterLoader.item.pauseForMusic) {
+                theaterLoader.item.pauseForMusic();
             }
         }
     }
@@ -458,7 +520,7 @@ ApplicationWindow {
         Behavior on opacity { NumberAnimation { duration: 200; easing.type: Easing.OutCubic } }
         anchors.horizontalCenter: parent.horizontalCenter
         anchors.bottom: parent.bottom
-        anchors.bottomMargin: 28
+        anchors.bottomMargin: (App.authenticated && App.profileSelected && win.currentPage !== "theater" && !App.music.expandedStage && !App.music.miniDismissed && App.music.hasTrack) ? 102 : 28
         height: 42
         width: Math.min(parent.width - 48, Math.max(180, toastTxt.implicitWidth + 42))
         panelRadius: 21

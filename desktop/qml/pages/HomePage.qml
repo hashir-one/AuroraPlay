@@ -9,6 +9,7 @@ Item {
     signal openTitle(var titleObj)
     signal openGenre(string genreName)
     signal browseSection(string mediaType)
+    signal openMusic()
 
     function playQuick(item) {
         if (!item) return;
@@ -344,7 +345,7 @@ Item {
                     anchors.fill: parent
                     hoverEnabled: true
                     cursorShape: Qt.PointingHandCursor
-                    onClicked: App.openMusicPlatform()
+                    onClicked: homePage.openMusic()
                 }
 
                 RowLayout {
@@ -419,7 +420,7 @@ Item {
                             spacing: 8
 
                             Text {
-                                text: "Aurora Music Studio"
+                                text: "Aurora Music"
                                 font.family: Theme.fontSans
                                 font.pixelSize: 17
                                 font.weight: Font.Black
@@ -446,7 +447,7 @@ Item {
                                         anchors.verticalCenter: parent.verticalCenter
                                     }
                                     Text {
-                                        text: "WEB STUDIO \u2022 LIVE"
+                                        text: App.music.playing ? "PLAYING NOW" : "IN-APP \u2022 HI-RES"
                                         font.family: Theme.fontMono
                                         font.pixelSize: 9
                                         font.weight: Font.Bold
@@ -460,7 +461,9 @@ Item {
 
                         Text {
                             Layout.fillWidth: true
-                            text: "Hi-Res audio, synced lyrics, personal playlists & radio \u2014 signed in with your AuroraPlay account."
+                            text: App.music.hasTrack
+                                  ? ("Ready: " + App.music.currentTrack.name + " \u2014 " + App.music.currentTrack.artist)
+                                  : "320kbps AAC, synced lyrics, personal playlists, 10-band EQ & offline mode."
                             font.family: Theme.fontSans
                             font.pixelSize: 12
                             color: Theme.textSub
@@ -470,7 +473,7 @@ Item {
                         }
                     }
 
-                    // Endpoint Tag + Gold CTA
+                    // Audio Spec Tag + Gold CTA
                     RowLayout {
                         Layout.alignment: Qt.AlignVCenter
                         spacing: 10
@@ -487,7 +490,7 @@ Item {
                             Text {
                                 id: urlHintTxt
                                 anchors.centerIn: parent
-                                text: "play.hxdev.in/music"
+                                text: "320kbps \u2022 Lyrics \u2022 EQ"
                                 font.family: Theme.fontMono
                                 font.pixelSize: 11
                                 color: Theme.muted
@@ -495,10 +498,10 @@ Item {
                         }
 
                         GoldButton {
-                            text: "Open Aurora Music \u2197"
+                            text: "Open Aurora Music"
                             iconGlyph: "\u266B"
                             variant: "gold"
-                            onClicked: App.openMusicPlatform()
+                            onClicked: homePage.openMusic()
                         }
                     }
                 }
@@ -598,10 +601,10 @@ Item {
 
                     GoldButton {
                         visible: App.musicEnabled
-                        text: "\u266B Music Studio \u2197"
+                        text: "\u266B Aurora Music"
                         variant: "glass"
                         compact: true
-                        onClicked: App.openMusicPlatform()
+                        onClicked: homePage.openMusic()
                     }
 
                     GoldButton {

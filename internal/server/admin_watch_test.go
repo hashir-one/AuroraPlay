@@ -989,4 +989,85 @@ func TestAuroraPlayPublicHomeAndAPKDelivery(t *testing.T) {
 	if dlDeskRes.StatusCode != http.StatusPartialContent || !bytes.Equal(dlDeskChunk, setupPayload[:16]) {
 		t.Fatalf("unexpected Range desktop installer download: status=%d len=%d", dlDeskRes.StatusCode, len(dlDeskChunk))
 	}
+
+	// Admin upload Windows Desktop v1.1.0 with companion MSI and Portable ZIP.
+	setup110 := append([]byte{'M', 'Z', 0x90, 0x00}, bytes.Repeat([]byte("E"), 1024)...)
+	msi110 := append([]byte{0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1}, bytes.Repeat([]byte("M"), 1024)...)
+	zip110 := append([]byte{'P', 'K', 0x03, 0x04}, bytes.Repeat([]byte("Z"), 1024)...)
+	var msiForm bytes.Buffer
+	mmw := multipart.NewWriter(&msiForm)
+	_ = mmw.WriteField("version", "1.1.0")
+	_ = mmw.WriteField("release_notes", "Native Aurora Music + WiX MSI")
+	sf2, _ := mmw.CreateFormFile("setup", "AuroraPlay-Setup-v1.1.0.exe")
+	_, _ = sf2.Write(setup110)
+	mf2, _ := mmw.CreateFormFile("msi", "AuroraPlay-Setup-v1.1.0.msi")
+	_, _ = mf2.Write(msi110)
+	zf2, _ := mmw.CreateFormFile("zip", "AuroraPlay-v1.1.0-win-x64.zip")
+	_, _ = zf2.Write(zip110)
+	_ = mmw.Close()
+
+	msiReq, _ := http.NewRequest(http.MethodPost, ts.URL+"/ops/api/desktop-release", &msiForm)
+	msiReq.Header.Set("Content-Type", mmw.FormDataContentType())
+	msiReq.AddCookie(&http.Cookie{Name: adminCookieName, Value: adminTok})
+	msiRes, err := ts.Client().Do(msiReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	msiResBody, _ := io.ReadAll(msiRes.Body)
+	_ = msiRes.Body.Close()
+	if msiRes.StatusCode != http.StatusOK {
+		t.Fatalf("Desktop MSI/ZIP companion upload failed: status=%d body=%s", msiRes.StatusCode, string(msiResBody))
+	}
+
+	infoRes3, _ := ts.Client().Get(ts.URL + "/api/app/info")
+	infoRaw3, _ := io.ReadAll(infoRes3.Body)
+	_ = infoRes3.Body.Close()
+	for _, want := range []string{
+		`"desktop_version":"1.1.0"`,
+		`/download/auroraplay-setup.msi"`,
+		`/download/auroraplay-win.zip"`,
+		`"desktop_msi_size":1032`,
+		`"desktop_zip_size":1028`,
+	} {
+		if !strings.Contains(string(infoRaw3), want) {
+			t.Fatalf("expected %q in companion /api/app/info response: %s", want, string(infoRaw3))
+		}
+	}
+
+	dlHubReq3, _ := http.NewRequest(http.MethodGet, ts.URL+"/downloads", nil)
+	dlHubReq3.Header.Set("Accept", "text/html")
+	dlHubRes3, _ := ts.Client().Do(dlHubReq3)
+	dlHubRaw3, _ := io.ReadAll(dlHubRes3.Body)
+	_ = dlHubRes3.Body.Close()
+	for _, want := range []string{
+		"/download/auroraplay-setup.msi?v=1.1.0",
+		"Download Windows MSI",
+		"Portable ZIP",
+		"/download/auroraplay-win.zip?v=1.1.0",
+		"Native Aurora Music + WiX MSI",
+	} {
+		if !strings.Contains(string(dlHubRaw3), want) {
+			t.Fatalf("expected %q in /downloads HTML with MSI companion", want)
+		}
+	}
+
+	prefRes, err := ts.Client().Get(ts.URL + "/download/desktop")
+	if err != nil {
+		t.Fatal(err)
+	}
+	prefBody, _ := io.ReadAll(prefRes.Body)
+	_ = prefRes.Body.Close()
+	if prefRes.StatusCode != http.StatusOK || !bytes.Equal(prefBody, msi110) {
+		t.Fatalf("expected /download/desktop to prefer MSI (%d bytes), got status=%d len=%d", len(msi110), prefRes.StatusCode, len(prefBody))
+	}
+
+	zipRes, err := ts.Client().Get(ts.URL + "/download/auroraplay-win.zip")
+	if err != nil {
+		t.Fatal(err)
+	}
+	zipBody, _ := io.ReadAll(zipRes.Body)
+	_ = zipRes.Body.Close()
+	if zipRes.StatusCode != http.StatusOK || !bytes.Equal(zipBody, zip110) {
+		t.Fatalf("expected /download/auroraplay-win.zip to serve ZIP (%d bytes), got status=%d len=%d", len(zip110), zipRes.StatusCode, len(zipBody))
+	}
 }

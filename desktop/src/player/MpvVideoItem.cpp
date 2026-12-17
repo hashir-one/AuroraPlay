@@ -434,7 +434,7 @@ void MpvVideoItem::loadMedia(const QString& url, double resumeSec, const QVarian
 void MpvVideoItem::issueLoadFile(const QString& url, const QString& userAgent, const QString& referrer, bool isLive) {
     if (!m_mpv || url.trimmed().isEmpty()) return;
 
-    const char* tlsOpt = "no";
+    const char* tlsOpt = isLive ? "no" : "yes";
     m_api.set_property_async(m_mpv, 0, "tls-verify", MPV_FORMAT_STRING, &tlsOpt);
 
     const char* keepOpenOpt = isLive ? "no" : "yes";

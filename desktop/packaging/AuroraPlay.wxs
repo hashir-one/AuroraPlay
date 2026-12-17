@@ -1,0 +1,70 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package
+    Name="AuroraPlay Desktop"
+    Manufacturer="AuroraPlay"
+    Version="$(var.MyAppVersion).0"
+    UpgradeCode="8E93E2F4-7B2C-4F1D-9A56-2A9E44F7B001"
+    Scope="perUser">
+
+    <SummaryInformation
+      Description="AuroraPlay Desktop - Private 4K Theater &amp; Hi-Res Aurora Music"
+      Manufacturer="AuroraPlay" />
+
+    <MajorUpgrade
+      AllowSameVersionUpgrades="yes"
+      DowngradeErrorMessage="A newer version of [ProductName] is already installed."
+      Schedule="afterInstallInitialize" />
+
+    <MediaTemplate EmbedCab="yes" CompressionLevel="low" />
+
+    <Icon Id="AuroraPlayIcon.ico" SourceFile="$(var.IconPath)" />
+    <Property Id="ARPPRODUCTICON" Value="AuroraPlayIcon.ico" />
+    <Property Id="ARPURLINFOABOUT" Value="https://play.hxdev.in" />
+    <Property Id="ARPHELPLINK" Value="https://play.hxdev.in" />
+
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="ProgramsDir" Name="Programs">
+        <Directory Id="INSTALLFOLDER" Name="AuroraPlay Desktop" />
+      </Directory>
+    </StandardDirectory>
+
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Directory Id="AppMenuFolder" Name="AuroraPlay Desktop" />
+    </StandardDirectory>
+
+    <StandardDirectory Id="DesktopFolder" />
+
+    <ComponentGroup Id="AppFiles" Directory="INSTALLFOLDER">
+      <Files Include="$(var.StageDir)\**" />
+    </ComponentGroup>
+
+    <ComponentGroup Id="AppShortcuts" Directory="AppMenuFolder">
+      <Component Id="StartMenuShortcut" Guid="A914E730-3B9C-4E81-94F4-11D2C5A1E011">
+        <Shortcut
+          Id="ApplicationStartMenuShortcut"
+          Name="AuroraPlay Desktop"
+          Description="Private 4K Theater &amp; Hi-Res Aurora Music"
+          Target="[INSTALLFOLDER]AuroraPlay.exe"
+          WorkingDirectory="INSTALLFOLDER"
+          Icon="AuroraPlayIcon.ico" />
+        <RemoveFolder Id="CleanupAppMenuFolder" On="uninstall" />
+        <RegistryValue Root="HKCU" Key="Software\AuroraPlay\Desktop" Name="installed_menu" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+      <Component Id="DesktopShortcutComp" Guid="A914E730-3B9C-4E81-94F4-11D2C5A1E012" Directory="DesktopFolder">
+        <Shortcut
+          Id="ApplicationDesktopShortcut"
+          Name="AuroraPlay Desktop"
+          Description="Private 4K Theater &amp; Hi-Res Aurora Music"
+          Target="[INSTALLFOLDER]AuroraPlay.exe"
+          WorkingDirectory="INSTALLFOLDER"
+          Icon="AuroraPlayIcon.ico" />
+        <RegistryValue Root="HKCU" Key="Software\AuroraPlay\Desktop" Name="installed_desktop" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+
+    <Feature Id="ProductFeature" Title="AuroraPlay Desktop" Level="1">
+      <ComponentGroupRef Id="AppFiles" />
+      <ComponentGroupRef Id="AppShortcuts" />
+    </Feature>
+  </Package>
+</Wix>

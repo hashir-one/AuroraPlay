@@ -86,7 +86,7 @@ Item {
                     { key: "movies", label: "Movies", section: "" },
                     { key: "series", label: "TV Series", section: "" },
                     { key: "livetv", label: "Live TV", section: "", showLiveDot: true },
-                    { key: "music", label: "Aurora Music", section: "", isExternalMusic: true },
+                    { key: "music", label: "Aurora Music", section: "", showMusicLive: true },
                     { key: "mylist", label: "My List", section: "YOUR VAULT", myListBadge: true },
                     { key: "downloads", label: "Saved", section: "", badgeCount: true },
                     { key: "profiles", label: "Profiles", section: "ACCOUNT" },
@@ -202,7 +202,7 @@ Item {
                                 height: 18
                                 antialiasing: true
                                 property string keyName: modelData.key
-                                property color col: (isActive || (!!modelData.isExternalMusic && navMouse.containsMouse)) ? Theme.goldBright : Theme.textSub
+                                property color col: (isActive || (!!modelData.showMusicLive && App.music.playing)) ? Theme.goldBright : Theme.textSub
                                 scale: isActive ? 1.08 : 1.0
                                 Behavior on scale { NumberAnimation { duration: 150; easing.type: Easing.OutBack } }
                                 onColChanged: requestPaint()
@@ -325,17 +325,17 @@ Item {
                         }
 
                         Rectangle {
-                            visible: !rail.collapsed && !!modelData.isExternalMusic
+                            visible: !rail.collapsed && !!modelData.showMusicLive && App.music.playing
                             radius: 8
                             Layout.preferredHeight: 19
-                            Layout.preferredWidth: webTxt.implicitWidth + 12
+                            Layout.preferredWidth: playDotTxt.implicitWidth + 12
                             color: Qt.rgba(0.83, 0.69, 0.22, Theme.dark ? 0.16 : 0.14)
                             border.width: 1
                             border.color: Theme.borderGold
                             Text {
-                                id: webTxt
+                                id: playDotTxt
                                 anchors.centerIn: parent
-                                text: "WEB \u2197"
+                                text: "\u266B LIVE"
                                 font.family: Theme.fontMono
                                 font.pixelSize: 9
                                 font.weight: Font.Bold
@@ -402,7 +402,7 @@ Item {
 
                     ToolTip.visible: rail.collapsed && navMouse.containsMouse
                     ToolTip.delay: 250
-                    ToolTip.text: !!modelData.isExternalMusic ? "Aurora Music Studio (Browser)" : modelData.label
+                    ToolTip.text: modelData.label
                 }
             }
             }

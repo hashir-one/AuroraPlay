@@ -38,6 +38,7 @@ public:
     Q_INVOKABLE void downloadAndInstall();
 
     static int compareVersions(const QString& a, const QString& b);
+    static QString detectInstallerKind(const QByteArray& bytes);
 
 signals:
     void statusChanged();

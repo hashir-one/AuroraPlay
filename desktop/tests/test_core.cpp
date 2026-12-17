@@ -15,7 +15,9 @@
 #include "core/DesktopUpdater.hpp"
 #include "core/DownloadManager.hpp"
 #include "core/LocalFailoverProxy.hpp"
+#include "core/MusicController.hpp"
 #include "core/ThumbnailImageProvider.hpp"
+#include "player/MpvAudioPlayer.hpp"
 #include "player/PlayerMath.hpp"
 
 void AuroraCoreTests::configStorePersistenceAndNormalization() {
@@ -197,6 +199,9 @@ void AuroraCoreTests::thumbnailProviderHandlesConcurrentCancelAndAtomicCache() {
     const QByteArray tinyPng = QByteArray::fromBase64(
         "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==");
 
+    // 1x1 lossless WebP (RIFF....WEBPVP8L...) to verify WIC WebP fallback on Windows
+    const QByteArray tinyWebp = QByteArray::fromBase64("UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA=");
+
     QTcpServer srv;
     QVERIFY(srv.listen(QHostAddress::LocalHost, 0));
     connect(&srv, &QTcpServer::newConnection, &srv, [&]() {
@@ -206,14 +211,16 @@ void AuroraCoreTests::thumbnailProviderHandlesConcurrentCancelAndAtomicCache() {
             buf->append(s->readAll());
             if (!buf->contains("\r\n\r\n")) return;
             const bool bad = buf->contains("/bad.png");
+            const bool isWebp = buf->contains("/cover.webp");
             delete buf;
-            QTimer::singleShot(35, s, [s, bad, tinyPng]() {
+            QTimer::singleShot(35, s, [s, bad, isWebp, tinyPng, tinyWebp]() {
                 if (s->state() != QAbstractSocket::ConnectedState) {
                     s->deleteLater();
                     return;
                 }
-                const QByteArray body = bad ? QByteArray("<html>404</html>") : tinyPng;
-                QByteArray resp = "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: " +
+                const QByteArray body = bad ? QByteArray("<html>404</html>") : (isWebp ? tinyWebp : tinyPng);
+                const char* ctype = isWebp ? "image/webp" : "image/png";
+                QByteArray resp = "HTTP/1.1 200 OK\r\nContent-Type: " + QByteArray(ctype) + "\r\nContent-Length: " +
                                   QByteArray::number(body.size()) + "\r\nConnection: close\r\n\r\n" + body;
                 s->write(resp);
                 s->disconnectFromHost();
@@ -228,9 +235,9 @@ void AuroraCoreTests::thumbnailProviderHandlesConcurrentCancelAndAtomicCache() {
     int finishedCount = 0;
 
     for (int i = 0; i < 16; ++i) {
-        const QString u = (i == 15)
-                              ? QStringLiteral("http://127.0.0.1:%1/bad.png").arg(srv.serverPort())
-                              : QStringLiteral("%1_%2.png").arg(goodBase).arg(i % 4);
+        QString u = QStringLiteral("%1_%2.png").arg(goodBase).arg(i % 4);
+        if (i == 14) u = QStringLiteral("http://127.0.0.1:%1/cover.webp").arg(srv.serverPort());
+        if (i == 15) u = QStringLiteral("http://127.0.0.1:%1/bad.png").arg(srv.serverPort());
         QQuickImageResponse* r = provider.requestImageResponse(QString::fromUtf8(QUrl::toPercentEncoding(u)), QSize(64, 64));
         if (i % 2 == 1 && i < 14) {
             // Cancel and destroy half immediately mid-flight to verify cross-thread safety
@@ -650,7 +657,7 @@ void AuroraCoreTests::downloadManagerOffThreadSegmentPlanAndState() {
     QTRY_VERIFY(!QFile::exists(savedPath));
 }
 
-void AuroraCoreTests::serverInfoUpdatesMusicAvailabilityAndUrl() {
+void AuroraCoreTests::serverInfoUpdatesMusicAvailabilityAndController() {
     QTemporaryDir tmp;
     QVERIFY(tmp.isValid());
 
@@ -663,23 +670,156 @@ void AuroraCoreTests::serverInfoUpdatesMusicAvailabilityAndUrl() {
     AppController app(&cfg, &api, &proxy, &dm, &vlc, &updater);
 
     QCOMPARE(app.musicEnabled(), true);
-    QCOMPARE(app.musicWebUrl(), QStringLiteral("https://play.hxdev.in/music/"));
+    QVERIFY(app.music() != nullptr);
+    QVERIFY(app.music()->eqPresetNames().contains(QStringLiteral("Bass Boost")));
 
     app.applyServerInfo({
         {QStringLiteral("music_enabled"), false},
-        {QStringLiteral("music_url"), QStringLiteral("/music/")},
-        {QStringLiteral("desktop_version"), QStringLiteral("1.0.2")}
+        {QStringLiteral("desktop_version"), QStringLiteral("1.1.0")}
     });
     QCOMPARE(app.musicEnabled(), false);
-    QCOMPARE(app.musicWebUrl(), QStringLiteral("https://play.hxdev.in/music/"));
 
     app.applyServerInfo({
-        {QStringLiteral("music_enabled"), true},
-        {QStringLiteral("public_url"), QStringLiteral("https://play.hxdev.in/")}
+        {QStringLiteral("music_enabled"), true}
     });
     QCOMPARE(app.musicEnabled(), true);
-    QCOMPARE(app.musicWebUrl(), QStringLiteral("https://play.hxdev.in/music/"));
-    QCOMPARE(DesktopUpdater::compareVersions(QStringLiteral("1.0.1"), QStringLiteral("1.0.2")), -1);
+    QCOMPARE(DesktopUpdater::compareVersions(QStringLiteral("1.0.3"), QStringLiteral("1.1.0")), -1);
+}
+
+void AuroraCoreTests::desktopUpdaterPrefersMsiAndDetectsHeaders() {
+    QCOMPARE(DesktopUpdater::detectInstallerKind(QByteArray("\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1", 8)), QStringLiteral("msi"));
+    QCOMPARE(DesktopUpdater::detectInstallerKind(QByteArray("MZ\x90\x00", 4)), QStringLiteral("exe"));
+    QCOMPARE(DesktopUpdater::detectInstallerKind(QByteArray("PK\x03\x04", 4)), QString());
+
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    AppConfigStore cfg(tmp.path());
+    DesktopUpdater updater(&cfg);
+
+    updater.applyFromAppInfo({
+        {QStringLiteral("desktop_version"), QStringLiteral("9.9.9")},
+        {QStringLiteral("desktop_download_url"), QStringLiteral("/download/auroraplay-setup.exe")},
+        {QStringLiteral("desktop_msi_url"), QStringLiteral("/download/auroraplay-setup.msi")},
+        {QStringLiteral("desktop_msi_size"), 4096},
+        {QStringLiteral("desktop_release_notes"), QStringLiteral("Signed MSI release")}
+    });
+    QCOMPARE(updater.updateAvailable(), true);
+    QCOMPARE(updater.downloadUrl(), QStringLiteral("https://oracle.hxdev.in/download/auroraplay-setup.msi"));
+
+    updater.applyFromAppInfo({
+        {QStringLiteral("desktop_version"), QStringLiteral("9.9.9")},
+        {QStringLiteral("desktop_download_url"), QStringLiteral("/download/auroraplay-setup.exe")}
+    });
+    QCOMPARE(updater.downloadUrl(), QStringLiteral("https://oracle.hxdev.in/download/auroraplay-setup.exe"));
+}
+
+void AuroraCoreTests::musicEqualizerFilterAndLrcParser() {
+    // Bypassed when disabled or flat zero gains
+    QCOMPARE(MpvAudioPlayer::buildEqualizerFilter(false, {6, 5, 4, 0, 0, 0, 0, 0, 0, 0}), QString());
+    QCOMPARE(MpvAudioPlayer::buildEqualizerFilter(true, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0}), QString());
+
+    // Clamps gains to [-12, +12] and omits zero bands
+    const QString lavfi = MpvAudioPlayer::buildEqualizerFilter(true, {20.0, 0.0, -18.0, 2.5, 0, 0, 0, 0, 0, 0});
+    QVERIFY(lavfi.startsWith(QStringLiteral("lavfi=[")));
+    QVERIFY(lavfi.contains(QStringLiteral("equalizer=f=32:width_type=o:width=1.0:g=12.0")));
+    QVERIFY(lavfi.contains(QStringLiteral("equalizer=f=125:width_type=o:width=1.0:g=-12.0")));
+    QVERIFY(!lavfi.contains(QStringLiteral("f=64:")));
+
+    // LRC parser handles multi-tag cues and chronological sorting
+    const QString lrc = QStringLiteral("[ar:Test]\n[00:25.00] Chorus Line\n[00:05.50][00:40.250] Hook Line\n");
+    const QVariantList parsed = MusicController::parseSyncedLyrics(lrc);
+    QCOMPARE(parsed.size(), 3);
+    QCOMPARE(parsed.at(0).toMap().value(QStringLiteral("time_ms")).toLongLong(), qint64(5500));
+    QCOMPARE(parsed.at(0).toMap().value(QStringLiteral("text")).toString(), QStringLiteral("Hook Line"));
+    QCOMPARE(parsed.at(1).toMap().value(QStringLiteral("time_ms")).toLongLong(), qint64(25000));
+    QCOMPARE(parsed.at(2).toMap().value(QStringLiteral("time_ms")).toLongLong(), qint64(40250));
+
+    QCOMPARE(MusicController::findActiveLyricIndex(parsed, 1000), -1);
+    QCOMPARE(MusicController::findActiveLyricIndex(parsed, 5600), 0);
+    QCOMPARE(MusicController::findActiveLyricIndex(parsed, 26000), 1);
+    QCOMPARE(MusicController::findActiveLyricIndex(parsed, 50000), 2);
+}
+
+void AuroraCoreTests::musicControllerPersistenceAndFailover() {
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+
+    QByteArray lastNowPlayingBody;
+    QTcpServer srv;
+    QVERIFY(srv.listen(QHostAddress::LocalHost, 0));
+    connect(&srv, &QTcpServer::newConnection, &srv, [&]() {
+        QTcpSocket* s = srv.nextPendingConnection();
+        auto* buf = new QByteArray();
+        connect(s, &QTcpSocket::readyRead, s, [&, s, buf]() {
+            buf->append(s->readAll());
+            const int hdrEnd = buf->indexOf("\r\n\r\n");
+            if (hdrEnd < 0) return;
+            const QByteArray hdr = buf->left(hdrEnd);
+            int contentLen = 0;
+            for (const QByteArray& line : hdr.split('\n')) {
+                if (line.toLower().startsWith("content-length:")) {
+                    contentLen = line.mid(15).trimmed().toInt();
+                }
+            }
+            if (buf->size() < hdrEnd + 4 + contentLen) return;
+            const QByteArray req = *buf;
+            delete buf;
+
+            QByteArray json = R"({"ok":true,"data":{}})";
+            if (req.contains("POST /api/music/library/now-playing")) {
+                lastNowPlayingBody = req.mid(hdrEnd + 4);
+                json = R"({"ok":true,"data":{"saved":true}})";
+            } else if (req.contains("GET /api/music/home")) {
+                json = R"({"ok":true,"data":{"greeting":"Good Evening","trending":[],"daily_mixes":[]}})";
+            } else if (req.contains("GET /api/music/library/now-playing")) {
+                json = R"({"ok":true,"data":{"song_id":"song_srv","position_sec":42,"updated_at":"2026-12-17T08:00:00Z","song":{"id":"song_srv","name":"Server Track","duration":210,"artists":{"primary":[{"id":"art1","name":"Artist One"}]}}}})";
+            } else if (req.contains("GET /api/music/library/likes")) {
+                json = R"({"ok":true,"data":[]})";
+            } else if (req.contains("GET /api/music/library/playlists")) {
+                json = R"({"ok":true,"data":[]})";
+            }
+            const QByteArray resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " +
+                                    QByteArray::number(json.size()) + "\r\nConnection: close\r\n\r\n" + json;
+            s->write(resp);
+            s->disconnectFromHost();
+        });
+        connect(s, &QTcpSocket::disconnected, s, &QObject::deleteLater);
+    });
+
+    {
+        AppConfigStore cfg(tmp.path());
+        cfg.setAuthToken(QStringLiteral("tok_music"));
+        AuroraApiClient api(&cfg);
+        api.setBaseUrlOverrideForTest(QStringLiteral("http://127.0.0.1:%1").arg(srv.serverPort()));
+
+        MusicController mc(&cfg, &api);
+        QCOMPARE(mc.eqBands().size(), 10);
+        for (int b = 0; b < 10; ++b) {
+            QCOMPARE(mc.eqBands().at(b).toDouble(), 0.0);
+        }
+        mc.handleSessionState(true, QStringLiteral("hashir"), 1);
+        mc.setEqEnabled(true);
+        mc.applyEqPreset(QStringLiteral("Vocal"));
+        mc.setSpeed(1.25);
+
+        QTRY_VERIFY_WITH_TIMEOUT(mc.hasTrack(), 3000);
+        QCOMPARE(mc.currentSongId(), QStringLiteral("song_srv"));
+        QCOMPARE(mc.currentTrack().value(QStringLiteral("name")).toString(), QStringLiteral("Server Track"));
+        QCOMPARE(mc.currentTrack().value(QStringLiteral("artist")).toString(), QStringLiteral("Artist One"));
+        QCOMPARE(mc.hasSavedResume(), true);
+        QCOMPARE(qRound(mc.position()), 42);
+    }
+
+    // Reconstruct controller and verify EQ prefs + local resume file survived restart cleanly
+    AppConfigStore cfg2(tmp.path());
+    AuroraApiClient api2(&cfg2);
+    MusicController mc2(&cfg2, &api2);
+    QCOMPARE(mc2.eqEnabled(), true);
+    QCOMPARE(mc2.eqPreset(), QStringLiteral("Vocal"));
+    QCOMPARE(mc2.speed(), 1.25);
+    mc2.handleSessionState(true, QStringLiteral("hashir"), 1);
+    QCOMPARE(mc2.hasTrack(), true);
+    QCOMPARE(mc2.currentSongId(), QStringLiteral("song_srv"));
 }
 
 QTEST_MAIN(AuroraCoreTests)

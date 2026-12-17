@@ -1,0 +1,1596 @@
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import "../theme"
+import "../components"
+
+Item {
+    id: musicPage
+    property var controller: App.music
+    property int activeTab: 0 // 0=Home, 1=Explore, 2=Search, 3=Library, 4=Insights
+    property int libraryFilter: 0 // 0=Playlists, 1=Liked, 2=History, 3=Offline, 4=Following, 5=Blocked
+    property var contextSong: ({})
+    property var playlistTargetSong: ({})
+    property bool createPlaylistOpen: false
+
+    Component.onCompleted: {
+        if (controller && App.authenticated && App.profileSelected) {
+            controller.loadHome(false);
+        }
+    }
+
+    function openContextMenuFor(song, sourceItem) {
+        if (!song || !song.id) return;
+        contextSong = song;
+        trackMenu.popup(sourceItem);
+    }
+
+    function runMoodQuery(label, q) {
+        activeTab = 2;
+        controller.clearDetail();
+        musicSearchInput.text = q;
+        controller.search(q, true);
+    }
+
+    // Reusable Track Row Component
+    component SongRow: Rectangle {
+        id: sRow
+        property var song: ({})
+        property var listContext: []
+        property int rowIndex: 0
+        property bool showRemoveFromPlaylist: false
+        property var playlistIdForRemove: 0
+
+        readonly property string sid: song.id || ""
+        readonly property bool isActiveTrack: controller && controller.currentSongId === sid
+        readonly property bool isLiked: !!song.is_liked || (isActiveTrack && controller && controller.isCurrentLiked)
+        readonly property bool isOffline: controller && sid ? controller.isSongDownloaded(sid) : false
+
+        height: 58
+        radius: 13
+        color: isActiveTrack
+               ? Qt.rgba(0.83, 0.69, 0.22, Theme.dark ? 0.16 : 0.13)
+               : (rowHover.containsMouse ? Theme.glassHover : Theme.glass)
+        border.width: 1
+        border.color: isActiveTrack ? Theme.borderGold : Theme.borderSoft
+        Behavior on color { ColorAnimation { duration: 110 } }
+
+        MouseArea {
+            id: rowHover
+            anchors.fill: parent
+            hoverEnabled: true
+            acceptedButtons: Qt.LeftButton | Qt.RightButton
+            cursorShape: Qt.PointingHandCursor
+            onClicked: function(mouse) {
+                if (mouse.button === Qt.RightButton) {
+                    musicPage.openContextMenuFor(sRow.song, sRow);
+                    return;
+                }
+                if (isActiveTrack && controller) {
+                    controller.togglePlayPause();
+                } else if (controller) {
+                    controller.playSong(sRow.song, sRow.listContext, sRow.rowIndex, 0.0);
+                }
+            }
+        }
+
+        RowLayout {
+            anchors.fill: parent
+            anchors.leftMargin: 12
+            anchors.rightMargin: 12
+            spacing: 12
+
+            Text {
+                text: isActiveTrack && controller && controller.playing ? "\u25B6" : String(sRow.rowIndex + 1)
+                font.family: Theme.fontMono
+                font.pixelSize: 11
+                font.weight: Font.Bold
+                color: isActiveTrack ? Theme.goldBright : Theme.muted
+                Layout.preferredWidth: 24
+                horizontalAlignment: Text.AlignHCenter
+            }
+
+            Rectangle {
+                width: 40
+                height: 40
+                radius: 9
+                clip: true
+                color: Theme.glassStrong
+                border.width: 1
+                border.color: Theme.borderSoft
+                Rectangle {
+                    anchors.fill: parent
+                    visible: rowCoverImg.status !== Image.Ready
+                    gradient: Gradient {
+                        GradientStop { position: 0.0; color: "#2A2110" }
+                        GradientStop { position: 1.0; color: "#101219" }
+                    }
+                    Text {
+                        anchors.centerIn: parent
+                        text: "\u266B"
+                        font.pixelSize: 16
+                        color: Theme.goldBright
+                    }
+                }
+                Image {
+                    id: rowCoverImg
+                    anchors.fill: parent
+                    source: sRow.song.cover ? App.thumbSource(sRow.song.cover) : ""
+                    fillMode: Image.PreserveAspectCrop
+                    asynchronous: true
+                }
+            }
+
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 2
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 6
+                    Text {
+                        Layout.fillWidth: true
+                        text: sRow.song.name || "Untitled"
+                        font.family: Theme.fontSans
+                        font.pixelSize: 13
+                        font.weight: isActiveTrack ? Font.Bold : Font.DemiBold
+                        color: isActiveTrack ? Theme.goldBright : Theme.text
+                        elide: Text.ElideRight
+                    }
+                    Rectangle {
+                        visible: sRow.isOffline
+                        height: 16
+                        width: 44
+                        radius: 6
+                        color: Theme.okBg
+                        border.width: 1
+                        border.color: Theme.okGreen
+                        Text {
+                            anchors.centerIn: parent
+                            text: "OFFLINE"
+                            font.family: Theme.fontMono
+                            font.pixelSize: 8
+                            font.weight: Font.Bold
+                            color: Theme.okGreen
+                        }
+                    }
+                }
+                Text {
+                    Layout.fillWidth: true
+                    text: (sRow.song.artist || "Unknown") + (sRow.song.album_name ? (" \u2022 " + sRow.song.album_name) : "")
+                    font.family: Theme.fontSans
+                    font.pixelSize: 11
+                    color: Theme.textSub
+                    elide: Text.ElideRight
+                }
+            }
+
+            Text {
+                text: controller ? controller.formatDuration(sRow.song.duration_sec || sRow.song.duration || 0) : "0:00"
+                font.family: Theme.fontMono
+                font.pixelSize: 11
+                color: Theme.muted
+                Layout.preferredWidth: 42
+                horizontalAlignment: Text.AlignRight
+            }
+
+            Rectangle {
+                width: 28
+                height: 28
+                radius: 14
+                color: rowLikeHover.containsMouse ? Theme.glassHover : "transparent"
+                Text {
+                    anchors.centerIn: parent
+                    text: sRow.isLiked ? "\u2665" : "\u2661"
+                    font.pixelSize: 14
+                    color: sRow.isLiked ? Theme.gold : Theme.muted
+                }
+                MouseArea {
+                    id: rowLikeHover
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: controller.toggleLike(sRow.song)
+                }
+            }
+
+            Rectangle {
+                visible: sRow.showRemoveFromPlaylist
+                width: 28
+                height: 28
+                radius: 14
+                color: remPlHover.containsMouse ? Qt.rgba(0.9, 0.25, 0.25, 0.16) : "transparent"
+                Text {
+                    anchors.centerIn: parent
+                    text: "\u2715"
+                    font.pixelSize: 11
+                    color: remPlHover.containsMouse ? Theme.dangerRed : Theme.muted
+                }
+                MouseArea {
+                    id: remPlHover
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: controller.removeSongFromPlaylist(sRow.playlistIdForRemove, sRow.sid)
+                }
+            }
+
+            Rectangle {
+                width: 28
+                height: 28
+                radius: 14
+                color: rowMenuHover.containsMouse ? Theme.glassHover : "transparent"
+                Text {
+                    anchors.centerIn: parent
+                    text: "\u2022\u2022\u2022"
+                    font.family: Theme.fontMono
+                    font.pixelSize: 11
+                    color: Theme.textSub
+                }
+                MouseArea {
+                    id: rowMenuHover
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: musicPage.openContextMenuFor(sRow.song, rowMenuHover)
+                }
+            }
+        }
+    }
+
+    // Reusable Square Album / Playlist / Mix / Artist Card Shelf
+    component EntityShelf: ColumnLayout {
+        id: eShelf
+        property string heading: ""
+        property var items: []
+        property string kind: "album" // "song" | "mix" | "album" | "playlist" | "artist"
+        visible: items && items.length > 0
+        Layout.fillWidth: true
+        spacing: 12
+
+        RowLayout {
+            Layout.fillWidth: true
+            Text {
+                text: eShelf.heading
+                font.family: Theme.fontSans
+                font.pixelSize: 18
+                font.weight: Font.Black
+                color: Theme.text
+            }
+            Item { Layout.fillWidth: true }
+            Row {
+                visible: cardList.contentWidth > cardList.width + 4
+                spacing: 4
+                GoldButton {
+                    text: "\u2039"
+                    variant: "glass"
+                    compact: true
+                    enabledBtn: cardList.contentX > 2
+                    onClicked: cardList.contentX = Math.max(0, cardList.contentX - 420)
+                }
+                GoldButton {
+                    text: "\u203A"
+                    variant: "glass"
+                    compact: true
+                    enabledBtn: cardList.contentX < (cardList.contentWidth - cardList.width - 2)
+                    onClicked: cardList.contentX = Math.min(Math.max(0, cardList.contentWidth - cardList.width), cardList.contentX + 420)
+                }
+            }
+        }
+
+        ListView {
+            id: cardList
+            Layout.fillWidth: true
+            Layout.preferredHeight: 204
+            orientation: ListView.Horizontal
+            spacing: 14
+            clip: true
+            boundsBehavior: Flickable.StopAtBounds
+            model: eShelf.items
+
+            delegate: GlassPanel {
+                width: 152
+                height: 198
+                panelRadius: 16
+                highlighted: cardMouse.containsMouse
+                accentRim: cardMouse.containsMouse
+
+                MouseArea {
+                    id: cardMouse
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    acceptedButtons: Qt.LeftButton | Qt.RightButton
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: function(mouse) {
+                        if (mouse.button === Qt.RightButton && eShelf.kind === "song") {
+                            musicPage.openContextMenuFor(modelData, cardMouse);
+                            return;
+                        }
+                        if (eShelf.kind === "song") {
+                            controller.playSong(modelData, eShelf.items, index, 0.0);
+                        } else if (eShelf.kind === "mix") {
+                            controller.openMixDetail(modelData);
+                        } else if (eShelf.kind === "album") {
+                            controller.openAlbum(modelData.id);
+                        } else if (eShelf.kind === "playlist") {
+                            controller.openCatalogPlaylist(modelData.id);
+                        } else if (eShelf.kind === "artist") {
+                            controller.openArtist(modelData.id);
+                        }
+                    }
+                }
+
+                ColumnLayout {
+                    anchors.fill: parent
+                    anchors.margins: 10
+                    spacing: 8
+
+                    Rectangle {
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 126
+                        radius: eShelf.kind === "artist" ? 63 : 12
+                        clip: true
+                        color: Theme.glassStrong
+                        border.width: 1
+                        border.color: cardMouse.containsMouse ? Theme.borderGold : Theme.borderSoft
+
+                        Rectangle {
+                            anchors.fill: parent
+                            visible: shelfCoverImg.status !== Image.Ready
+                            gradient: Gradient {
+                                GradientStop { position: 0.0; color: "#2A2110" }
+                                GradientStop { position: 1.0; color: "#101219" }
+                            }
+                            Text {
+                                anchors.centerIn: parent
+                                text: "\u266B"
+                                font.pixelSize: 32
+                                color: Theme.goldBright
+                            }
+                        }
+
+                        Image {
+                            id: shelfCoverImg
+                            anchors.fill: parent
+                            source: modelData.cover ? App.thumbSource(modelData.cover) : ""
+                            fillMode: Image.PreserveAspectCrop
+                            asynchronous: true
+                        }
+
+                        Rectangle {
+                            visible: cardMouse.containsMouse && (eShelf.kind === "song" || eShelf.kind === "mix")
+                            width: 34
+                            height: 34
+                            radius: 17
+                            anchors.right: parent.right
+                            anchors.bottom: parent.bottom
+                            anchors.margins: 8
+                            gradient: Gradient {
+                                GradientStop { position: 0.0; color: Theme.ctaStart }
+                                GradientStop { position: 1.0; color: Theme.ctaEnd }
+                            }
+                            Text {
+                                anchors.centerIn: parent
+                                text: "\u25B6"
+                                font.pixelSize: 12
+                                color: Theme.ctaInk
+                            }
+                            MouseArea {
+                                anchors.fill: parent
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: {
+                                    if (eShelf.kind === "mix" && modelData.songs && modelData.songs.length > 0) {
+                                        controller.playSong(modelData.songs[0], modelData.songs, 0, 0.0);
+                                    } else {
+                                        controller.playSong(modelData, eShelf.items, index, 0.0);
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Text {
+                        Layout.fillWidth: true
+                        text: modelData.name || modelData.title || ""
+                        font.family: Theme.fontSans
+                        font.pixelSize: 12
+                        font.weight: Font.Bold
+                        color: Theme.text
+                        elide: Text.ElideRight
+                    }
+
+                    Text {
+                        Layout.fillWidth: true
+                        text: modelData.artist || modelData.subtitle || modelData.language || ""
+                        font.family: Theme.fontSans
+                        font.pixelSize: 11
+                        color: Theme.muted
+                        elide: Text.ElideRight
+                    }
+                }
+            }
+        }
+    }
+
+    // Track Right-Click & "..." Context Menu
+    Menu {
+        id: trackMenu
+        background: GlassPanel {
+            strong: true
+            accentRim: true
+            panelRadius: 14
+        }
+        MenuItem {
+            text: "Play Now"
+            onTriggered: controller.playSong(musicPage.contextSong)
+        }
+        MenuItem {
+            text: "Play Next"
+            onTriggered: controller.addToQueue(musicPage.contextSong, true)
+        }
+        MenuItem {
+            text: "Add to Queue"
+            onTriggered: controller.addToQueue(musicPage.contextSong, false)
+        }
+        MenuItem {
+            text: "Start Song Radio"
+            onTriggered: controller.startRadioFromSong(musicPage.contextSong)
+        }
+        MenuItem {
+            text: "Save to Playlist..."
+            onTriggered: {
+                musicPage.playlistTargetSong = musicPage.contextSong;
+                savePlaylistPopup.open();
+            }
+        }
+        MenuItem {
+            enabled: !!(musicPage.contextSong && musicPage.contextSong.primary_artist_id)
+            text: "Go to Artist"
+            onTriggered: controller.openArtist(musicPage.contextSong.primary_artist_id)
+        }
+        MenuItem {
+            enabled: !!(musicPage.contextSong && musicPage.contextSong.album_id)
+            text: "Go to Album"
+            onTriggered: controller.openAlbum(musicPage.contextSong.album_id)
+        }
+        MenuItem {
+            readonly property bool dl: !!(controller && musicPage.contextSong.id && controller.isSongDownloaded(musicPage.contextSong.id))
+            text: dl ? "Remove Offline Download" : "Download for Offline"
+            onTriggered: {
+                if (dl) controller.removeOfflineSong(musicPage.contextSong.id);
+                else controller.downloadSongOffline(musicPage.contextSong);
+            }
+        }
+        MenuItem {
+            text: "Mute Song in Radio"
+            onTriggered: controller.blockEntity("song", musicPage.contextSong.id, musicPage.contextSong.name || "Track")
+        }
+        MenuItem {
+            enabled: !!(musicPage.contextSong && musicPage.contextSong.primary_artist_id)
+            text: "Mute Artist in Radio"
+            onTriggered: controller.blockEntity("artist", musicPage.contextSong.primary_artist_id, musicPage.contextSong.artist || "Artist")
+        }
+    }
+
+    Popup {
+        id: savePlaylistPopup
+        anchors.centerIn: parent
+        width: 320
+        height: Math.min(340, Math.max(150, (controller ? controller.playlists.length : 0) * 42 + 100))
+        modal: true
+        focus: true
+        background: GlassPanel {
+            strong: true
+            accentRim: true
+            panelRadius: 18
+        }
+        contentItem: ColumnLayout {
+            spacing: 10
+            Text {
+                text: "Save \"" + (musicPage.playlistTargetSong.name || "Track") + "\" to Playlist"
+                font.family: Theme.fontSans
+                font.pixelSize: 13
+                font.weight: Font.Bold
+                color: Theme.goldBright
+                elide: Text.ElideRight
+                Layout.fillWidth: true
+            }
+            ListView {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                clip: true
+                model: controller ? controller.playlists : []
+                delegate: Rectangle {
+                    width: ListView.view.width
+                    height: 38
+                    radius: 10
+                    color: plAddHover.containsMouse ? Theme.glassHover : Theme.glass
+                    Text {
+                        anchors.verticalCenter: parent.verticalCenter
+                        anchors.left: parent.left
+                        anchors.leftMargin: 12
+                        text: modelData.name || "Playlist"
+                        font.family: Theme.fontSans
+                        font.pixelSize: 12
+                        color: Theme.text
+                    }
+                    MouseArea {
+                        id: plAddHover
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: {
+                            controller.addSongToPlaylist(modelData.id, musicPage.playlistTargetSong);
+                            savePlaylistPopup.close();
+                        }
+                    }
+                }
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                GoldButton {
+                    text: "+ New Playlist"
+                    variant: "glass"
+                    compact: true
+                    onClicked: {
+                        savePlaylistPopup.close();
+                        musicPage.createPlaylistOpen = true;
+                    }
+                }
+                Item { Layout.fillWidth: true }
+                GoldButton {
+                    text: "Close"
+                    variant: "glass"
+                    compact: true
+                    onClicked: savePlaylistPopup.close()
+                }
+            }
+        }
+    }
+
+    Popup {
+        id: createPlaylistModal
+        visible: musicPage.createPlaylistOpen
+        anchors.centerIn: parent
+        width: 360
+        height: 190
+        modal: true
+        focus: true
+        onClosed: musicPage.createPlaylistOpen = false
+        background: GlassPanel {
+            strong: true
+            accentRim: true
+            panelRadius: 18
+        }
+        contentItem: ColumnLayout {
+            spacing: 10
+            Text {
+                text: "Create Personal Playlist"
+                font.family: Theme.fontSans
+                font.pixelSize: 15
+                font.weight: Font.Black
+                color: Theme.text
+            }
+            TextField {
+                id: newPlNameField
+                Layout.fillWidth: true
+                placeholderText: "Playlist name..."
+                color: Theme.text
+                font.family: Theme.fontSans
+                font.pixelSize: 13
+                background: Rectangle {
+                    radius: 10
+                    color: Theme.glass
+                    border.width: 1
+                    border.color: Theme.borderGold
+                }
+            }
+            TextField {
+                id: newPlDescField
+                Layout.fillWidth: true
+                placeholderText: "Description (optional)..."
+                color: Theme.text
+                font.family: Theme.fontSans
+                font.pixelSize: 12
+                background: Rectangle {
+                    radius: 10
+                    color: Theme.glass
+                    border.width: 1
+                    border.color: Theme.borderSoft
+                }
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                Item { Layout.fillWidth: true }
+                GoldButton {
+                    text: "Cancel"
+                    variant: "glass"
+                    compact: true
+                    onClicked: musicPage.createPlaylistOpen = false
+                }
+                GoldButton {
+                    text: "Create"
+                    variant: "gold"
+                    compact: true
+                    onClicked: {
+                        if (newPlNameField.text.trim().length > 0) {
+                            controller.createPlaylist(newPlNameField.text.trim(), newPlDescField.text.trim());
+                            newPlNameField.text = "";
+                            newPlDescField.text = "";
+                            musicPage.createPlaylistOpen = false;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    ScrollView {
+        id: musicScroll
+        anchors.fill: parent
+        contentWidth: availableWidth
+        contentHeight: musicCol.implicitHeight + 28
+        clip: true
+        ScrollBar.vertical.policy: ScrollBar.AsNeeded
+
+        ColumnLayout {
+            id: musicCol
+            width: Math.max(340, musicScroll.availableWidth - 48)
+            x: 24
+            spacing: 20
+
+            Item { Layout.preferredHeight: 6 }
+
+            // Sticky Studio Header + Sub-Nav + Inline Search
+            GlassPanel {
+                Layout.fillWidth: true
+                Layout.preferredHeight: 64
+                panelRadius: 18
+                strong: true
+                accentRim: true
+
+                RowLayout {
+                    anchors.fill: parent
+                    anchors.leftMargin: 14
+                    anchors.rightMargin: 14
+                    spacing: 10
+
+                    GoldButton {
+                        visible: !!(controller && controller.detailType)
+                        text: "\u2190 Back"
+                        variant: "glass"
+                        compact: true
+                        onClicked: controller.clearDetail()
+                    }
+
+                    Text {
+                        text: "Aurora Music"
+                        font.family: Theme.fontSans
+                        font.pixelSize: 18
+                        font.weight: Font.Black
+                        color: Theme.text
+                    }
+
+                    Row {
+                        spacing: 6
+                        Repeater {
+                            model: [
+                                { idx: 0, label: "Home" },
+                                { idx: 1, label: "Explore" },
+                                { idx: 2, label: "Search" },
+                                { idx: 3, label: "Library" },
+                                { idx: 4, label: "Insights" }
+                            ]
+                            delegate: GoldButton {
+                                text: modelData.label
+                                variant: (controller && !controller.detailType && musicPage.activeTab === modelData.idx) ? "gold" : "glass"
+                                compact: true
+                                onClicked: {
+                                    controller.clearDetail();
+                                    musicPage.activeTab = modelData.idx;
+                                    if (modelData.idx === 3) controller.loadLibrary();
+                                    else if (modelData.idx === 4) controller.loadAnalytics(30);
+                                }
+                            }
+                        }
+                    }
+
+                    Item { Layout.fillWidth: true }
+
+                    Rectangle {
+                        Layout.preferredWidth: Math.min(280, Math.max(180, musicCol.width * 0.28))
+                        Layout.preferredHeight: 36
+                        radius: 18
+                        color: Theme.glass
+                        border.width: 1
+                        border.color: musicSearchInput.activeFocus ? Theme.borderGold : Theme.borderSoft
+
+                        RowLayout {
+                            anchors.fill: parent
+                            anchors.leftMargin: 12
+                            anchors.rightMargin: 10
+                            spacing: 6
+
+                            Text {
+                                text: "\u2315"
+                                font.pixelSize: 14
+                                color: Theme.muted
+                            }
+
+                            TextField {
+                                id: musicSearchInput
+                                Layout.fillWidth: true
+                                placeholderText: "Search songs, artists, albums..."
+                                color: Theme.text
+                                font.family: Theme.fontSans
+                                font.pixelSize: 12
+                                background: Item {}
+                                onAccepted: {
+                                    if (text.trim().length > 0) {
+                                        controller.clearDetail();
+                                        musicPage.activeTab = 2;
+                                        controller.search(text.trim(), true);
+                                    }
+                                }
+                            }
+
+                            Text {
+                                visible: musicSearchInput.text.length > 0
+                                text: "\u2715"
+                                font.pixelSize: 11
+                                color: Theme.muted
+                                MouseArea {
+                                    anchors.fill: parent
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: {
+                                        musicSearchInput.text = "";
+                                        controller.clearSearch();
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    GoldButton {
+                        text: controller && controller.homeLoading ? "Sync..." : "\u21BB"
+                        variant: "glass"
+                        compact: true
+                        onClicked: {
+                            controller.loadHome(true);
+                            controller.loadLibrary();
+                        }
+                    }
+                }
+            }
+
+            // DETAIL SUB-VIEW (Album / Artist / Playlist / User Playlist / Daily Mix)
+            ColumnLayout {
+                visible: !!(controller && controller.detailType)
+                Layout.fillWidth: true
+                spacing: 18
+
+                BusyIndicator {
+                    visible: controller && controller.detailLoading
+                    running: visible
+                    Layout.alignment: Qt.AlignHCenter
+                }
+
+                GlassPanel {
+                    visible: controller && !controller.detailLoading && !!(controller.detailData && controller.detailData.name)
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 176
+                    panelRadius: 22
+                    strong: true
+                    accentRim: true
+
+                    RowLayout {
+                        anchors.fill: parent
+                        anchors.margins: 20
+                        spacing: 20
+
+                        Rectangle {
+                            width: 136
+                            height: 136
+                            radius: (controller && controller.detailType === "artist") ? 68 : 16
+                            clip: true
+                            color: Theme.glassStrong
+                            border.width: 1
+                            border.color: Theme.borderGold
+                            Image {
+                                anchors.fill: parent
+                                source: (controller && controller.detailData.cover) ? App.thumbSource(controller.detailData.cover) : ""
+                                fillMode: Image.PreserveAspectCrop
+                                asynchronous: true
+                            }
+                        }
+
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 6
+
+                            Text {
+                                text: (controller ? controller.detailType : "").replace("_", " ").toUpperCase()
+                                font.family: Theme.fontMono
+                                font.pixelSize: 10
+                                font.weight: Font.Bold
+                                font.letterSpacing: 1.0
+                                color: Theme.goldBright
+                            }
+
+                            Text {
+                                Layout.fillWidth: true
+                                text: controller && controller.detailData.name ? controller.detailData.name : ""
+                                font.family: Theme.fontSans
+                                font.pixelSize: 24
+                                font.weight: Font.Black
+                                color: Theme.text
+                                elide: Text.ElideRight
+                            }
+
+                            Text {
+                                Layout.fillWidth: true
+                                text: {
+                                    var d = controller ? controller.detailData : {};
+                                    if (d.subtitle) return d.subtitle;
+                                    if (d.description) return d.description;
+                                    if (d.fan_count) return d.fan_count + " listeners";
+                                    if (d.year) return String(d.year) + (d.language ? " \u2022 " + d.language : "");
+                                    return d.language || "";
+                                }
+                                font.family: Theme.fontSans
+                                font.pixelSize: 12
+                                color: Theme.textSub
+                                elide: Text.ElideRight
+                            }
+
+                            RowLayout {
+                                spacing: 10
+                                GoldButton {
+                                    readonly property var tracks: {
+                                        var d = controller ? controller.detailData : {};
+                                        return (controller && controller.detailType === "artist") ? (d.top_songs || []) : (d.songs || []);
+                                    }
+                                    enabledBtn: tracks.length > 0
+                                    text: "\u25B6 Play All"
+                                    variant: "gold"
+                                    compact: true
+                                    onClicked: {
+                                        if (tracks.length > 0) controller.playSong(tracks[0], tracks, 0, 0.0);
+                                    }
+                                }
+                                GoldButton {
+                                    visible: controller && controller.detailType === "artist"
+                                    text: (controller && controller.detailData.is_following) ? "\u2713 Following" : "+ Follow"
+                                    variant: (controller && controller.detailData.is_following) ? "gold" : "glass"
+                                    compact: true
+                                    onClicked: controller.toggleFollowArtist(controller.detailData.id, controller.detailData.name, controller.detailData.cover || "")
+                                }
+                                GoldButton {
+                                    visible: controller && controller.detailType === "user_playlist"
+                                    text: "Delete Playlist"
+                                    variant: "danger"
+                                    compact: true
+                                    onClicked: controller.deletePlaylist(controller.detailData.id)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 6
+                    readonly property var detailSongs: {
+                        var d = controller ? controller.detailData : {};
+                        return (controller && controller.detailType === "artist") ? (d.top_songs || []) : (d.songs || []);
+                    }
+                    Repeater {
+                        model: parent.detailSongs
+                        delegate: SongRow {
+                            Layout.fillWidth: true
+                            song: modelData
+                            listContext: parent.detailSongs
+                            rowIndex: index
+                            showRemoveFromPlaylist: controller && controller.detailType === "user_playlist"
+                            playlistIdForRemove: controller && controller.detailData ? (controller.detailData.id || 0) : 0
+                        }
+                    }
+                }
+
+                EntityShelf {
+                    visible: controller && controller.detailType === "artist"
+                    heading: "Top Albums"
+                    kind: "album"
+                    items: (controller && controller.detailData.top_albums) ? controller.detailData.top_albums : []
+                }
+            }
+
+            // TAB 0: HOME
+            ColumnLayout {
+                visible: controller && !controller.detailType && musicPage.activeTab === 0
+                Layout.fillWidth: true
+                spacing: 22
+
+                GlassPanel {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 112
+                    panelRadius: 20
+                    strong: true
+                    accentRim: true
+
+                    RowLayout {
+                        anchors.fill: parent
+                        anchors.margins: 20
+                        spacing: 16
+
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 4
+                            Text {
+                                text: (controller && controller.homeData.greeting) ? controller.homeData.greeting : "Aurora Music Studio"
+                                font.family: Theme.fontSans
+                                font.pixelSize: 22
+                                font.weight: Font.Black
+                                color: Theme.text
+                            }
+                            Text {
+                                text: controller && controller.hasTrack
+                                      ? ((controller.playing ? "Playing now: " : "Saved session ready: ") + controller.currentTrack.name + " \u2014 " + controller.currentTrack.artist)
+                                      : "320kbps AAC, lossless local proxy failover, 10-band libmpv EQ & synced lyrics."
+                                font.family: Theme.fontSans
+                                font.pixelSize: 12
+                                color: Theme.textSub
+                                elide: Text.ElideRight
+                                Layout.fillWidth: true
+                            }
+                        }
+
+                        GoldButton {
+                            visible: controller && controller.hasTrack
+                            text: controller && controller.playing ? "\u25B6 Open Stage" : "\u25B6 Resume Track"
+                            variant: "gold"
+                            onClicked: {
+                                if (!controller.playing) controller.togglePlayPause();
+                                else controller.expandedStage = true;
+                            }
+                        }
+
+                        GoldButton {
+                            visible: controller && !controller.hasTrack && controller.homeData.trending && controller.homeData.trending.length > 0
+                            text: "\u25B6 Play Trending Mix"
+                            variant: "gold"
+                            onClicked: controller.playSong(controller.homeData.trending[0], controller.homeData.trending, 0, 0.0)
+                        }
+                    }
+                }
+
+                EntityShelf {
+                    heading: "Jump Back In"
+                    kind: "song"
+                    items: (controller && controller.homeData.jump_back_in) ? controller.homeData.jump_back_in : []
+                }
+
+                EntityShelf {
+                    heading: "Daily Mixes For You"
+                    kind: "mix"
+                    items: (controller && controller.homeData.daily_mixes) ? controller.homeData.daily_mixes : []
+                }
+
+                ColumnLayout {
+                    readonly property var trendingList: (controller && controller.homeData.trending) ? controller.homeData.trending : []
+                    visible: trendingList.length > 0
+                    Layout.fillWidth: true
+                    spacing: 8
+                    Text {
+                        text: "Trending Songs"
+                        font.family: Theme.fontSans
+                        font.pixelSize: 18
+                        font.weight: Font.Black
+                        color: Theme.text
+                    }
+                    Repeater {
+                        model: parent.trendingList.slice(0, 10)
+                        delegate: SongRow {
+                            Layout.fillWidth: true
+                            song: modelData
+                            listContext: parent.trendingList
+                            rowIndex: index
+                        }
+                    }
+                }
+
+                EntityShelf {
+                    heading: "Top Charts"
+                    kind: "playlist"
+                    items: (controller && controller.homeData.charts) ? controller.homeData.charts : []
+                }
+
+                EntityShelf {
+                    heading: "Featured Playlists"
+                    kind: "playlist"
+                    items: (controller && controller.homeData.playlists) ? controller.homeData.playlists : []
+                }
+
+                EntityShelf {
+                    heading: "New Albums"
+                    kind: "album"
+                    items: (controller && controller.homeData.albums) ? controller.homeData.albums : []
+                }
+            }
+
+            // TAB 1: EXPLORE MOODS & EDITORIAL
+            ColumnLayout {
+                visible: controller && !controller.detailType && musicPage.activeTab === 1
+                Layout.fillWidth: true
+                spacing: 20
+
+                Text {
+                    text: "Explore by Vibe & Language"
+                    font.family: Theme.fontSans
+                    font.pixelSize: 20
+                    font.weight: Font.Black
+                    color: Theme.text
+                }
+
+                Flow {
+                    Layout.fillWidth: true
+                    spacing: 12
+                    Repeater {
+                        model: [
+                            { title: "Lo-Fi Chill", sub: "Study & late night", q: "lofi chill acoustic" },
+                            { title: "Workout Energy", sub: "High-BPM anthems", q: "workout gym hits" },
+                            { title: "Malayalam Hits", sub: "Trending Mollywood", q: "malayalam latest hits" },
+                            { title: "Hindi Romantic", sub: "Timeless melodies", q: "hindi romantic best" },
+                            { title: "Tamil Mass Beats", sub: "Kollywood chartbusters", q: "tamil super hits" },
+                            { title: "90s Gold Nostalgia", sub: "Classic retro gold", q: "90s hindi evergreen" },
+                            { title: "Indie India", sub: "Acoustic & fresh voices", q: "indie india acoustic" },
+                            { title: "Instrumental", sub: "Pure piano & guitar", q: "instrumental piano relaxing" }
+                        ]
+                        delegate: GlassPanel {
+                            width: Math.max(190, (musicCol.width - 36) / 4)
+                            height: 78
+                            panelRadius: 16
+                            highlighted: moodHover.containsMouse
+                            accentRim: moodHover.containsMouse
+                            MouseArea {
+                                id: moodHover
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: musicPage.runMoodQuery(modelData.title, modelData.q)
+                            }
+                            ColumnLayout {
+                                anchors.fill: parent
+                                anchors.margins: 14
+                                spacing: 2
+                                Text {
+                                    text: modelData.title
+                                    font.family: Theme.fontSans
+                                    font.pixelSize: 14
+                                    font.weight: Font.Bold
+                                    color: moodHover.containsMouse ? Theme.goldBright : Theme.text
+                                }
+                                Text {
+                                    text: modelData.sub
+                                    font.family: Theme.fontSans
+                                    font.pixelSize: 11
+                                    color: Theme.muted
+                                }
+                            }
+                        }
+                    }
+                }
+
+                EntityShelf {
+                    heading: "Curated Charts"
+                    kind: "playlist"
+                    items: (controller && controller.homeData.charts) ? controller.homeData.charts : []
+                }
+
+                EntityShelf {
+                    heading: "Editorial Playlists"
+                    kind: "playlist"
+                    items: (controller && controller.homeData.playlists) ? controller.homeData.playlists : []
+                }
+            }
+
+            // TAB 2: SEARCH
+            ColumnLayout {
+                visible: controller && !controller.detailType && musicPage.activeTab === 2
+                Layout.fillWidth: true
+                spacing: 18
+
+                RowLayout {
+                    visible: controller && controller.searchHistory.length > 0
+                    Layout.fillWidth: true
+                    spacing: 8
+                    Text {
+                        text: "RECENT SEARCHES"
+                        font.family: Theme.fontMono
+                        font.pixelSize: 10
+                        font.weight: Font.Bold
+                        color: Theme.goldBright
+                    }
+                    Flow {
+                        Layout.fillWidth: true
+                        spacing: 6
+                        Repeater {
+                            model: controller ? controller.searchHistory : []
+                            delegate: Rectangle {
+                                height: 28
+                                width: sChipRow.implicitWidth + 18
+                                radius: 14
+                                color: Theme.glass
+                                border.width: 1
+                                border.color: Theme.borderSoft
+                                Row {
+                                    id: sChipRow
+                                    anchors.centerIn: parent
+                                    spacing: 6
+                                    Text {
+                                        text: modelData
+                                        font.family: Theme.fontSans
+                                        font.pixelSize: 11
+                                        color: Theme.textSub
+                                        MouseArea {
+                                            anchors.fill: parent
+                                            cursorShape: Qt.PointingHandCursor
+                                            onClicked: {
+                                                musicSearchInput.text = modelData;
+                                                controller.search(modelData, false);
+                                            }
+                                        }
+                                    }
+                                    Text {
+                                        text: "\u2715"
+                                        font.pixelSize: 10
+                                        color: Theme.muted
+                                        MouseArea {
+                                            anchors.fill: parent
+                                            cursorShape: Qt.PointingHandCursor
+                                            onClicked: controller.deleteSearchHistoryQuery(modelData)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                BusyIndicator {
+                    visible: controller && controller.searchLoading
+                    running: visible
+                    Layout.alignment: Qt.AlignHCenter
+                }
+
+                Text {
+                    visible: controller && !controller.searchLoading && !controller.searchQuery
+                    text: "Type any song, artist, album or film soundtrack in the search bar above."
+                    font.family: Theme.fontSans
+                    font.pixelSize: 13
+                    color: Theme.muted
+                }
+
+                ColumnLayout {
+                    readonly property var srSongs: (controller && controller.searchResults.songs) ? controller.searchResults.songs : []
+                    visible: srSongs.length > 0
+                    Layout.fillWidth: true
+                    spacing: 8
+                    Text {
+                        text: "Songs"
+                        font.family: Theme.fontSans
+                        font.pixelSize: 17
+                        font.weight: Font.Black
+                        color: Theme.text
+                    }
+                    Repeater {
+                        model: parent.srSongs
+                        delegate: SongRow {
+                            Layout.fillWidth: true
+                            song: modelData
+                            listContext: parent.srSongs
+                            rowIndex: index
+                        }
+                    }
+                }
+
+                EntityShelf {
+                    heading: "Artists"
+                    kind: "artist"
+                    items: (controller && controller.searchResults.artists) ? controller.searchResults.artists : []
+                }
+
+                EntityShelf {
+                    heading: "Albums"
+                    kind: "album"
+                    items: (controller && controller.searchResults.albums) ? controller.searchResults.albums : []
+                }
+
+                EntityShelf {
+                    heading: "Playlists"
+                    kind: "playlist"
+                    items: (controller && controller.searchResults.playlists) ? controller.searchResults.playlists : []
+                }
+            }
+
+            // TAB 3: LIBRARY
+            ColumnLayout {
+                visible: controller && !controller.detailType && musicPage.activeTab === 3
+                Layout.fillWidth: true
+                spacing: 16
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 8
+
+                    Repeater {
+                        model: [
+                            { idx: 0, label: "Playlists (" + (controller ? controller.playlists.length : 0) + ")" },
+                            { idx: 1, label: "Liked (" + (controller ? controller.likes.length : 0) + ")" },
+                            { idx: 2, label: "History (" + (controller ? controller.history.length : 0) + ")" },
+                            { idx: 3, label: "Offline (" + (controller ? controller.offlineCount : 0) + ")" },
+                            { idx: 4, label: "Following (" + (controller ? controller.following.length : 0) + ")" },
+                            { idx: 5, label: "Muted (" + (controller ? controller.blocked.length : 0) + ")" }
+                        ]
+                        delegate: GoldButton {
+                            text: modelData.label
+                            variant: musicPage.libraryFilter === modelData.idx ? "gold" : "glass"
+                            compact: true
+                            onClicked: musicPage.libraryFilter = modelData.idx
+                        }
+                    }
+
+                    Item { Layout.fillWidth: true }
+
+                    GoldButton {
+                        text: "+ New Playlist"
+                        variant: "gold"
+                        compact: true
+                        onClicked: musicPage.createPlaylistOpen = true
+                    }
+                }
+
+                // 0: User Playlists
+                Flow {
+                    visible: musicPage.libraryFilter === 0
+                    Layout.fillWidth: true
+                    spacing: 14
+                    Repeater {
+                        model: controller ? controller.playlists : []
+                        delegate: GlassPanel {
+                            width: 196
+                            height: 210
+                            panelRadius: 16
+                            highlighted: uplHover.containsMouse
+                            accentRim: uplHover.containsMouse
+                            MouseArea {
+                                id: uplHover
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: controller.openUserPlaylist(modelData.id)
+                            }
+                            ColumnLayout {
+                                anchors.fill: parent
+                                anchors.margins: 12
+                                spacing: 8
+                                Rectangle {
+                                    Layout.fillWidth: true
+                                    Layout.preferredHeight: 136
+                                    radius: 12
+                                    clip: true
+                                    color: Theme.glassStrong
+                                    Image {
+                                        anchors.fill: parent
+                                        source: modelData.cover ? App.thumbSource(modelData.cover) : ""
+                                        fillMode: Image.PreserveAspectCrop
+                                        asynchronous: true
+                                    }
+                                    Text {
+                                        visible: !modelData.cover
+                                        anchors.centerIn: parent
+                                        text: "\u266B"
+                                        font.pixelSize: 36
+                                        color: Theme.goldBright
+                                    }
+                                }
+                                Text {
+                                    Layout.fillWidth: true
+                                    text: modelData.name || "Playlist"
+                                    font.family: Theme.fontSans
+                                    font.pixelSize: 13
+                                    font.weight: Font.Bold
+                                    color: Theme.text
+                                    elide: Text.ElideRight
+                                }
+                                Text {
+                                    text: (modelData.song_count || 0) + " songs"
+                                    font.family: Theme.fontMono
+                                    font.pixelSize: 10
+                                    color: Theme.muted
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 1: Liked Songs
+                ColumnLayout {
+                    visible: musicPage.libraryFilter === 1
+                    Layout.fillWidth: true
+                    spacing: 6
+                    Repeater {
+                        model: controller ? controller.likes : []
+                        delegate: SongRow {
+                            Layout.fillWidth: true
+                            song: modelData
+                            listContext: controller ? controller.likes : []
+                            rowIndex: index
+                        }
+                    }
+                }
+
+                // 2: History
+                ColumnLayout {
+                    visible: musicPage.libraryFilter === 2
+                    Layout.fillWidth: true
+                    spacing: 6
+                    Repeater {
+                        model: controller ? controller.history : []
+                        delegate: SongRow {
+                            Layout.fillWidth: true
+                            song: modelData
+                            listContext: controller ? controller.history : []
+                            rowIndex: index
+                        }
+                    }
+                }
+
+                // 3: Offline Cached Music
+                ColumnLayout {
+                    visible: musicPage.libraryFilter === 3
+                    Layout.fillWidth: true
+                    spacing: 6
+                    Text {
+                        visible: !controller || controller.offlineTracks.length === 0
+                        text: "No offline cached tracks yet. Right-click or click ••• on any track to save it offline."
+                        font.family: Theme.fontSans
+                        font.pixelSize: 13
+                        color: Theme.muted
+                    }
+                    Repeater {
+                        model: controller ? controller.offlineTracks : []
+                        delegate: SongRow {
+                            Layout.fillWidth: true
+                            song: modelData
+                            listContext: controller ? controller.offlineTracks : []
+                            rowIndex: index
+                        }
+                    }
+                }
+
+                // 4: Following Artists
+                Flow {
+                    visible: musicPage.libraryFilter === 4
+                    Layout.fillWidth: true
+                    spacing: 12
+                    Repeater {
+                        model: controller ? controller.following : []
+                        delegate: GlassPanel {
+                            width: 170
+                            height: 184
+                            panelRadius: 16
+                            highlighted: fHover.containsMouse
+                            MouseArea {
+                                id: fHover
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: controller.openArtist(modelData.artist_id)
+                            }
+                            ColumnLayout {
+                                anchors.fill: parent
+                                anchors.margins: 12
+                                spacing: 8
+                                Rectangle {
+                                    Layout.alignment: Qt.AlignHCenter
+                                    width: 112
+                                    height: 112
+                                    radius: 56
+                                    clip: true
+                                    color: Theme.glassStrong
+                                    Image {
+                                        anchors.fill: parent
+                                        source: modelData.image_url ? App.thumbSource(modelData.image_url) : ""
+                                        fillMode: Image.PreserveAspectCrop
+                                        asynchronous: true
+                                    }
+                                }
+                                Text {
+                                    Layout.fillWidth: true
+                                    horizontalAlignment: Text.AlignHCenter
+                                    text: modelData.artist_name || ""
+                                    font.family: Theme.fontSans
+                                    font.pixelSize: 12
+                                    font.weight: Font.Bold
+                                    color: Theme.text
+                                    elide: Text.ElideRight
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 5: Blocked Items
+                ColumnLayout {
+                    visible: musicPage.libraryFilter === 5
+                    Layout.fillWidth: true
+                    spacing: 8
+                    Repeater {
+                        model: controller ? controller.blocked : []
+                        delegate: GlassPanel {
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: 50
+                            panelRadius: 12
+                            lightweight: true
+                            RowLayout {
+                                anchors.fill: parent
+                                anchors.leftMargin: 14
+                                anchors.rightMargin: 14
+                                Text {
+                                    text: (modelData.entity_type || "").toUpperCase()
+                                    font.family: Theme.fontMono
+                                    font.pixelSize: 10
+                                    font.weight: Font.Bold
+                                    color: Theme.goldBright
+                                }
+                                Text {
+                                    Layout.fillWidth: true
+                                    text: modelData.label || modelData.entity_id || ""
+                                    font.family: Theme.fontSans
+                                    font.pixelSize: 13
+                                    color: Theme.text
+                                }
+                                GoldButton {
+                                    text: "Unmute"
+                                    variant: "glass"
+                                    compact: true
+                                    onClicked: controller.unblockEntity(modelData.entity_type, modelData.entity_id)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // TAB 4: INSIGHTS & ANALYTICS
+            ColumnLayout {
+                visible: controller && !controller.detailType && musicPage.activeTab === 4
+                Layout.fillWidth: true
+                spacing: 18
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    Text {
+                        text: "Listening Insights"
+                        font.family: Theme.fontSans
+                        font.pixelSize: 20
+                        font.weight: Font.Black
+                        color: Theme.text
+                    }
+                    Item { Layout.fillWidth: true }
+                    Repeater {
+                        model: [7, 30, 90]
+                        delegate: GoldButton {
+                            text: modelData + "d"
+                            variant: "glass"
+                            compact: true
+                            onClicked: controller.loadAnalytics(modelData)
+                        }
+                    }
+                }
+
+                GridLayout {
+                    Layout.fillWidth: true
+                    columns: 4
+                    columnSpacing: 14
+                    rowSpacing: 14
+
+                    Repeater {
+                        model: [
+                            { label: "Total Plays", val: controller && controller.analytics.total_plays ? controller.analytics.total_plays : 0 },
+                            { label: "Completed", val: controller && controller.analytics.total_completed ? controller.analytics.total_completed : 0 },
+                            { label: "Liked Songs", val: controller && controller.analytics.total_likes ? controller.analytics.total_likes : 0 },
+                            { label: "Minutes Listened", val: controller && controller.analytics.listening_minutes ? controller.analytics.listening_minutes : 0 }
+                        ]
+                        delegate: GlassPanel {
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: 88
+                            panelRadius: 16
+                            strong: true
+                            ColumnLayout {
+                                anchors.fill: parent
+                                anchors.margins: 14
+                                spacing: 4
+                                Text {
+                                    text: modelData.label.toUpperCase()
+                                    font.family: Theme.fontMono
+                                    font.pixelSize: 10
+                                    font.weight: Font.Bold
+                                    color: Theme.muted
+                                }
+                                Text {
+                                    text: String(modelData.val)
+                                    font.family: Theme.fontSans
+                                    font.pixelSize: 24
+                                    font.weight: Font.Black
+                                    color: Theme.goldBright
+                                }
+                            }
+                        }
+                    }
+                }
+
+                GlassPanel {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: Math.max(120, ((controller && controller.analytics.top_artists) ? controller.analytics.top_artists.length : 1) * 34 + 62)
+                    panelRadius: 18
+                    strong: true
+                    ColumnLayout {
+                        anchors.fill: parent
+                        anchors.margins: 16
+                        spacing: 8
+                        Text {
+                            text: "Top Artists"
+                            font.family: Theme.fontSans
+                            font.pixelSize: 15
+                            font.weight: Font.Bold
+                            color: Theme.text
+                        }
+                        Repeater {
+                            model: (controller && controller.analytics.top_artists) ? controller.analytics.top_artists : []
+                            delegate: RowLayout {
+                                Layout.fillWidth: true
+                                Text {
+                                    text: modelData.name || ""
+                                    font.family: Theme.fontSans
+                                    font.pixelSize: 13
+                                    color: Theme.textSub
+                                    Layout.preferredWidth: 180
+                                    elide: Text.ElideRight
+                                }
+                                Rectangle {
+                                    Layout.fillWidth: true
+                                    Layout.preferredHeight: 8
+                                    radius: 4
+                                    color: Theme.borderSoft
+                                    Rectangle {
+                                        readonly property int topMax: (controller && controller.analytics.top_artists && controller.analytics.top_artists.length > 0) ? Math.max(1, controller.analytics.top_artists[0].count || 1) : 1
+                                        width: parent.width * Math.min(1.0, (modelData.count || 0) / topMax)
+                                        height: parent.height
+                                        radius: 4
+                                        color: Theme.gold
+                                    }
+                                }
+                                Text {
+                                    text: String(modelData.count || 0) + " plays"
+                                    font.family: Theme.fontMono
+                                    font.pixelSize: 11
+                                    color: Theme.muted
+                                    Layout.preferredWidth: 70
+                                    horizontalAlignment: Text.AlignRight
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            Item { Layout.preferredHeight: 24 }
+        }
+    }
+
+    SmoothScrollBehavior {
+        anchors.fill: musicScroll
+        target: musicScroll.contentItem
+    }
+}

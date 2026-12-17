@@ -1,9 +1,11 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -118,6 +120,82 @@ func (s *Server) localDesktopPath() string {
 	return filepath.Join(dir, "auroraplay-setup.exe")
 }
 
+func (s *Server) localDesktopMSIPath() string {
+	dir := strings.TrimSpace(s.cfg.GetDataDir())
+	if dir == "" {
+		return ""
+	}
+	return filepath.Join(dir, "auroraplay-setup.msi")
+}
+
+func (s *Server) localDesktopZIPPath() string {
+	dir := strings.TrimSpace(s.cfg.GetDataDir())
+	if dir == "" {
+		return ""
+	}
+	return filepath.Join(dir, "auroraplay-win.zip")
+}
+
+func (s *Server) desktopCompanionsMetaPath() string {
+	dir := strings.TrimSpace(s.cfg.GetDataDir())
+	if dir == "" {
+		return ""
+	}
+	return filepath.Join(dir, "desktop-companions.json")
+}
+
+type desktopCompanionArtifact struct {
+	FileName string `json:"file_name"`
+	Size     int64  `json:"size"`
+	SHA256   string `json:"sha256"`
+}
+
+type desktopCompanionsMeta struct {
+	Version string                    `json:"version"`
+	MSI     *desktopCompanionArtifact `json:"msi,omitempty"`
+	ZIP     *desktopCompanionArtifact `json:"zip,omitempty"`
+}
+
+func (s *Server) loadDesktopCompanions() desktopCompanionsMeta {
+	var out desktopCompanionsMeta
+	p := s.desktopCompanionsMetaPath()
+	if p == "" {
+		return out
+	}
+	raw, err := os.ReadFile(p)
+	if err != nil {
+		return out
+	}
+	_ = json.Unmarshal(raw, &out)
+	return out
+}
+
+func (s *Server) inspectCompanionOnDisk(path string, meta *desktopCompanionArtifact, defaultName string) (config.AppReleaseInfo, bool) {
+	if path == "" {
+		return config.AppReleaseInfo{}, false
+	}
+	fi, err := os.Stat(path)
+	if err != nil || fi.IsDir() || fi.Size() <= 0 {
+		return config.AppReleaseInfo{}, false
+	}
+	rel := s.cfg.GetDesktopReleaseInfo()
+	info := config.AppReleaseInfo{
+		Version:  rel.Version,
+		FileName: defaultName,
+		Size:     fi.Size(),
+	}
+	if meta != nil {
+		if meta.FileName != "" {
+			info.FileName = meta.FileName
+		}
+		if meta.Size > 0 {
+			info.Size = meta.Size
+		}
+		info.SHA256 = meta.SHA256
+	}
+	return info, true
+}
+
 func (s *Server) inspectDesktopAvailability() (config.AppReleaseInfo, bool, os.FileInfo) {
 	rel := s.cfg.GetDesktopReleaseInfo()
 	p := s.localDesktopPath()
@@ -183,6 +261,49 @@ func (s *Server) handleDesktopSetupDownload(w http.ResponseWriter, r *http.Reque
 	})
 }
 
+func (s *Server) handleDesktopMSIDownload(w http.ResponseWriter, r *http.Request) {
+	comp := s.loadDesktopCompanions()
+	rel, ok := s.inspectCompanionOnDisk(s.localDesktopMSIPath(), comp.MSI, "AuroraPlay-Setup.msi")
+	if ok && rel.Version != "" && !strings.EqualFold(rel.Version, "1.0.0") {
+		rel.FileName = tgcrypto.SanitizeFilename(fmt.Sprintf("AuroraPlay-Setup-v%s.msi", rel.Version))
+	}
+	s.serveReleaseBinaryDownload(w, r, releaseBinaryDownloadSpec{
+		localPath:       s.localDesktopMSIPath(),
+		dlName:          rel.FileName,
+		mimeType:        "application/x-msi",
+		rel:             rel,
+		available:       ok,
+		notPublishedMsg: "AuroraPlay Windows MSI installer has not been published yet.",
+		unavailableMsg:  "AuroraPlay Windows MSI installer unavailable.",
+	})
+}
+
+func (s *Server) handleDesktopZIPDownload(w http.ResponseWriter, r *http.Request) {
+	comp := s.loadDesktopCompanions()
+	rel, ok := s.inspectCompanionOnDisk(s.localDesktopZIPPath(), comp.ZIP, "AuroraPlay-win-x64.zip")
+	if ok && rel.Version != "" && !strings.EqualFold(rel.Version, "1.0.0") {
+		rel.FileName = tgcrypto.SanitizeFilename(fmt.Sprintf("AuroraPlay-v%s-win-x64.zip", rel.Version))
+	}
+	s.serveReleaseBinaryDownload(w, r, releaseBinaryDownloadSpec{
+		localPath:       s.localDesktopZIPPath(),
+		dlName:          rel.FileName,
+		mimeType:        "application/zip",
+		rel:             rel,
+		available:       ok,
+		notPublishedMsg: "AuroraPlay Windows Portable ZIP has not been published yet.",
+		unavailableMsg:  "AuroraPlay Windows Portable ZIP unavailable.",
+	})
+}
+
+func (s *Server) handleDesktopPreferredDownload(w http.ResponseWriter, r *http.Request) {
+	comp := s.loadDesktopCompanions()
+	if _, ok := s.inspectCompanionOnDisk(s.localDesktopMSIPath(), comp.MSI, "AuroraPlay-Setup.msi"); ok {
+		s.handleDesktopMSIDownload(w, r)
+		return
+	}
+	s.handleDesktopSetupDownload(w, r)
+}
+
 type publicClientDownloads struct {
 	apkRel         config.AppReleaseInfo
 	apkDLURL       string
@@ -190,6 +311,12 @@ type publicClientDownloads struct {
 	desktopRel     config.AppReleaseInfo
 	desktopDLURL   string
 	desktopSizeTxt string
+	desktopMSIRel  config.AppReleaseInfo
+	desktopMSIURL  string
+	desktopMSISize string
+	desktopZIPRel  config.AppReleaseInfo
+	desktopZIPURL  string
+	desktopZIPSize string
 }
 
 func appendVersionQuery(basePath, ver string) string {
@@ -218,6 +345,21 @@ func (s *Server) resolvePublicClientDownloads() publicClientDownloads {
 			out.desktopSizeTxt = fmt.Sprintf("%.1f MB", float64(dRel.Size)/(1024*1024))
 		}
 	}
+	comp := s.loadDesktopCompanions()
+	if msiRel, hasMSI := s.inspectCompanionOnDisk(s.localDesktopMSIPath(), comp.MSI, "AuroraPlay-Setup.msi"); hasMSI {
+		out.desktopMSIRel = msiRel
+		out.desktopMSIURL = appendVersionQuery("/download/auroraplay-setup.msi", dRel.Version)
+		if msiRel.Size > 0 {
+			out.desktopMSISize = fmt.Sprintf("%.1f MB", float64(msiRel.Size)/(1024*1024))
+		}
+	}
+	if zipRel, hasZIP := s.inspectCompanionOnDisk(s.localDesktopZIPPath(), comp.ZIP, "AuroraPlay-win-x64.zip"); hasZIP {
+		out.desktopZIPRel = zipRel
+		out.desktopZIPURL = appendVersionQuery("/download/auroraplay-win.zip", dRel.Version)
+		if zipRel.Size > 0 {
+			out.desktopZIPSize = fmt.Sprintf("%.1f MB", float64(zipRel.Size)/(1024*1024))
+		}
+	}
 	return out
 }
 
@@ -229,24 +371,29 @@ func (s *Server) handleDownloadsPage(w http.ResponseWriter, r *http.Request) {
 	ready, statusTxt, origin, botUser, tgURL := s.buildPublicBrandingAndBot(r)
 	dl := s.resolvePublicClientDownloads()
 	pageHTML := web.RenderDownloadsHTML(web.DownloadsViewData{
-		BrandName:           s.cfg.GetBrandName(),
-		StatusText:          statusTxt,
-		IsOnline:            ready,
-		MaintenanceMode:     s.cfg.IsMaintenanceMode(),
-		ServerOrigin:        origin,
-		BotUsername:         botUser,
-		TelegramBotURL:      tgURL,
-		AppVersion:          dl.apkRel.Version,
-		APKDownloadURL:      dl.apkDLURL,
-		APKSizeText:         dl.apkSizeTxt,
-		APKSHA256:           dl.apkRel.SHA256,
-		ReleaseNotes:        dl.apkRel.ReleaseNotes,
-		DesktopVersion:      dl.desktopRel.Version,
-		DesktopDownloadURL:  dl.desktopDLURL,
-		DesktopSizeText:     dl.desktopSizeTxt,
-		DesktopSHA256:       dl.desktopRel.SHA256,
-		DesktopReleaseNotes: dl.desktopRel.ReleaseNotes,
-		Year:                time.Now().UTC().Format("2006"),
+		BrandName:             s.cfg.GetBrandName(),
+		StatusText:            statusTxt,
+		IsOnline:              ready,
+		MaintenanceMode:       s.cfg.IsMaintenanceMode(),
+		ServerOrigin:          origin,
+		BotUsername:           botUser,
+		TelegramBotURL:        tgURL,
+		AppVersion:            dl.apkRel.Version,
+		APKDownloadURL:        dl.apkDLURL,
+		APKSizeText:           dl.apkSizeTxt,
+		APKSHA256:             dl.apkRel.SHA256,
+		ReleaseNotes:          dl.apkRel.ReleaseNotes,
+		DesktopVersion:        dl.desktopRel.Version,
+		DesktopDownloadURL:    dl.desktopDLURL,
+		DesktopSizeText:       dl.desktopSizeTxt,
+		DesktopSHA256:         dl.desktopRel.SHA256,
+		DesktopMSIDownloadURL: dl.desktopMSIURL,
+		DesktopMSISizeText:    dl.desktopMSISize,
+		DesktopMSISHA256:      dl.desktopMSIRel.SHA256,
+		DesktopZIPDownloadURL: dl.desktopZIPURL,
+		DesktopZIPSizeText:    dl.desktopZIPSize,
+		DesktopReleaseNotes:   dl.desktopRel.ReleaseNotes,
+		Year:                  time.Now().UTC().Format("2006"),
 	})
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-cache")
@@ -415,12 +562,56 @@ func (s *Server) handleAdminUploadReleaseArtifact(w http.ResponseWriter, r *http
 	var notifyOwners, notifyUsers bool
 	var written int64
 	var fileUploaded bool
+	var msiMeta, zipMeta *desktopCompanionArtifact
+	msiPath := s.localDesktopMSIPath()
+	zipPath := s.localDesktopZIPPath()
 	tmpPath := finalPath + ".tmp"
+	msiTmp := ""
+	zipTmp := ""
 	defer func() {
 		if tmpPath != "" {
 			_ = os.Remove(tmpPath)
 		}
+		if msiTmp != "" {
+			_ = os.Remove(msiTmp)
+		}
+		if zipTmp != "" {
+			_ = os.Remove(zipTmp)
+		}
 	}()
+
+	writeCompanionPart := func(partName string, partReader io.Reader, dstTmp string, expMagic []byte) (*desktopCompanionArtifact, error) {
+		var hdr [4]byte
+		nH, hErr := io.ReadFull(partReader, hdr[:])
+		if hErr != nil && !errors.Is(hErr, io.ErrUnexpectedEOF) {
+			return nil, fmt.Errorf("empty %s file", partName)
+		}
+		if nH < len(expMagic) || !bytes.Equal(hdr[:len(expMagic)], expMagic) {
+			return nil, fmt.Errorf("invalid %s binary signature", partName)
+		}
+		f, fErr := os.OpenFile(dstTmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+		if fErr != nil {
+			return nil, fErr
+		}
+		h := sha256.New()
+		mw := io.MultiWriter(f, h)
+		if _, wErr := mw.Write(hdr[:nH]); wErr != nil {
+			_ = f.Close()
+			return nil, wErr
+		}
+		nB, cErr := io.Copy(mw, partReader)
+		if closeErr := f.Close(); closeErr != nil || cErr != nil {
+			if cErr != nil {
+				return nil, cErr
+			}
+			return nil, closeErr
+		}
+		return &desktopCompanionArtifact{
+			FileName: partName,
+			Size:     int64(nH) + nB,
+			SHA256:   hex.EncodeToString(h.Sum(nil)),
+		}, nil
+	}
 
 	for {
 		part, pErr := mr.NextPart()
@@ -444,6 +635,30 @@ func (s *Server) handleAdminUploadReleaseArtifact(w http.ResponseWriter, r *http
 		case "notify_users":
 			raw, _ := io.ReadAll(io.LimitReader(part, 16))
 			notifyUsers = parseTruthyFormFlag(string(raw))
+		case "msi":
+			if isDesktop && msiPath != "" {
+				msiTmp = msiPath + ".tmp"
+				name := tgcrypto.SanitizeFilename(part.FileName())
+				meta, mErr := writeCompanionPart(name, part, msiTmp, []byte{0xD0, 0xCF, 0x11, 0xE0})
+				if mErr != nil {
+					_ = part.Close()
+					writeJSON(w, http.StatusBadRequest, map[string]any{"error": mErr.Error()})
+					return
+				}
+				msiMeta = meta
+			}
+		case "zip":
+			if isDesktop && zipPath != "" {
+				zipTmp = zipPath + ".tmp"
+				name := tgcrypto.SanitizeFilename(part.FileName())
+				meta, zErr := writeCompanionPart(name, part, zipTmp, []byte{'P', 'K'})
+				if zErr != nil {
+					_ = part.Close()
+					writeJSON(w, http.StatusBadRequest, map[string]any{"error": zErr.Error()})
+					return
+				}
+				zipMeta = meta
+			}
 		case "apk", "setup", "file":
 			if isDesktop && part.FormName() == "apk" {
 				break
@@ -511,6 +726,27 @@ func (s *Server) handleAdminUploadReleaseArtifact(w http.ResponseWriter, r *http
 		return
 	}
 	tmpPath = ""
+	if isDesktop {
+		compMeta := s.loadDesktopCompanions()
+		compMeta.Version = version
+		if msiTmp != "" && msiMeta != nil {
+			if rErr := os.Rename(msiTmp, msiPath); rErr == nil {
+				msiTmp = ""
+				compMeta.MSI = msiMeta
+			}
+		}
+		if zipTmp != "" && zipMeta != nil {
+			if rErr := os.Rename(zipTmp, zipPath); rErr == nil {
+				zipTmp = ""
+				compMeta.ZIP = zipMeta
+			}
+		}
+		if metaPath := s.desktopCompanionsMetaPath(); metaPath != "" && (compMeta.MSI != nil || compMeta.ZIP != nil) {
+			if rawComp, mErr := json.MarshalIndent(compMeta, "", "  "); mErr == nil {
+				_ = os.WriteFile(metaPath, rawComp, 0o644)
+			}
+		}
+	}
 
 	if version == "" {
 		if isDesktop {

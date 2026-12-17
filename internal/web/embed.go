@@ -991,12 +991,17 @@ type DownloadsViewData struct {
 	APKSizeText         string
 	APKSHA256           string
 	ReleaseNotes        string
-	DesktopVersion      string
-	DesktopDownloadURL  string
-	DesktopSizeText     string
-	DesktopSHA256       string
-	DesktopReleaseNotes string
-	Year                string
+	DesktopVersion        string
+	DesktopDownloadURL    string
+	DesktopSizeText       string
+	DesktopSHA256         string
+	DesktopMSIDownloadURL string
+	DesktopMSISizeText    string
+	DesktopMSISHA256      string
+	DesktopZIPDownloadURL string
+	DesktopZIPSizeText    string
+	DesktopReleaseNotes   string
+	Year                  string
 }
 
 // RenderDownloadsHTML renders GET /downloads in AuroraPlay's Warm Ivory & Obsidian liquid-glass aesthetic.
@@ -1021,15 +1026,40 @@ func RenderDownloadsHTML(d DownloadsViewData) string {
 	}
 
 	deskVerMeta := "v" + safeDeskVer
-	if strings.TrimSpace(d.DesktopSizeText) != "" {
+	if strings.TrimSpace(d.DesktopMSISizeText) != "" {
+		deskVerMeta += " &bull; " + html.EscapeString(d.DesktopMSISizeText)
+	} else if strings.TrimSpace(d.DesktopSizeText) != "" {
 		deskVerMeta += " &bull; " + html.EscapeString(d.DesktopSizeText)
 	}
 	desktopVerBadge := `<span class="ver-badge">Pending</span>`
 	desktopDLBtn := `<span class="btn-disabled">Windows Setup Pending</span>`
 	desktopSHAChip := ""
-	if strings.TrimSpace(d.DesktopDownloadURL) != "" {
+	winSHAForJS := strings.TrimSpace(d.DesktopSHA256)
+	if strings.TrimSpace(d.DesktopMSIDownloadURL) != "" {
+		desktopVerBadge = `<span class="ver-badge">` + deskVerMeta + `</span>`
+		desktopDLBtn = `<a class="btn-gold" href="` + html.EscapeString(d.DesktopMSIDownloadURL) + `"><span>Download Windows MSI</span><span>v` + safeDeskVer + `</span></a>`
+		if strings.TrimSpace(d.DesktopZIPDownloadURL) != "" {
+			zipLbl := "Portable ZIP"
+			if strings.TrimSpace(d.DesktopZIPSizeText) != "" {
+				zipLbl += " (" + html.EscapeString(d.DesktopZIPSizeText) + ")"
+			}
+			desktopDLBtn += `<a class="btn-glass" href="` + html.EscapeString(d.DesktopZIPDownloadURL) + `">` + zipLbl + `</a>`
+		}
+		if strings.TrimSpace(d.DesktopDownloadURL) != "" {
+			desktopDLBtn += `<a class="btn-glass" href="` + html.EscapeString(d.DesktopDownloadURL) + `">Setup EXE</a>`
+		}
+		if short := truncateDigest(d.DesktopMSISHA256); short != "" {
+			winSHAForJS = strings.TrimSpace(d.DesktopMSISHA256)
+			desktopSHAChip = `<button type="button" class="util-chip" id="copyWinShaBtn" title="Copy full Windows MSI SHA-256 checksum">MSI SHA-256: ` + html.EscapeString(short) + `</button>`
+		} else if short := truncateDigest(d.DesktopSHA256); short != "" {
+			desktopSHAChip = `<button type="button" class="util-chip" id="copyWinShaBtn" title="Copy full Windows Setup SHA-256 checksum">Win SHA-256: ` + html.EscapeString(short) + `</button>`
+		}
+	} else if strings.TrimSpace(d.DesktopDownloadURL) != "" {
 		desktopVerBadge = `<span class="ver-badge">` + deskVerMeta + `</span>`
 		desktopDLBtn = `<a class="btn-gold" href="` + html.EscapeString(d.DesktopDownloadURL) + `"><span>Download Windows Setup</span><span>v` + safeDeskVer + `</span></a>`
+		if strings.TrimSpace(d.DesktopZIPDownloadURL) != "" {
+			desktopDLBtn += `<a class="btn-glass" href="` + html.EscapeString(d.DesktopZIPDownloadURL) + `">Portable ZIP</a>`
+		}
 		if short := truncateDigest(d.DesktopSHA256); short != "" {
 			desktopSHAChip = `<button type="button" class="util-chip" id="copyWinShaBtn" title="Copy full Windows Setup SHA-256 checksum">Win SHA-256: ` + html.EscapeString(short) + `</button>`
 		}
@@ -1060,7 +1090,7 @@ func RenderDownloadsHTML(d DownloadsViewData) string {
 
 	jsOrigin, _ := json.Marshal(strings.TrimSpace(d.ServerOrigin))
 	jsApkSHA, _ := json.Marshal(strings.TrimSpace(d.APKSHA256))
-	jsWinSHA, _ := json.Marshal(strings.TrimSpace(d.DesktopSHA256))
+	jsWinSHA, _ := json.Marshal(winSHAForJS)
 
 	replacer := strings.NewReplacer(
 		"__BRAND__", safeBrand,

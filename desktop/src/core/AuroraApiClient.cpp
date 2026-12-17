@@ -622,3 +622,99 @@ void AuroraApiClient::setLiveFavorite(const QString& channelId, bool add) {
         reply->deleteLater();
     });
 }
+
+QString AuroraApiClient::currentBaseUrl() const {
+    QString base = m_baseUrlOverride.trimmed();
+    if (base.isEmpty()) {
+        base = m_config ? m_config->serverUrl() : QStringLiteral("https://oracle.hxdev.in");
+    }
+    while (base.endsWith('/')) {
+        base.chop(1);
+    }
+    return base;
+}
+
+QString AuroraApiClient::buildMusicStreamUrl(const QString& songId, const QString& rawProxyUrl) const {
+    const QString base = currentBaseUrl();
+    const QString trimmedProxy = rawProxyUrl.trimmed();
+    if (!trimmedProxy.isEmpty()) {
+        return resolveAbsoluteUrl(base, trimmedProxy);
+    }
+    if (songId.trimmed().isEmpty()) {
+        return {};
+    }
+    QUrlQuery q;
+    if (m_config && !m_config->authToken().isEmpty()) {
+        q.addQueryItem(QStringLiteral("token"), m_config->authToken());
+    }
+    if (m_config && m_config->activeProfileId() > 0) {
+        q.addQueryItem(QStringLiteral("profile_id"), QString::number(m_config->activeProfileId()));
+    }
+    const QString encodedId = QString::fromUtf8(QUrl::toPercentEncoding(songId.trimmed()));
+    const QString qs = q.toString(QUrl::FullyEncoded);
+    return base + QStringLiteral("/api/music/stream/") + encodedId + (qs.isEmpty() ? QString() : (QLatin1Char('?') + qs));
+}
+
+QNetworkReply* AuroraApiClient::getMusicFile(const QString& urlOrPath) {
+    const QString trimmed = urlOrPath.trimmed();
+    const bool isServerRelative = trimmed.startsWith('/') || trimmed.startsWith(currentBaseUrl(), Qt::CaseInsensitive);
+    QNetworkRequest req = makeRequest(trimmed, isServerRelative);
+    return m_nam.get(req);
+}
+
+QNetworkReply* AuroraApiClient::requestMusicJson(const QByteArray& method,
+                                                 const QString& pathAndQuery,
+                                                 const QJsonValue& jsonBody,
+                                                 quint64* seqTracker,
+                                                 MusicJsonCallback cb) {
+    const quint64 expectedSeq = seqTracker ? ++(*seqTracker) : 0;
+    QNetworkRequest req = makeRequest(pathAndQuery, true);
+    QByteArray payload;
+    if (!jsonBody.isUndefined() && !jsonBody.isNull()) {
+        req.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
+        if (jsonBody.isObject()) {
+            payload = QJsonDocument(jsonBody.toObject()).toJson(QJsonDocument::Compact);
+        } else if (jsonBody.isArray()) {
+            payload = QJsonDocument(jsonBody.toArray()).toJson(QJsonDocument::Compact);
+        }
+    }
+
+    const QByteArray upperMethod = method.toUpper();
+    QNetworkReply* reply = nullptr;
+    if (upperMethod == "POST") {
+        reply = m_nam.post(req, payload);
+    } else if (upperMethod == "PUT") {
+        reply = m_nam.put(req, payload);
+    } else if (upperMethod == "DELETE") {
+        reply = m_nam.deleteResource(req);
+    } else {
+        reply = m_nam.get(req);
+    }
+
+    connect(reply, &QNetworkReply::finished, this, [this, reply, seqTracker, expectedSeq, cb]() {
+        if (seqTracker && expectedSeq != *seqTracker) {
+            reply->deleteLater();
+            return;
+        }
+        const QByteArray body = reply->readAll();
+        const QJsonDocument doc = QJsonDocument::fromJson(body);
+        if (reply->error() == QNetworkReply::NoError && doc.isObject()) {
+            const QJsonObject obj = doc.object();
+            if (obj.value(QStringLiteral("ok")).toBool(true)) {
+                const QJsonValue dataVal = obj.contains(QStringLiteral("data"))
+                                               ? obj.value(QStringLiteral("data"))
+                                               : QJsonValue(obj);
+                if (cb) cb(dataVal.toVariant(), QString());
+                reply->deleteLater();
+                return;
+            }
+            const QString apiErr = obj.value(QStringLiteral("error")).toString().trimmed();
+            if (cb) cb(QVariant(), apiErr.isEmpty() ? QStringLiteral("Music request failed") : apiErr);
+            reply->deleteLater();
+            return;
+        }
+        if (cb) cb(QVariant(), extractError(body, reply));
+        reply->deleteLater();
+    });
+    return reply;
+}

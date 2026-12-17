@@ -32,8 +32,12 @@ OutputDir={#OutputDir}
 OutputBaseFilename=AuroraPlay-Setup-v{#MyAppVersion}
 SetupIconFile=..\resources\icons\auroraplay.ico
 UninstallDisplayIcon={app}\AuroraPlay.exe
-Compression=lzma2/normal
-SolidCompression=yes
+; Standard zip compression without SolidCompression eliminates the 7.997-entropy packed SFX dropper signature in AV scanners
+Compression=zip/5
+SolidCompression=no
+#ifdef SignCmd
+SignTool=auroraplay_sign
+#endif
 WizardStyle=modern dynamic windows11 hidebevels
 WizardBackColor=#F4F1EA
 WizardBackColorDynamicDark=#090B10
@@ -53,7 +57,7 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 [Messages]
 SetupWindowTitle=Setup - AuroraPlay Desktop v{#MyAppVersion}
 WelcomeLabel1=Welcome to AuroraPlay Desktop
-WelcomeLabel2=This wizard installs AuroraPlay Desktop v{#MyAppVersion} — your private 4K theater powered by native libmpv hardware playback, multi-bot streaming failover, and offline downloads.
+WelcomeLabel2=This wizard installs AuroraPlay Desktop v{#MyAppVersion} — your private 4K theater and Hi-Res Aurora Music studio powered by native libmpv hardware playback, multi-bot failover, and offline sync.
 FinishedHeadingLabel=AuroraPlay Desktop Ready
 FinishedLabelNoIcons=AuroraPlay Desktop v{#MyAppVersion} is installed cleanly on your computer and ready to launch.
 FinishedLabel=AuroraPlay Desktop v{#MyAppVersion} is installed cleanly on your computer. Launch AuroraPlay via your Start Menu or desktop shortcut.
@@ -69,7 +73,7 @@ Name: "{autoprograms}\AuroraPlay Desktop"; Filename: "{app}\AuroraPlay.exe"
 Name: "{autodesktop}\AuroraPlay Desktop"; Filename: "{app}\AuroraPlay.exe"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\AuroraPlay.exe"; Description: "{cm:LaunchProgram,AuroraPlay Desktop}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\AuroraPlay.exe"; Description: "{cm:LaunchProgram,AuroraPlay Desktop}"; Flags: nowait postinstall skipifsilent unchecked
 
 [Code]
 var

@@ -1,12 +1,14 @@
 #pragma once
 
 #include <QJsonObject>
+#include <QJsonValue>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QObject>
 #include <QPointer>
 #include <QVariantList>
 #include <QVariantMap>
+#include <functional>
 
 class AppConfigStore;
 
@@ -69,6 +71,18 @@ signals:
     void liveFiltersReceived(const QVariantMap& filters, const QString& error);
     void liveChannelsReceived(const QVariantList& channels, int total, int offset, bool hasMore, bool enabled, const QString& error);
     void liveFavoriteUpdated(const QString& channelId, bool isFavorite, const QString& error);
+
+public:
+    using MusicJsonCallback = std::function<void(const QVariant& data, const QString& error)>;
+
+    QString currentBaseUrl() const;
+    QString buildMusicStreamUrl(const QString& songId, const QString& rawProxyUrl = QString()) const;
+    QNetworkReply* requestMusicJson(const QByteArray& method,
+                                    const QString& pathAndQuery,
+                                    const QJsonValue& jsonBody = QJsonValue(),
+                                    quint64* seqTracker = nullptr,
+                                    MusicJsonCallback cb = nullptr);
+    QNetworkReply* getMusicFile(const QString& urlOrPath);
 
 private:
     QNetworkRequest makeRequest(const QString& urlOverrideOrPath, bool withAuth = true) const;

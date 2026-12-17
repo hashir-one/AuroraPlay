@@ -149,6 +149,12 @@ Item {
         mpv.stopMedia();
     }
 
+    function pauseForMusic() {
+        if (!mpv.paused) {
+            mpv.setPaused(true);
+        }
+    }
+
     function stopAndLeave() {
         stopPlaybackOnly();
         exitTheater();

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(AuroraPlayDesktop VERSION 1.0.3 LANGUAGES CXX)
+project(AuroraPlayDesktop VERSION 1.1.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -11,7 +11,7 @@ set(CMAKE_AUTORCC ON)
 if(WIN32)
     add_compile_definitions(NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE)
     if(MSVC)
-        add_compile_options(/utf-8 /W3 /permissive-)
+        add_compile_options(/utf-8 /W3 /permissive- /guard:cf)
     endif()
 endif()
 
@@ -47,6 +47,12 @@ add_library(auroraplay_core STATIC
     src/core/DesktopUpdater.cpp
     src/core/ThumbnailImageProvider.hpp
     src/core/ThumbnailImageProvider.cpp
+    src/player/MpvLibrary.hpp
+    src/player/MpvLibrary.cpp
+    src/player/MpvAudioPlayer.hpp
+    src/player/MpvAudioPlayer.cpp
+    src/core/MusicController.hpp
+    src/core/MusicController.cpp
     src/core/AppController.hpp
     src/core/AppController.cpp
 )
@@ -57,6 +63,7 @@ target_compile_definitions(auroraplay_core PUBLIC
 
 target_include_directories(auroraplay_core PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    "${LIBMPV_INCLUDE_DIR}"
 )
 
 target_link_libraries(auroraplay_core PUBLIC
@@ -68,16 +75,29 @@ target_link_libraries(auroraplay_core PUBLIC
     Qt6::Concurrent
 )
 
+if(WIN32)
+    target_link_libraries(auroraplay_core PUBLIC windowscodecs ole32)
+endif()
+
 qt_add_executable(AuroraPlay WIN32
     src/main.cpp
     src/platform/FramelessWindowHelper.hpp
     src/platform/FramelessWindowHelper.cpp
-    src/player/MpvLibrary.hpp
-    src/player/MpvLibrary.cpp
     src/player/MpvVideoItem.hpp
     src/player/MpvVideoItem.cpp
     resources/auroraplay.rc
+    resources/auroraplay.manifest
 )
+
+if(MSVC)
+    target_link_options(AuroraPlay PRIVATE
+        /GUARD:CF
+        /HIGHENTROPYVA
+        /DYNAMICBASE
+        /NXCOMPAT
+        /CETCOMPAT
+    )
+endif()
 
 target_include_directories(AuroraPlay PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
@@ -118,12 +138,15 @@ qt_add_qml_module(AuroraPlay
         qml/components/ContinueCard.qml
         qml/components/HorizontalShelf.qml
         qml/components/QuickSearchModal.qml
+        qml/components/MusicMiniDock.qml
+        qml/components/MusicStageOverlay.qml
         qml/components/RoundedSurface.qml
         qml/components/SidebarRail.qml
         qml/components/TitleBar.qml
         qml/pages/LoginPage.qml
         qml/pages/ProfilePickerPage.qml
         qml/pages/HomePage.qml
+        qml/pages/MusicPage.qml
         qml/pages/CatalogPage.qml
         qml/pages/TitleDetailPage.qml
         qml/pages/TheaterPlayerPage.qml
@@ -165,5 +188,14 @@ target_link_libraries(auroraplay_tests PRIVATE
     auroraplay_core
     Qt6::Test
 )
+
+if(MSVC)
+    target_link_options(auroraplay_tests PRIVATE
+        /GUARD:CF
+        /HIGHENTROPYVA
+        /DYNAMICBASE
+        /NXCOMPAT
+    )
+endif()
 
 add_test(NAME AuroraPlayCoreTests COMMAND auroraplay_tests)

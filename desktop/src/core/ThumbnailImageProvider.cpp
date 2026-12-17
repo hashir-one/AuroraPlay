@@ -14,7 +14,14 @@
 #include <QThreadPool>
 #include <QUrl>
 #include <QUuid>
+#include <cstring>
 #include <memory>
+
+#ifdef Q_OS_WIN
+#include <windows.h>
+#include <wincodec.h>
+#include <objbase.h>
+#endif
 
 struct ThumbMemoryCache {
     QMutex mu;
@@ -77,6 +84,64 @@ void deliverThumbResult(const std::shared_ptr<ThumbResponseBridge>& bridge,
     QMetaObject::invokeMethod(bridge->target, "onWorkerDone", Qt::QueuedConnection);
 }
 
+#ifdef Q_OS_WIN
+QImage decodeImageViaWic(const QByteArray& bytes) {
+    if (bytes.isEmpty()) return {};
+    const HRESULT coHr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    const bool didInit = (coHr == S_OK || coHr == S_FALSE);
+    if (FAILED(coHr) && coHr != RPC_E_CHANGED_MODE) {
+        return {};
+    }
+
+    QImage result;
+    HGLOBAL hMem = GlobalAlloc(GMEM_MOVEABLE, static_cast<SIZE_T>(bytes.size()));
+    if (hMem) {
+        void* dst = GlobalLock(hMem);
+        if (dst) {
+            std::memcpy(dst, bytes.constData(), static_cast<size_t>(bytes.size()));
+            GlobalUnlock(hMem);
+        }
+        IStream* stream = nullptr;
+        if (SUCCEEDED(CreateStreamOnHGlobal(hMem, TRUE, &stream)) && stream) {
+            IWICImagingFactory* factory = nullptr;
+            if (SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory))) && factory) {
+                IWICBitmapDecoder* decoder = nullptr;
+                if (SUCCEEDED(factory->CreateDecoderFromStream(stream, nullptr, WICDecodeMetadataCacheOnDemand, &decoder)) && decoder) {
+                    IWICBitmapFrameDecode* frame = nullptr;
+                    if (SUCCEEDED(decoder->GetFrame(0, &frame)) && frame) {
+                        IWICFormatConverter* conv = nullptr;
+                        if (SUCCEEDED(factory->CreateFormatConverter(&conv)) && conv) {
+                            if (SUCCEEDED(conv->Initialize(frame, GUID_WICPixelFormat32bppBGRA, WICBitmapDitherTypeNone, nullptr, 0.0, WICBitmapPaletteTypeCustom))) {
+                                UINT w = 0, h = 0;
+                                if (SUCCEEDED(conv->GetSize(&w, &h)) && w > 0 && h > 0 && w <= 8192 && h <= 8192) {
+                                    QImage img(static_cast<int>(w), static_cast<int>(h), QImage::Format_ARGB32);
+                                    if (!img.isNull()) {
+                                        const UINT stride = static_cast<UINT>(img.bytesPerLine());
+                                        const UINT bufSize = stride * h;
+                                        if (SUCCEEDED(conv->CopyPixels(nullptr, stride, bufSize, img.bits()))) {
+                                            result = std::move(img);
+                                        }
+                                    }
+                                }
+                            }
+                            conv->Release();
+                        }
+                        frame->Release();
+                    }
+                    decoder->Release();
+                }
+                factory->Release();
+            }
+            stream->Release();
+        } else {
+            GlobalFree(hMem);
+        }
+    }
+    if (didInit) CoUninitialize();
+    return result;
+}
+#endif
+
 QImage decodeAndScaleImage(const QByteArray& bytes, const QSize& requestedSize, QString* errOut) {
     if (bytes.isEmpty()) {
         if (errOut) *errOut = QStringLiteral("Empty image payload");
@@ -89,6 +154,11 @@ QImage decodeAndScaleImage(const QByteArray& bytes, const QSize& requestedSize, 
     }
     QImage img;
     if (!img.loadFromData(bytes)) {
+#ifdef Q_OS_WIN
+        img = decodeImageViaWic(bytes);
+#endif
+    }
+    if (img.isNull()) {
         if (errOut) *errOut = QStringLiteral("Unsupported or corrupt image data");
         return {};
     }
@@ -168,7 +238,14 @@ public:
                             reader.setScaledSize(item.requestedSize);
                         }
                     }
-                    const QImage cached = reader.read();
+                    QImage cached = reader.read();
+                    if (cached.isNull()) {
+                        QFile f(item.cachePath);
+                        if (f.open(QIODevice::ReadOnly)) {
+                            const QByteArray raw = f.readAll();
+                            cached = decodeAndScaleImage(raw, item.requestedSize, nullptr);
+                        }
+                    }
                     if (!cached.isNull()) {
                         deliverThumbResult(item.bridge, memCache, item.memKey, cached, QString());
                         return;
@@ -227,6 +304,7 @@ private:
         req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
         req.setMaximumRedirectsAllowed(4);
         req.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("AuroraPlayDesktop/%1").arg(QStringLiteral(AURORAPLAY_DESKTOP_VERSION)));
+        req.setRawHeader("Accept", "image/png, image/jpeg, image/webp, image/*;q=0.8");
         if (!item.authHost.isEmpty() && !item.authToken.isEmpty() &&
             targetUrl.host().compare(item.authHost, Qt::CaseInsensitive) == 0) {
             req.setRawHeader("Authorization", "Bearer " + item.authToken.toUtf8());

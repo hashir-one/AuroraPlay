@@ -79,6 +79,7 @@ int main(int argc, char* argv[]) {
             break;
         }
     }
+    qInstallMessageHandler(desktopLogHandler);
     if (verifyQmlOnly) {
 #ifdef Q_OS_WIN
         if (AttachConsole(ATTACH_PARENT_PROCESS)) {
@@ -87,18 +88,18 @@ int main(int argc, char* argv[]) {
             freopen_s(&dummy, "CONOUT$", "w", stderr);
         }
 #endif
-    } else {
-        qInstallMessageHandler(desktopLogHandler);
     }
     QQuickStyle::setStyle(QStringLiteral("Basic"));
-    // Opaque double-buffered OpenGL RHI locked to VSync prevents DWM fullscreen compositing stalls
-    QSurfaceFormat glFmt;
-    glFmt.setRenderableType(QSurfaceFormat::OpenGL);
-    glFmt.setSwapBehavior(QSurfaceFormat::DoubleBuffer);
-    glFmt.setSwapInterval(1);
-    glFmt.setAlphaBufferSize(0);
-    QSurfaceFormat::setDefaultFormat(glFmt);
-    QQuickWindow::setGraphicsApi(QSGRendererInterface::OpenGL);
+    if (!verifyQmlOnly) {
+        // Opaque double-buffered OpenGL RHI locked to VSync prevents DWM fullscreen compositing stalls
+        QSurfaceFormat glFmt;
+        glFmt.setRenderableType(QSurfaceFormat::OpenGL);
+        glFmt.setSwapBehavior(QSurfaceFormat::DoubleBuffer);
+        glFmt.setSwapInterval(1);
+        glFmt.setAlphaBufferSize(0);
+        QSurfaceFormat::setDefaultFormat(glFmt);
+        QQuickWindow::setGraphicsApi(QSGRendererInterface::OpenGL);
+    }
 
     QGuiApplication app(argc, argv);
     app.setApplicationName(QStringLiteral("AuroraPlay Desktop"));
@@ -116,6 +117,8 @@ int main(int argc, char* argv[]) {
     }
 
     qmlRegisterType<MpvVideoItem>("AuroraPlayDesktop", 1, 0, "MpvVideoItem");
+    qmlRegisterUncreatableType<MusicController>("AuroraPlayDesktop", 1, 0, "MusicController",
+                                                QStringLiteral("Accessed via App.music"));
 
     AppConfigStore config(verifyQmlOnly ? (QDir::tempPath() + QStringLiteral("/auroraplay-qmlcheck")) : QString());
     if (!verifyQmlOnly) {
@@ -168,9 +171,12 @@ int main(int argc, char* argv[]) {
             QStringLiteral("qrc:/qt/qml/AuroraPlayDesktop/qml/components/SidebarRail.qml"),
             QStringLiteral("qrc:/qt/qml/AuroraPlayDesktop/qml/components/TitleBar.qml"),
             QStringLiteral("qrc:/qt/qml/AuroraPlayDesktop/qml/components/QuickSearchModal.qml"),
+            QStringLiteral("qrc:/qt/qml/AuroraPlayDesktop/qml/components/MusicMiniDock.qml"),
+            QStringLiteral("qrc:/qt/qml/AuroraPlayDesktop/qml/components/MusicStageOverlay.qml"),
             QStringLiteral("qrc:/qt/qml/AuroraPlayDesktop/qml/pages/LoginPage.qml"),
             QStringLiteral("qrc:/qt/qml/AuroraPlayDesktop/qml/pages/ProfilePickerPage.qml"),
             QStringLiteral("qrc:/qt/qml/AuroraPlayDesktop/qml/pages/HomePage.qml"),
+            QStringLiteral("qrc:/qt/qml/AuroraPlayDesktop/qml/pages/MusicPage.qml"),
             QStringLiteral("qrc:/qt/qml/AuroraPlayDesktop/qml/pages/CatalogPage.qml"),
             QStringLiteral("qrc:/qt/qml/AuroraPlayDesktop/qml/pages/TitleDetailPage.qml"),
             QStringLiteral("qrc:/qt/qml/AuroraPlayDesktop/qml/pages/TheaterPlayerPage.qml"),
@@ -178,19 +184,31 @@ int main(int argc, char* argv[]) {
             QStringLiteral("qrc:/qt/qml/AuroraPlayDesktop/qml/pages/DownloadsPage.qml"),
             QStringLiteral("qrc:/qt/qml/AuroraPlayDesktop/qml/pages/SettingsPage.qml"),
         };
+        const QString verifyDir = QDir::tempPath() + QStringLiteral("/auroraplay-qmlcheck");
+        QDir().mkpath(verifyDir);
+        QFile verifyLog(QDir(verifyDir).filePath(QStringLiteral("verify.log")));
+        verifyLog.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text);
+        QTextStream vts(&verifyLog);
+
         int failures = 0;
         for (const QString& qmlUrl : qmlUrls) {
             QQmlComponent comp(&engine, QUrl(qmlUrl));
             if (comp.isError()) {
                 ++failures;
                 for (const QQmlError& e : comp.errors()) {
-                    std::fprintf(stderr, "QML ERROR [%s]: %s\n", qPrintable(qmlUrl), qPrintable(e.toString()));
+                    const QString line = QStringLiteral("QML ERROR [%1]: %2").arg(qmlUrl, e.toString());
+                    std::fprintf(stderr, "%s\n", qPrintable(line));
+                    vts << line << '\n';
                 }
             }
         }
         if (failures > 0) {
+            vts << "FAILED count=" << failures << '\n';
+            vts.flush();
             return 1;
         }
+        vts << "Verified " << qmlUrls.size() << " QML components cleanly.\n";
+        vts.flush();
         std::fprintf(stdout, "Verified %d QML components cleanly.\n", static_cast<int>(qmlUrls.size()));
         return 0;
     }
