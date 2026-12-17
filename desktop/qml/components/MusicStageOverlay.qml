@@ -6,16 +6,31 @@ import "../theme"
 Item {
     id: stage
     property var controller: App.music
-    property int activeTab: 0 // 0=Lyrics, 1=Queue, 2=EQ & Audio
+    // -1 = Centered Cinema Hero Stage + Visualizer (default); 0 = Lyrics, 1 = Queue, 2 = 10-Band EQ & Audio
+    property int activeTab: -1
     signal openArtistRequested(string artistId)
     signal openAlbumRequested(string albumId)
 
+    readonly property bool drawerOpen: activeTab >= 0
     readonly property var track: controller ? controller.currentTrack : ({})
     readonly property string songId: controller ? controller.currentSongId : ""
     readonly property bool isOffline: controller && songId ? controller.isSongDownloaded(songId) : false
     readonly property bool isDownloading: controller && songId ? controller.isSongDownloading(songId) : false
     property bool saveQueueFormOpen: false
     property bool showRemainingTime: false
+
+    function toggleDrawer(tabIdx) {
+        if (activeTab === tabIdx) {
+            activeTab = -1;
+        } else {
+            activeTab = tabIdx;
+        }
+    }
+
+    function minimizeStage() {
+        activeTab = -1;
+        if (controller) controller.expandedStage = false;
+    }
 
     // Absorb background clicks & wheel events while Stage is visible
     MouseArea {
@@ -27,125 +42,243 @@ Item {
     // Translucent Backdrop matching Light Frosted Pearl / Dark Smoked Obsidian
     Rectangle {
         anchors.fill: parent
-        color: Theme.dark ? Qt.rgba(0.03, 0.035, 0.055, 0.96) : Qt.rgba(0.957, 0.945, 0.918, 0.97)
+        color: Theme.dark ? Qt.rgba(0.025, 0.03, 0.05, 0.96) : Qt.rgba(0.957, 0.945, 0.918, 0.97)
     }
 
-    // Ambient Blurred Cover Color Bloom
+    // Ambient Cover Wash
     Image {
         anchors.fill: parent
         source: track.cover ? App.thumbSource(track.cover) : ""
         fillMode: Image.PreserveAspectCrop
         asynchronous: true
-        opacity: status === Image.Ready ? (Theme.dark ? 0.14 : 0.09) : 0.0
+        opacity: status === Image.Ready ? (Theme.dark ? 0.16 : 0.10) : 0.0
         Behavior on opacity { NumberAnimation { duration: 400 } }
     }
 
     Rectangle {
         anchors.fill: parent
         gradient: Gradient {
-            GradientStop { position: 0.0; color: Theme.dark ? Qt.rgba(0.05, 0.06, 0.09, 0.72) : Qt.rgba(0.98, 0.97, 0.94, 0.76) }
-            GradientStop { position: 1.0; color: Theme.dark ? Qt.rgba(0.02, 0.025, 0.04, 0.94) : Qt.rgba(0.95, 0.935, 0.90, 0.92) }
+            GradientStop { position: 0.0; color: Theme.dark ? Qt.rgba(0.04, 0.05, 0.08, 0.68) : Qt.rgba(0.98, 0.97, 0.94, 0.72) }
+            GradientStop { position: 0.55; color: Theme.dark ? Qt.rgba(0.03, 0.035, 0.06, 0.84) : Qt.rgba(0.96, 0.95, 0.92, 0.85) }
+            GradientStop { position: 1.0; color: Theme.dark ? Qt.rgba(0.015, 0.02, 0.035, 0.95) : Qt.rgba(0.94, 0.925, 0.89, 0.94) }
         }
     }
 
     ColumnLayout {
         anchors.fill: parent
-        anchors.margins: 24
-        spacing: 16
+        anchors.margins: 22
+        spacing: 14
 
-        // Top Stage Header
+        // Top 3-Zone Balanced Stage Header
         RowLayout {
             Layout.fillWidth: true
             spacing: 12
 
-            Rectangle {
-                height: 26
-                width: stagePillTxt.implicitWidth + 22
-                radius: 13
-                color: Qt.rgba(0.83, 0.69, 0.22, Theme.dark ? 0.18 : 0.14)
-                border.width: 1
-                border.color: Theme.borderGold
-                Text {
-                    id: stagePillTxt
-                    anchors.centerIn: parent
-                    text: ((controller && controller.playContextLabel) ? controller.playContextLabel.toUpperCase() : "AURORA MUSIC STAGE") + " \u2022 " + (stage.isOffline ? "OFFLINE FLAC/AAC" : (controller && controller.preferProxy ? "GO PROXY TUNNEL" : (controller ? controller.bitrate.toUpperCase() : "320KBPS")))
-                    font.family: Theme.fontMono
-                    font.pixelSize: 10
-                    font.weight: Font.Bold
-                    font.letterSpacing: 0.7
-                    color: Theme.goldBright
-                }
-            }
-
-            Rectangle {
-                visible: controller && controller.eqEnabled
-                height: 24
-                width: eqActiveTxt.implicitWidth + 18
-                radius: 12
-                color: (controller && controller.deepBassActive)
-                       ? Qt.rgba(0.83, 0.69, 0.22, Theme.dark ? 0.25 : 0.22)
-                       : Theme.okBg
-                border.width: 1
-                border.color: (controller && controller.deepBassActive) ? Theme.goldBright : Theme.okGreen
-                Text {
-                    id: eqActiveTxt
-                    anchors.centerIn: parent
-                    text: (controller && controller.deepBassActive) ? "AURORA DEEP BASS" : ("EQ: " + (controller ? controller.eqPreset : ""))
-                    font.family: Theme.fontMono
-                    font.pixelSize: 10
-                    font.weight: Font.Bold
-                    color: (controller && controller.deepBassActive) ? Theme.goldBright : Theme.okGreen
-                }
-                MouseArea {
-                    anchors.fill: parent
-                    cursorShape: Qt.PointingHandCursor
-                    onClicked: controller.toggleDeepBass()
-                }
-            }
-
-            Item { Layout.fillWidth: true }
-
             GoldButton {
-                text: "\u25BE Minimize"
+                text: "Minimize"
+                iconName: "chevron_down"
                 variant: "glass"
                 compact: true
-                onClicked: controller.expandedStage = false
+                onClicked: stage.minimizeStage()
+            }
+
+            // Centered Interactive Now Playing Context Header
+            Item {
+                Layout.fillWidth: true
+                Layout.preferredHeight: 34
+
+                Column {
+                    anchors.centerIn: parent
+                    width: Math.min(parent.width, 420)
+                    spacing: 1
+
+                    Row {
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        spacing: 6
+
+                        EqBarsIndicator {
+                            anchors.verticalCenter: parent.verticalCenter
+                            visible: !!(controller && controller.playing)
+                            active: !!(controller && controller.playing)
+                            barWidth: 2.4
+                            barHeight: 10
+                            barSpacing: 1.8
+                            barColor: Theme.goldBright
+                        }
+
+                        Text {
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: "NOW PLAYING"
+                            font.family: Theme.fontMono
+                            font.pixelSize: 10
+                            font.weight: Font.Bold
+                            font.letterSpacing: 1.1
+                            color: Theme.goldBright
+                        }
+                    }
+
+                    Text {
+                        width: parent.width
+                        horizontalAlignment: Text.AlignHCenter
+                        text: (controller && controller.playContextLabel) ? controller.playContextLabel : "Aurora Music Studio"
+                        font.family: Theme.fontSans
+                        font.pixelSize: 12
+                        font.weight: Font.DemiBold
+                        color: ctxHover.containsMouse ? Theme.goldBright : Theme.textSub
+                        elide: Text.ElideRight
+                    }
+                }
+
+                MouseArea {
+                    id: ctxHover
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: {
+                        if (track.album_id) {
+                            stage.activeTab = -1;
+                            controller.expandedStage = false;
+                            stage.openAlbumRequested(track.album_id);
+                        } else {
+                            stage.toggleDrawer(1);
+                        }
+                    }
+                }
+            }
+
+            // Right Status Pills (Explicit RowLayout bounds — zero overflow/collision)
+            RowLayout {
+                Layout.alignment: Qt.AlignVCenter
+                spacing: 8
+
+                Rectangle {
+                    id: stageCtxPill
+                    readonly property real maxPillW: Math.max(120, stage.width * 0.22)
+                    implicitWidth: Math.min(maxPillW, stagePillTxt.implicitWidth + 22)
+                    implicitHeight: 26
+                    Layout.preferredWidth: implicitWidth
+                    Layout.maximumWidth: maxPillW
+                    Layout.preferredHeight: 26
+                    radius: 13
+                    clip: true
+                    color: Qt.rgba(0.83, 0.69, 0.22, Theme.dark ? 0.16 : 0.13)
+                    border.width: 1
+                    border.color: Theme.borderGold
+                    Text {
+                        id: stagePillTxt
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.leftMargin: 11
+                        anchors.rightMargin: 11
+                        anchors.verticalCenter: parent.verticalCenter
+                        horizontalAlignment: Text.AlignHCenter
+                        elide: Text.ElideRight
+                        text: stage.isOffline ? "OFFLINE FLAC/AAC" : (controller && controller.preferProxy ? "GO PROXY TUNNEL" : (controller ? controller.bitrate.toUpperCase() : "320KBPS"))
+                        font.family: Theme.fontMono
+                        font.pixelSize: 10
+                        font.weight: Font.Bold
+                        font.letterSpacing: 0.6
+                        color: Theme.goldBright
+                    }
+                }
+
+                Rectangle {
+                    id: stageEqPill
+                    visible: !!(controller && controller.eqEnabled)
+                    readonly property real maxEqW: Math.max(130, stage.width * 0.24)
+                    implicitWidth: Math.min(maxEqW, eqActiveTxt.implicitWidth + 22)
+                    implicitHeight: 26
+                    Layout.preferredWidth: implicitWidth
+                    Layout.maximumWidth: maxEqW
+                    Layout.preferredHeight: 26
+                    radius: 13
+                    clip: true
+                    color: (controller && controller.deepBassActive)
+                           ? Qt.rgba(0.83, 0.69, 0.22, Theme.dark ? 0.25 : 0.22)
+                           : Theme.okBg
+                    border.width: 1
+                    border.color: (controller && controller.deepBassActive) ? Theme.goldBright : Theme.okGreen
+                    Text {
+                        id: eqActiveTxt
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.leftMargin: 11
+                        anchors.rightMargin: 11
+                        anchors.verticalCenter: parent.verticalCenter
+                        horizontalAlignment: Text.AlignHCenter
+                        elide: Text.ElideRight
+                        text: (controller && controller.deepBassActive) ? "AURORA DEEP BASS" : ("EQ: " + (controller ? controller.eqPreset : ""))
+                        font.family: Theme.fontMono
+                        font.pixelSize: 10
+                        font.weight: Font.Bold
+                        color: (controller && controller.deepBassActive) ? Theme.goldBright : Theme.okGreen
+                    }
+                    MouseArea {
+                        anchors.fill: parent
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: controller.toggleDeepBass()
+                    }
+                    ToolTip.visible: eqActivePillHover.containsMouse
+                    ToolTip.text: "Toggle Aurora Deep Bass Mode (B)"
+                    MouseArea {
+                        id: eqActivePillHover
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        acceptedButtons: Qt.NoButton
+                    }
+                }
             }
         }
 
-        // Main Split Content
+        // Main Adaptive Workspace: Centered Cinema Hero (activeTab === -1) OR Split Hero + Drawer (activeTab >= 0)
         RowLayout {
             Layout.fillWidth: true
             Layout.fillHeight: true
-            spacing: 24
+            spacing: stage.drawerOpen ? 22 : 0
 
-            // Left Column: Artwork + Track Metadata + Full Transport
-            GlassPanel {
-                Layout.preferredWidth: Math.min(430, Math.max(320, stage.width * 0.37))
+            // Left / Centered Cinema Hero Showcase
+            Item {
+                id: heroContainer
+                Layout.fillWidth: !stage.drawerOpen
+                Layout.preferredWidth: stage.drawerOpen ? Math.min(440, Math.max(330, stage.width * 0.39)) : stage.width - 44
                 Layout.fillHeight: true
-                panelRadius: 24
-                strong: true
-                accentRim: true
 
                 ColumnLayout {
-                    anchors.fill: parent
-                    anchors.margins: 22
-                    spacing: 14
+                    id: heroCol
+                    anchors.centerIn: parent
+                    width: stage.drawerOpen ? Math.max(300, parent.width - 8) : Math.min(820, parent.width - 32)
+                    spacing: stage.drawerOpen ? 11 : 13
 
-                    // Square Artwork Showcase
+                    // Hero Album Art Showcase with Warm Ambient Aura
                     Item {
                         Layout.alignment: Qt.AlignHCenter
-                        readonly property real artSize: Math.min(290, parent.width - 12, Math.max(170, stage.height * 0.36))
+                        readonly property real artSize: Math.min(
+                            stage.drawerOpen ? 238 : 300,
+                            heroCol.width - 16,
+                            Math.max(144, stage.height * (stage.drawerOpen ? 0.28 : 0.33))
+                        )
                         Layout.preferredWidth: artSize
                         Layout.preferredHeight: artSize
+                        implicitWidth: artSize
+                        implicitHeight: artSize
+
+                        // Warm Ambient Gold Halo behind Artwork
+                        Rectangle {
+                            anchors.centerIn: parent
+                            width: parent.width + 26
+                            height: parent.height + 26
+                            radius: 30
+                            color: Qt.rgba(0.83, 0.69, 0.22, (controller && controller.playing) ? (Theme.dark ? 0.22 : 0.16) : 0.08)
+                            Behavior on color { ColorAnimation { duration: 320 } }
+                        }
 
                         Rectangle {
                             anchors.fill: parent
-                            radius: 22
+                            radius: 24
                             clip: true
                             color: Theme.glassStrong
-                            border.width: 1
-                            border.color: Theme.borderGold
+                            border.width: 1.5
+                            border.color: (controller && controller.deepBassActive) ? Theme.goldBright : Theme.borderGold
 
                             Rectangle {
                                 anchors.fill: parent
@@ -154,10 +287,10 @@ Item {
                                     GradientStop { position: 0.0; color: "#2A2110" }
                                     GradientStop { position: 1.0; color: "#0D0F16" }
                                 }
-                                Text {
+                                AuroraIcon {
                                     anchors.centerIn: parent
-                                    text: "\u266B"
-                                    font.pixelSize: 64
+                                    name: "music_note"
+                                    iconSize: Math.round(parent.width * 0.28)
                                     color: Theme.goldBright
                                 }
                             }
@@ -169,6 +302,41 @@ Item {
                                 fillMode: Image.PreserveAspectCrop
                                 asynchronous: true
                                 smooth: true
+                            }
+
+                            // Floating Live EQ Badge Bottom-Left on Artwork
+                            Rectangle {
+                                visible: !!(controller && controller.playing)
+                                anchors.left: parent.left
+                                anchors.bottom: parent.bottom
+                                anchors.margins: 10
+                                radius: 11
+                                height: 22
+                                width: covBadgeRow.implicitWidth + 16
+                                color: Qt.rgba(0.04, 0.05, 0.08, 0.78)
+                                border.width: 1
+                                border.color: Theme.borderGold
+                                Row {
+                                    id: covBadgeRow
+                                    anchors.centerIn: parent
+                                    spacing: 5
+                                    EqBarsIndicator {
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        active: !!(controller && controller.playing)
+                                        barWidth: 2.5
+                                        barHeight: 11
+                                        barSpacing: 2
+                                        barColor: "#FAE39C"
+                                    }
+                                    Text {
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        text: (controller && controller.deepBassActive) ? "DEEP BASS" : "LIVE"
+                                        font.family: Theme.fontMono
+                                        font.pixelSize: 9
+                                        font.weight: Font.Bold
+                                        color: "#FAE39C"
+                                    }
+                                }
                             }
 
                             MouseArea {
@@ -183,9 +351,31 @@ Item {
                         }
                     }
 
-                    // Track Name & Metadata
+                    // Live 36-Bar Web-Matched Real FFT Spectrum Visualizer
+                    GlassPanel {
+                        Layout.alignment: Qt.AlignHCenter
+                        Layout.preferredWidth: Math.min(stage.drawerOpen ? 340 : 440, heroCol.width - 8)
+                        Layout.preferredHeight: stage.drawerOpen ? 64 : 84
+                        panelRadius: 16
+                        lightweight: true
+                        accentRim: !!(controller && (controller.eqEnabled || controller.deepBassActive))
+
+                        EqSpectrumVisualizer {
+                            anchors.fill: parent
+                            anchors.margins: 10
+                            barCount: 36
+                            levels: controller ? controller.spectrumBars36 : []
+                            eqEnabled: !!(controller && controller.eqEnabled)
+                            deepBassActive: !!(controller && controller.deepBassActive)
+                            playing: !!(controller && controller.playing)
+                        }
+                    }
+
+                    // Track Metadata & Quick Like / Add to Playlist Actions
                     ColumnLayout {
+                        Layout.alignment: Qt.AlignHCenter
                         Layout.fillWidth: true
+                        Layout.maximumWidth: stage.drawerOpen ? 440 : 500
                         spacing: 4
 
                         RowLayout {
@@ -196,23 +386,27 @@ Item {
                                 Layout.fillWidth: true
                                 text: track.name || "Nothing Playing"
                                 font.family: Theme.fontSans
-                                font.pixelSize: 20
+                                font.pixelSize: stage.drawerOpen ? 19 : 22
                                 font.weight: Font.Black
                                 color: Theme.text
                                 elide: Text.ElideRight
                             }
 
+                            // Like Icon Pill
                             Rectangle {
-                                width: 34
-                                height: 34
-                                radius: 17
+                                implicitWidth: 36
+                                implicitHeight: 36
+                                Layout.preferredWidth: 36
+                                Layout.preferredHeight: 36
+                                radius: 18
                                 color: stLikeMouse.containsMouse ? Theme.glassHover : Theme.glass
                                 border.width: 1
                                 border.color: (controller && controller.isCurrentLiked) ? Theme.borderGold : Theme.borderSoft
-                                Text {
+                                AuroraIcon {
                                     anchors.centerIn: parent
-                                    text: (controller && controller.isCurrentLiked) ? "\u2665" : "\u2661"
-                                    font.pixelSize: 16
+                                    name: "heart"
+                                    filled: !!(controller && controller.isCurrentLiked)
+                                    iconSize: 16
                                     color: (controller && controller.isCurrentLiked) ? Theme.gold : Theme.textSub
                                 }
                                 MouseArea {
@@ -221,6 +415,104 @@ Item {
                                     hoverEnabled: true
                                     cursorShape: Qt.PointingHandCursor
                                     onClicked: controller.toggleLike(track)
+                                }
+                                ToolTip.visible: stLikeMouse.containsMouse
+                                ToolTip.text: (controller && controller.isCurrentLiked) ? "Remove from Liked Songs" : "Save to Liked Songs"
+                            }
+
+                            // Inline Add-to-Playlist Trigger & Popover
+                            Rectangle {
+                                implicitWidth: 36
+                                implicitHeight: 36
+                                Layout.preferredWidth: 36
+                                Layout.preferredHeight: 36
+                                radius: 18
+                                color: stPlMouse.containsMouse ? Theme.glassHover : Theme.glass
+                                border.width: 1
+                                border.color: Theme.borderSoft
+                                AuroraIcon {
+                                    anchors.centerIn: parent
+                                    name: "plus"
+                                    iconSize: 16
+                                    color: stPlMouse.containsMouse ? Theme.goldBright : Theme.textSub
+                                }
+                                MouseArea {
+                                    id: stPlMouse
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: stagePlaylistPopup.open()
+                                }
+                                ToolTip.visible: stPlMouse.containsMouse
+                                ToolTip.text: "Add to Playlist"
+
+                                Popup {
+                                    id: stagePlaylistPopup
+                                    y: -height - 8
+                                    x: -204
+                                    width: 240
+                                    height: Math.min(260, Math.max(96, (controller ? controller.playlists.length : 0) * 38 + 64))
+                                    modal: false
+                                    focus: true
+                                    padding: 8
+                                    background: GlassPanel {
+                                        strong: true
+                                        accentRim: true
+                                        panelRadius: 14
+                                    }
+                                    contentItem: ColumnLayout {
+                                        spacing: 6
+                                        Text {
+                                            text: "Add to Playlist"
+                                            font.family: Theme.fontSans
+                                            font.pixelSize: 12
+                                            font.weight: Font.Bold
+                                            color: Theme.goldBright
+                                            Layout.leftMargin: 6
+                                        }
+                                        ListView {
+                                            Layout.fillWidth: true
+                                            Layout.fillHeight: true
+                                            clip: true
+                                            model: controller ? controller.playlists : []
+                                            delegate: Rectangle {
+                                                width: ListView.view.width
+                                                height: 34
+                                                radius: 9
+                                                color: stPlRowHover.containsMouse ? Theme.glassHover : "transparent"
+                                                Text {
+                                                    anchors.verticalCenter: parent.verticalCenter
+                                                    anchors.left: parent.left
+                                                    anchors.right: parent.right
+                                                    anchors.leftMargin: 10
+                                                    anchors.rightMargin: 10
+                                                    text: modelData.name || "Playlist"
+                                                    font.family: Theme.fontSans
+                                                    font.pixelSize: 12
+                                                    color: Theme.text
+                                                    elide: Text.ElideRight
+                                                }
+                                                MouseArea {
+                                                    id: stPlRowHover
+                                                    anchors.fill: parent
+                                                    hoverEnabled: true
+                                                    cursorShape: Qt.PointingHandCursor
+                                                    onClicked: {
+                                                        controller.addSongToPlaylist(modelData.id, track);
+                                                        stagePlaylistPopup.close();
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        Text {
+                                            visible: !controller || controller.playlists.length === 0
+                                            text: "Create a playlist in Library tab"
+                                            font.family: Theme.fontSans
+                                            font.pixelSize: 11
+                                            color: Theme.muted
+                                            Layout.alignment: Qt.AlignHCenter
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -236,7 +528,7 @@ Item {
                                 font.weight: Font.DemiBold
                                 color: stArtistHover.containsMouse && !!track.primary_artist_id ? Theme.goldBright : Theme.textSub
                                 elide: Text.ElideRight
-                                Layout.maximumWidth: parent.width * 0.55
+                                Layout.maximumWidth: parent.width * 0.56
 
                                 MouseArea {
                                     id: stArtistHover
@@ -245,7 +537,7 @@ Item {
                                     cursorShape: !!track.primary_artist_id ? Qt.PointingHandCursor : Qt.ArrowCursor
                                     onClicked: {
                                         if (track.primary_artist_id) {
-                                            controller.expandedStage = false;
+                                            stage.minimizeStage();
                                             stage.openArtistRequested(track.primary_artist_id);
                                         }
                                     }
@@ -275,7 +567,7 @@ Item {
                                     cursorShape: !!track.album_id ? Qt.PointingHandCursor : Qt.ArrowCursor
                                     onClicked: {
                                         if (track.album_id) {
-                                            controller.expandedStage = false;
+                                            stage.minimizeStage();
                                             stage.openAlbumRequested(track.album_id);
                                         }
                                     }
@@ -286,13 +578,15 @@ Item {
 
                     // Full Interactive Scrubber
                     ColumnLayout {
+                        Layout.alignment: Qt.AlignHCenter
                         Layout.fillWidth: true
+                        Layout.maximumWidth: stage.drawerOpen ? 440 : 500
                         spacing: 4
 
                         Item {
                             id: stageScrub
                             Layout.fillWidth: true
-                            Layout.preferredHeight: 18
+                            Layout.preferredHeight: 20
 
                             readonly property real ratio: {
                                 if (stageScrubMouse.pressed && width > 0) {
@@ -322,9 +616,10 @@ Item {
                             }
 
                             Rectangle {
-                                width: 14
-                                height: 14
-                                radius: 7
+                                width: stageScrubMouse.containsMouse || stageScrubMouse.pressed ? 16 : 13
+                                height: width
+                                radius: width * 0.5
+                                Behavior on width { NumberAnimation { duration: 100 } }
                                 anchors.verticalCenter: parent.verticalCenter
                                 x: Math.max(0, Math.min(parent.width - width, parent.width * stageScrub.ratio - width / 2))
                                 color: Theme.ctaStart
@@ -376,46 +671,53 @@ Item {
                         }
                     }
 
-                    // Big Transport Row
+                    // Symmetrical Circular Transport Row
                     RowLayout {
                         Layout.alignment: Qt.AlignHCenter
-                        spacing: 14
+                        spacing: 16
 
-                        GoldButton {
-                            text: "Shuffle"
-                            variant: (controller && controller.shuffle) ? "gold" : "glass"
-                            compact: true
-                            onClicked: controller.shuffle = !controller.shuffle
+                        // Shuffle Circular Pill
+                        Rectangle {
+                            implicitWidth: 36
+                            implicitHeight: 36
+                            Layout.preferredWidth: 36
+                            Layout.preferredHeight: 36
+                            radius: 18
+                            color: stShufHover.containsMouse ? Theme.glassHover : (controller && controller.shuffle ? Qt.rgba(0.83, 0.69, 0.22, 0.18) : "transparent")
+                            border.width: (controller && controller.shuffle) ? 1 : 0
+                            border.color: Theme.borderGold
+                            AuroraIcon {
+                                anchors.centerIn: parent
+                                name: "shuffle"
+                                iconSize: 16
+                                color: (controller && controller.shuffle) ? Theme.goldBright : Theme.textSub
+                            }
+                            MouseArea {
+                                id: stShufHover
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: controller.shuffle = !controller.shuffle
+                            }
+                            ToolTip.visible: stShufHover.containsMouse
+                            ToolTip.text: (controller && controller.shuffle) ? "Shuffle ON" : "Shuffle OFF"
                         }
 
+                        // Previous Track
                         Rectangle {
-                            width: 40
-                            height: 40
-                            radius: 20
+                            implicitWidth: 42
+                            implicitHeight: 42
+                            Layout.preferredWidth: 42
+                            Layout.preferredHeight: 42
+                            radius: 21
                             color: stPrevMouse.containsMouse ? Theme.glassHover : Theme.glass
                             border.width: 1
                             border.color: Theme.borderSoft
-                            Canvas {
-                                id: stPrevCv
+                            AuroraIcon {
                                 anchors.centerIn: parent
-                                width: 16
-                                height: 16
-                                Connections {
-                                    target: Theme
-                                    function onDarkChanged() { stPrevCv.requestPaint(); }
-                                }
-                                onPaint: {
-                                    var ctx = getContext("2d");
-                                    ctx.clearRect(0, 0, width, height);
-                                    ctx.fillStyle = Theme.text;
-                                    ctx.fillRect(2, 3, 2.2, 10);
-                                    ctx.beginPath();
-                                    ctx.moveTo(13.5, 3);
-                                    ctx.lineTo(5.8, 8);
-                                    ctx.lineTo(13.5, 13);
-                                    ctx.closePath();
-                                    ctx.fill();
-                                }
+                                name: "prev"
+                                iconSize: 16
+                                color: stPrevMouse.containsMouse ? Theme.text : Theme.textSub
                             }
                             MouseArea {
                                 id: stPrevMouse
@@ -426,10 +728,13 @@ Item {
                             }
                         }
 
+                        // Luminous Gold Play/Pause Hero Pill
                         Rectangle {
-                            width: 56
-                            height: 56
-                            radius: 28
+                            implicitWidth: 58
+                            implicitHeight: 58
+                            Layout.preferredWidth: 58
+                            Layout.preferredHeight: 58
+                            radius: 29
                             scale: stPlayMouse.pressed ? 0.94 : (stPlayMouse.containsMouse ? 1.05 : 1.0)
                             Behavior on scale { NumberAnimation { duration: 110; easing.type: Easing.OutCubic } }
                             gradient: Gradient {
@@ -465,34 +770,21 @@ Item {
                             }
                         }
 
+                        // Next Track
                         Rectangle {
-                            width: 40
-                            height: 40
-                            radius: 20
+                            implicitWidth: 42
+                            implicitHeight: 42
+                            Layout.preferredWidth: 42
+                            Layout.preferredHeight: 42
+                            radius: 21
                             color: stNextMouse.containsMouse ? Theme.glassHover : Theme.glass
                             border.width: 1
                             border.color: Theme.borderSoft
-                            Canvas {
-                                id: stNextCv
+                            AuroraIcon {
                                 anchors.centerIn: parent
-                                width: 16
-                                height: 16
-                                Connections {
-                                    target: Theme
-                                    function onDarkChanged() { stNextCv.requestPaint(); }
-                                }
-                                onPaint: {
-                                    var ctx = getContext("2d");
-                                    ctx.clearRect(0, 0, width, height);
-                                    ctx.fillStyle = Theme.text;
-                                    ctx.fillRect(11.8, 3, 2.2, 10);
-                                    ctx.beginPath();
-                                    ctx.moveTo(2.5, 3);
-                                    ctx.lineTo(10.2, 8);
-                                    ctx.lineTo(2.5, 13);
-                                    ctx.closePath();
-                                    ctx.fill();
-                                }
+                                name: "next"
+                                iconSize: 16
+                                color: stNextMouse.containsMouse ? Theme.text : Theme.textSub
                             }
                             MouseArea {
                                 id: stNextMouse
@@ -503,117 +795,231 @@ Item {
                             }
                         }
 
-                        GoldButton {
-                            text: controller && controller.repeatMode === "one" ? "Rep 1" : (controller && controller.repeatMode === "all" ? "Rep All" : "Repeat")
-                            variant: (controller && controller.repeatMode !== "off") ? "gold" : "glass"
-                            compact: true
-                            onClicked: controller.cycleRepeatMode()
-                        }
-                    }
-
-                    // Bottom Action Strip: Offline Download, Radio, Volume
-                    RowLayout {
-                        Layout.fillWidth: true
-                        spacing: 8
-
-                        GoldButton {
-                            text: stage.isOffline ? "\u2713 Offline" : (stage.isDownloading ? "Saving..." : "\u2193 Offline")
-                            variant: stage.isOffline ? "glass" : "glass"
-                            compact: true
-                            onClicked: {
-                                if (stage.isOffline) controller.removeOfflineSong(stage.songId);
-                                else controller.downloadSongOffline(track);
-                            }
-                        }
-
-                        GoldButton {
-                            text: "\u2609 Radio"
-                            variant: "glass"
-                            compact: true
-                            onClicked: controller.startRadioFromSong(track)
-                        }
-
-                        GoldButton {
-                            text: "Deep Bass"
-                            variant: (controller && controller.deepBassActive) ? "gold" : "glass"
-                            compact: true
-                            onClicked: controller.toggleDeepBass()
-                        }
-
-                        Item { Layout.fillWidth: true }
-
-                        Text {
-                            text: Math.round(controller ? controller.volume : 100) + "%"
-                            font.family: Theme.fontMono
-                            font.pixelSize: 10
-                            color: Theme.muted
-                        }
-
-                        Item {
-                            id: stageVolTrack
-                            Layout.preferredWidth: 84
-                            Layout.preferredHeight: 18
-                            readonly property real vr: controller ? Math.max(0.0, Math.min(1.0, controller.volume / 150.0)) : 0.6
-                            Rectangle {
-                                anchors.verticalCenter: parent.verticalCenter
-                                anchors.left: parent.left
-                                anchors.right: parent.right
-                                height: 5
-                                radius: 2.5
-                                color: Theme.borderSoft
-                                Rectangle {
-                                    width: parent.width * stageVolTrack.vr
-                                    height: parent.height
-                                    radius: 2.5
-                                    color: Theme.gold
-                                }
+                        // Repeat Circular Pill
+                        Rectangle {
+                            implicitWidth: 36
+                            implicitHeight: 36
+                            Layout.preferredWidth: 36
+                            Layout.preferredHeight: 36
+                            radius: 18
+                            color: stRepHover.containsMouse ? Theme.glassHover : (controller && controller.repeatMode !== "off" ? Qt.rgba(0.83, 0.69, 0.22, 0.18) : "transparent")
+                            border.width: (controller && controller.repeatMode !== "off") ? 1 : 0
+                            border.color: Theme.borderGold
+                            AuroraIcon {
+                                anchors.centerIn: parent
+                                name: (controller && controller.repeatMode === "one") ? "repeat_one" : "repeat"
+                                iconSize: 16
+                                color: (controller && controller.repeatMode !== "off") ? Theme.goldBright : Theme.textSub
                             }
                             MouseArea {
+                                id: stRepHover
                                 anchors.fill: parent
+                                hoverEnabled: true
                                 cursorShape: Qt.PointingHandCursor
-                                onPositionChanged: function(m) {
-                                    if (pressed && controller && stageVolTrack.width > 0) {
-                                        controller.volume = Math.max(0.0, Math.min(150.0, (m.x / stageVolTrack.width) * 150.0));
-                                    }
-                                }
-                                onPressed: function(m) {
-                                    if (controller && stageVolTrack.width > 0) {
-                                        controller.volume = Math.max(0.0, Math.min(150.0, (m.x / stageVolTrack.width) * 150.0));
-                                    }
-                                }
+                                onClicked: controller.cycleRepeatMode()
                             }
+                            ToolTip.visible: stRepHover.containsMouse
+                            ToolTip.text: (controller && controller.repeatMode === "one") ? "Repeat One" : ((controller && controller.repeatMode === "all") ? "Repeat All" : "Repeat Off")
                         }
                     }
 
-                    Item { Layout.fillHeight: true }
+                    // Frosted Utility & On-Demand Panel Dock
+                    GlassPanel {
+                        Layout.alignment: Qt.AlignHCenter
+                        Layout.fillWidth: true
+                        Layout.maximumWidth: stage.drawerOpen ? heroCol.width : 800
+                        Layout.preferredHeight: utilFlow.implicitHeight + 16
+                        panelRadius: 18
+                        lightweight: true
+                        strong: true
+
+                        Flow {
+                            id: utilFlow
+                            x: 10
+                            y: 8
+                            width: Math.max(0, parent.width - 20)
+                            spacing: 6
+
+                            GoldButton {
+                                text: stage.isOffline ? "Offline" : (stage.isDownloading ? "Saving..." : "Offline")
+                                iconName: stage.isOffline ? "check" : "download"
+                                variant: stage.isOffline ? "gold" : "glass"
+                                compact: true
+                                onClicked: {
+                                    if (stage.isOffline) controller.removeOfflineSong(stage.songId);
+                                    else controller.downloadSongOffline(track);
+                                }
+                            }
+
+                            GoldButton {
+                                text: "Radio"
+                                iconName: "radio"
+                                variant: "glass"
+                                compact: true
+                                onClicked: controller.startRadioFromSong(track)
+                            }
+
+                            GoldButton {
+                                text: "Deep Bass"
+                                iconName: "waveform"
+                                variant: (controller && controller.deepBassActive) ? "gold" : "glass"
+                                compact: true
+                                onClicked: controller.toggleDeepBass()
+                            }
+
+                            // Inline Volume Group
+                            Rectangle {
+                                height: 34
+                                width: volCluster.implicitWidth + 16
+                                radius: 11
+                                color: Theme.glass
+                                border.width: 1
+                                border.color: Theme.borderSoft
+
+                                Row {
+                                    id: volCluster
+                                    anchors.centerIn: parent
+                                    spacing: 6
+
+                                    Item {
+                                        width: 18
+                                        height: 18
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        AuroraIcon {
+                                            anchors.centerIn: parent
+                                            name: (controller && (controller.muted || controller.volume <= 0.1)) ? "volume_mute" : "volume"
+                                            iconSize: 14
+                                            color: volMuteHover.containsMouse ? Theme.goldBright : Theme.textSub
+                                        }
+                                        MouseArea {
+                                            id: volMuteHover
+                                            anchors.fill: parent
+                                            hoverEnabled: true
+                                            cursorShape: Qt.PointingHandCursor
+                                            onClicked: if (controller) controller.toggleMute()
+                                        }
+                                    }
+
+                                    Item {
+                                        id: stageVolTrack
+                                        width: stage.drawerOpen ? 52 : 64
+                                        height: 18
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        readonly property real vr: controller ? Math.max(0.0, Math.min(1.0, controller.volume / 150.0)) : 0.6
+                                        Rectangle {
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            anchors.left: parent.left
+                                            anchors.right: parent.right
+                                            height: 4
+                                            radius: 2
+                                            color: Theme.borderSoft
+                                            Rectangle {
+                                                width: parent.width * stageVolTrack.vr
+                                                height: parent.height
+                                                radius: 2
+                                                color: Theme.gold
+                                            }
+                                        }
+                                        MouseArea {
+                                            anchors.fill: parent
+                                            cursorShape: Qt.PointingHandCursor
+                                            onPositionChanged: function(m) {
+                                                if (pressed && controller && stageVolTrack.width > 0) {
+                                                    controller.volume = Math.max(0.0, Math.min(150.0, (m.x / stageVolTrack.width) * 150.0));
+                                                }
+                                            }
+                                            onPressed: function(m) {
+                                                if (controller && stageVolTrack.width > 0) {
+                                                    controller.volume = Math.max(0.0, Math.min(150.0, (m.x / stageVolTrack.width) * 150.0));
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    Text {
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        text: Math.round(controller ? controller.volume : 100) + "%"
+                                        font.family: Theme.fontMono
+                                        font.pixelSize: 10
+                                        color: Theme.muted
+                                    }
+                                }
+                            }
+
+                            // Hairline Divider when Drawer Toggles Sit Inline (anchor-free wrapper for Flow compatibility)
+                            Item {
+                                visible: !stage.drawerOpen
+                                width: 9
+                                height: 34
+
+                                Rectangle {
+                                    anchors.centerIn: parent
+                                    width: 1
+                                    height: 20
+                                    color: Theme.borderSoft
+                                }
+                            }
+
+                            // On-Demand Right Drawer Triggers (hidden when Drawer Header Tabs are already visible on the right)
+                            GoldButton {
+                                visible: !stage.drawerOpen
+                                text: "Lyrics"
+                                iconName: "lyrics"
+                                variant: "glass"
+                                compact: true
+                                onClicked: stage.toggleDrawer(0)
+                            }
+
+                            GoldButton {
+                                visible: !stage.drawerOpen
+                                text: "Queue (" + (controller ? controller.queue.length : 0) + ")"
+                                iconName: "queue"
+                                variant: "glass"
+                                compact: true
+                                onClicked: stage.toggleDrawer(1)
+                            }
+
+                            GoldButton {
+                                visible: !stage.drawerOpen
+                                text: "EQ & FX"
+                                iconName: "sliders"
+                                variant: "glass"
+                                compact: true
+                                onClicked: stage.toggleDrawer(2)
+                            }
+                        }
+                    }
                 }
             }
 
-            // Right Column: Tabbed Lyrics / Queue / 10-Band EQ & Audio
+            // Right On-Demand Slide-Out Drawer (Hidden unless Lyrics, Queue, or EQ & FX clicked)
             GlassPanel {
+                visible: stage.drawerOpen
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 panelRadius: 24
                 strong: true
+                accentRim: true
 
                 ColumnLayout {
                     anchors.fill: parent
                     anchors.margins: 20
                     spacing: 14
 
-                    // Segmented Tab Row
+                    // Segmented Tab Row + Close Drawer Button
                     RowLayout {
                         Layout.fillWidth: true
                         spacing: 8
 
                         Repeater {
                             model: [
-                                { idx: 0, label: "Synced Lyrics" },
-                                { idx: 1, label: "Up Next Queue (" + (controller ? controller.queue.length : 0) + ")" },
-                                { idx: 2, label: "10-Band EQ & Audio" }
+                                { idx: 0, label: "Synced Lyrics", icon: "lyrics" },
+                                { idx: 1, label: "Up Next Queue (" + (controller ? controller.queue.length : 0) + ")", icon: "queue" },
+                                { idx: 2, label: "10-Band EQ & Audio", icon: "sliders" }
                             ]
                             delegate: GoldButton {
                                 text: modelData.label
+                                iconName: modelData.icon
                                 variant: stage.activeTab === modelData.idx ? "gold" : "glass"
                                 compact: true
                                 onClicked: stage.activeTab = modelData.idx
@@ -621,6 +1027,34 @@ Item {
                         }
 
                         Item { Layout.fillWidth: true }
+
+                        Rectangle {
+                            implicitWidth: 32
+                            implicitHeight: 32
+                            Layout.preferredWidth: 32
+                            Layout.preferredHeight: 32
+                            radius: 16
+                            color: closeDrawerHover.containsMouse ? Theme.glassHover : Theme.glass
+                            border.width: 1
+                            border.color: closeDrawerHover.containsMouse ? Theme.borderGold : Theme.borderSoft
+
+                            AuroraIcon {
+                                anchors.centerIn: parent
+                                name: "close"
+                                iconSize: 13
+                                color: closeDrawerHover.containsMouse ? Theme.goldBright : Theme.textSub
+                            }
+
+                            MouseArea {
+                                id: closeDrawerHover
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: stage.activeTab = -1
+                            }
+                            ToolTip.visible: closeDrawerHover.containsMouse
+                            ToolTip.text: "Hide panel (Esc)"
+                        }
                     }
 
                     // TAB 0: SYNCED LYRICS
@@ -675,7 +1109,7 @@ Item {
                                         anchors.rightMargin: 16
                                         text: modelData.text || ""
                                         font.family: Theme.fontSans
-                                        font.pixelSize: isCue ? 20 : 16
+                                        font.pixelSize: isCue ? 21 : 16
                                         font.weight: isCue ? Font.Black : Font.DemiBold
                                         color: isCue ? Theme.goldBright : Theme.textSub
                                         opacity: isCue ? 1.0 : 0.72
@@ -727,7 +1161,8 @@ Item {
                                 }
                                 GoldButton {
                                     Layout.alignment: Qt.AlignHCenter
-                                    text: "\u21BB Refresh Lyrics"
+                                    text: "Refresh Lyrics"
+                                    iconName: "refresh"
                                     variant: "glass"
                                     compact: true
                                     onClicked: controller.fetchLyricsForCurrent(true)
@@ -754,11 +1189,12 @@ Item {
                             anchors.fill: parent
                             spacing: 10
 
-                            RowLayout {
+                            Flow {
                                 Layout.fillWidth: true
                                 spacing: 8
                                 GoldButton {
-                                    text: "+ Save Queue Playlist"
+                                    text: "Save Queue Playlist"
+                                    iconName: "plus"
                                     variant: "glass"
                                     compact: true
                                     onClicked: {
@@ -768,6 +1204,7 @@ Item {
                                 }
                                 GoldButton {
                                     text: "Start Radio"
+                                    iconName: "radio"
                                     variant: "glass"
                                     compact: true
                                     enabledBtn: controller && controller.hasTrack
@@ -775,13 +1212,14 @@ Item {
                                 }
                                 GoldButton {
                                     text: (controller && controller.autoplayRadio) ? "Auto Radio ON" : "Auto Radio OFF"
+                                    iconName: "sparkles"
                                     variant: (controller && controller.autoplayRadio) ? "gold" : "glass"
                                     compact: true
                                     onClicked: controller.setAutoplayRadio(!controller.autoplayRadio)
                                 }
-                                Item { Layout.fillWidth: true }
                                 GoldButton {
                                     text: "Clear Queue"
+                                    iconName: "close"
                                     variant: "danger"
                                     compact: true
                                     onClicked: controller.clearQueue()
@@ -817,6 +1255,7 @@ Item {
 
                                 GoldButton {
                                     text: "Save"
+                                    iconName: "check"
                                     variant: "gold"
                                     compact: true
                                     onClicked: {
@@ -861,19 +1300,44 @@ Item {
                                         anchors.rightMargin: 10
                                         spacing: 10
 
-                                        Text {
-                                            text: isCurrent ? "\u25B6" : String(index + 1)
-                                            font.family: Theme.fontMono
-                                            font.pixelSize: 11
-                                            font.weight: Font.Bold
-                                            color: isCurrent ? Theme.goldBright : Theme.muted
+                                        Item {
+                                            implicitWidth: 22
+                                            implicitHeight: 22
                                             Layout.preferredWidth: 22
-                                            horizontalAlignment: Text.AlignHCenter
+                                            Layout.preferredHeight: 22
+
+                                            EqBarsIndicator {
+                                                anchors.centerIn: parent
+                                                visible: isCurrent && !!(controller && controller.playing)
+                                                active: !!(controller && controller.playing)
+                                                barWidth: 2.5
+                                                barHeight: 13
+                                                barSpacing: 2
+                                                barColor: Theme.goldBright
+                                            }
+                                            AuroraIcon {
+                                                anchors.centerIn: parent
+                                                visible: isCurrent && !(controller && controller.playing)
+                                                name: "pause"
+                                                iconSize: 12
+                                                color: Theme.goldBright
+                                            }
+                                            Text {
+                                                anchors.centerIn: parent
+                                                visible: !isCurrent
+                                                text: String(index + 1)
+                                                font.family: Theme.fontMono
+                                                font.pixelSize: 11
+                                                font.weight: Font.Bold
+                                                color: Theme.muted
+                                            }
                                         }
 
                                         Rectangle {
-                                            width: 36
-                                            height: 36
+                                            implicitWidth: 36
+                                            implicitHeight: 36
+                                            Layout.preferredWidth: 36
+                                            Layout.preferredHeight: 36
                                             radius: 8
                                             clip: true
                                             color: Theme.glassStrong
@@ -909,20 +1373,23 @@ Item {
 
                                         GoldButton {
                                             visible: index > 0
-                                            text: "\u25B2"
+                                            iconName: "chevron_up"
+                                            iconOnly: true
                                             variant: "glass"
                                             compact: true
                                             onClicked: controller.moveQueueItem(index, index - 1)
                                         }
                                         GoldButton {
                                             visible: index + 1 < (controller ? controller.queue.length : 0)
-                                            text: "\u25BC"
+                                            iconName: "chevron_down"
+                                            iconOnly: true
                                             variant: "glass"
                                             compact: true
                                             onClicked: controller.moveQueueItem(index, index + 1)
                                         }
                                         GoldButton {
-                                            text: "\u2715"
+                                            iconName: "close"
+                                            iconOnly: true
                                             variant: "glass"
                                             compact: true
                                             onClicked: controller.removeFromQueue(index)
@@ -947,7 +1414,26 @@ Item {
 
                             ColumnLayout {
                                 width: Math.max(320, eqScroll.availableWidth - 8)
-                                spacing: 18
+                                spacing: 16
+
+                                // Web-Matched 36-Bar Live FFT Spectrum Strip
+                                GlassPanel {
+                                    Layout.fillWidth: true
+                                    Layout.preferredHeight: 92
+                                    panelRadius: 16
+                                    lightweight: true
+                                    accentRim: !!(controller && controller.eqEnabled)
+
+                                    EqSpectrumVisualizer {
+                                        anchors.fill: parent
+                                        anchors.margins: 10
+                                        barCount: 36
+                                        levels: controller ? controller.spectrumBars36 : []
+                                        eqEnabled: !!(controller && controller.eqEnabled)
+                                        deepBassActive: !!(controller && controller.deepBassActive)
+                                        playing: !!(controller && controller.playing)
+                                    }
+                                }
 
                                 // Aurora Deep Bass Mode Highlight Card
                                 GlassPanel {
@@ -962,6 +1448,13 @@ Item {
                                         anchors.fill: parent
                                         anchors.margins: 14
                                         spacing: 12
+                                        AuroraIcon {
+                                            name: "waveform"
+                                            iconSize: 20
+                                            color: (controller && controller.deepBassActive) ? Theme.goldBright : Theme.textSub
+                                            Layout.preferredWidth: 20
+                                            Layout.preferredHeight: 20
+                                        }
                                         ColumnLayout {
                                             Layout.fillWidth: true
                                             spacing: 2
@@ -983,6 +1476,7 @@ Item {
                                         }
                                         GoldButton {
                                             text: (controller && controller.deepBassActive) ? "Deep Bass ON" : "Enable Deep Bass"
+                                            iconName: "sparkles"
                                             variant: (controller && controller.deepBassActive) ? "gold" : "glass"
                                             compact: true
                                             onClicked: controller.toggleDeepBass()
@@ -995,15 +1489,17 @@ Item {
                                     Layout.fillWidth: true
                                     spacing: 12
                                     Text {
+                                        Layout.fillWidth: true
                                         text: "10-Band Native libmpv Equalizer"
                                         font.family: Theme.fontSans
                                         font.pixelSize: 15
                                         font.weight: Font.Bold
                                         color: Theme.text
+                                        elide: Text.ElideRight
                                     }
-                                    Item { Layout.fillWidth: true }
                                     GoldButton {
                                         text: controller && controller.eqEnabled ? "EQ Active" : "Enable EQ"
+                                        iconName: "sliders"
                                         variant: controller && controller.eqEnabled ? "gold" : "glass"
                                         compact: true
                                         onClicked: controller.eqEnabled = !controller.eqEnabled
@@ -1126,7 +1622,8 @@ Item {
                                                 font.weight: Font.Bold
                                                 color: Theme.textSub
                                             }
-                                            RowLayout {
+                                            Flow {
+                                                Layout.fillWidth: true
                                                 spacing: 6
                                                 Repeater {
                                                     model: ["320kbps", "160kbps", "96kbps"]
@@ -1157,7 +1654,8 @@ Item {
                                                 font.weight: Font.Bold
                                                 color: Theme.textSub
                                             }
-                                            RowLayout {
+                                            Flow {
+                                                Layout.fillWidth: true
                                                 spacing: 6
                                                 Repeater {
                                                     model: [0.75, 1.0, 1.25, 1.5]
@@ -1229,7 +1727,8 @@ Item {
                                                 color: Theme.textSub
                                             }
                                             GoldButton {
-                                                text: (controller && controller.preferProxy) ? "Go Range Proxy Primary" : "Direct CDN + Auto-Proxy Failover"
+                                                Layout.fillWidth: true
+                                                text: (controller && controller.preferProxy) ? "Go Range Proxy Primary" : "Direct CDN + Auto-Proxy"
                                                 variant: (controller && controller.preferProxy) ? "gold" : "glass"
                                                 compact: true
                                                 onClicked: controller.setPreferProxy(!controller.preferProxy)

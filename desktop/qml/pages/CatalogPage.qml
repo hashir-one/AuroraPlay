@@ -183,7 +183,8 @@ Item {
                             anchors.right: parent.right
                             anchors.rightMargin: 6
                             anchors.verticalCenter: parent.verticalCenter
-                            text: "\u2715"
+                            iconName: "close"
+                            iconOnly: true
                             variant: "glass"
                             compact: true
                             onClicked: {
@@ -208,7 +209,8 @@ Item {
                 Rectangle {
                     visible: catalogPage.activeType !== "mylist" && App.genres.length > 0
                     Layout.fillWidth: true
-                    height: 1
+                    implicitHeight: 1
+                    Layout.preferredHeight: 1
                     color: Theme.borderSoft
                 }
 
@@ -219,7 +221,8 @@ Item {
                     spacing: 6
 
                     GoldButton {
-                        text: "\u2039"
+                        iconName: "chevron_left"
+                        iconOnly: true
                         variant: "glass"
                         compact: true
                         visible: genreBar.contentWidth > genreBar.width
@@ -266,7 +269,8 @@ Item {
                     }
 
                     GoldButton {
-                        text: "\u203A"
+                        iconName: "chevron_right"
+                        iconOnly: true
                         variant: "glass"
                         compact: true
                         visible: genreBar.contentWidth > genreBar.width
@@ -384,7 +388,8 @@ Item {
                 anchors.bottom: parent.bottom
                 anchors.rightMargin: 18
                 anchors.bottomMargin: 14
-                text: "\u2191 Top"
+                text: "Top"
+                iconName: "arrow_up"
                 compact: true
                 variant: "gold"
                 onClicked: grid.contentY = 0

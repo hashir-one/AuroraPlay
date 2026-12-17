@@ -26,4 +26,5 @@ private slots:
     void musicEqualizerFilterAndLrcParser();
     void musicControllerPersistenceAndFailover();
     void musicSearchRadioAndOnboarding();
+    void audioSpectrumFftAndBandIsolation();
 };

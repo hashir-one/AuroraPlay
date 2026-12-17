@@ -515,7 +515,8 @@ Item {
                         Rectangle {
                             visible: App.updater.downloading
                             Layout.fillWidth: true
-                            height: 5
+                            implicitHeight: 5
+                            Layout.preferredHeight: 5
                             radius: 2.5
                             color: Theme.border
                             Rectangle {

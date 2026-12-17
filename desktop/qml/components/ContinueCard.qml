@@ -74,11 +74,11 @@ Item {
                     scale: hoverArea.containsMouse ? 1.08 : 0.94
                     Behavior on scale { NumberAnimation { duration: 150 } }
 
-                    Text {
+                    AuroraIcon {
                         anchors.centerIn: parent
                         anchors.horizontalCenterOffset: 2
-                        text: "\u25B6"
-                        font.pixelSize: 15
+                        name: "play"
+                        iconSize: 15
                         color: Theme.ctaInk
                     }
                 }
@@ -96,10 +96,10 @@ Item {
                     border.width: 1
                     border.color: Qt.rgba(1, 1, 1, 0.28)
 
-                    Text {
+                    AuroraIcon {
                         anchors.centerIn: parent
-                        text: "\u2715"
-                        font.pixelSize: 11
+                        name: "close"
+                        iconSize: 11
                         color: "#F8FAFC"
                     }
 

@@ -35,7 +35,8 @@ ColumnLayout {
             spacing: 4
 
             GoldButton {
-                text: "\u2039"
+                iconName: "chevron_left"
+                iconOnly: true
                 variant: "glass"
                 compact: true
                 enabledBtn: list.contentX > 2
@@ -43,7 +44,8 @@ ColumnLayout {
             }
 
             GoldButton {
-                text: "\u203A"
+                iconName: "chevron_right"
+                iconOnly: true
                 variant: "glass"
                 compact: true
                 enabledBtn: list.contentX < (list.contentWidth - list.width - 2)

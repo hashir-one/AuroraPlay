@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(AuroraPlayDesktop VERSION 1.1.0 LANGUAGES CXX)
+project(AuroraPlayDesktop VERSION 1.2.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -51,6 +51,8 @@ add_library(auroraplay_core STATIC
     src/player/MpvLibrary.cpp
     src/player/MpvAudioPlayer.hpp
     src/player/MpvAudioPlayer.cpp
+    src/player/AudioSpectrumAnalyzer.hpp
+    src/player/AudioSpectrumAnalyzer.cpp
     src/core/MusicController.hpp
     src/core/MusicController.cpp
     src/core/AppController.hpp
@@ -132,6 +134,9 @@ qt_add_qml_module(AuroraPlay
         qml/components/SplashOverlay.qml
         qml/components/GlassPanel.qml
         qml/components/GoldButton.qml
+        qml/components/AuroraIcon.qml
+        qml/components/EqBarsIndicator.qml
+        qml/components/EqSpectrumVisualizer.qml
         qml/components/PlayPauseIcon.qml
         qml/components/SmoothScrollBehavior.qml
         qml/components/PosterCard.qml

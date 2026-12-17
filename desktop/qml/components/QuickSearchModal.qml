@@ -142,26 +142,12 @@ Item {
                 Layout.fillWidth: true
                 spacing: 10
 
-                Canvas {
-                    width: 17
-                    height: 17
-                    antialiasing: true
-                    property color col: Theme.goldBright
-                    onColChanged: requestPaint()
-                    onPaint: {
-                        var ctx = getContext("2d");
-                        ctx.clearRect(0, 0, width, height);
-                        ctx.strokeStyle = col;
-                        ctx.lineWidth = 2.0;
-                        ctx.lineCap = "round";
-                        ctx.beginPath();
-                        ctx.arc(7.2, 7.2, 4.8, 0, Math.PI * 2);
-                        ctx.stroke();
-                        ctx.beginPath();
-                        ctx.moveTo(10.8, 10.8);
-                        ctx.lineTo(15.2, 15.2);
-                        ctx.stroke();
-                    }
+                AuroraIcon {
+                    name: "search"
+                    iconSize: 17
+                    color: Theme.goldBright
+                    Layout.preferredWidth: 17
+                    Layout.preferredHeight: 17
                 }
 
                 TextField {
@@ -223,7 +209,8 @@ Item {
 
             Rectangle {
                 Layout.fillWidth: true
-                height: 1
+                implicitHeight: 1
+                Layout.preferredHeight: 1
                 color: Theme.borderSoft
             }
 
@@ -290,8 +277,10 @@ Item {
                         spacing: 10
 
                         Rectangle {
-                            width: 34
-                            height: 44
+                            implicitWidth: 34
+                            implicitHeight: 44
+                            Layout.preferredWidth: 34
+                            Layout.preferredHeight: 44
                             radius: 7
                             color: Theme.dark ? "#171821" : "#E6E1D6"
                             clip: true
@@ -332,12 +321,22 @@ Item {
                             }
                         }
 
-                        Text {
-                            text: "Open \u2192"
-                            font.family: Theme.fontSans
-                            font.pixelSize: 12
-                            font.weight: Font.Bold
-                            color: Theme.goldBright
+                        Row {
+                            spacing: 4
+                            Text {
+                                anchors.verticalCenter: parent.verticalCenter
+                                text: "Open"
+                                font.family: Theme.fontSans
+                                font.pixelSize: 12
+                                font.weight: Font.Bold
+                                color: Theme.goldBright
+                            }
+                            AuroraIcon {
+                                anchors.verticalCenter: parent.verticalCenter
+                                name: "arrow_right"
+                                iconSize: 12
+                                color: Theme.goldBright
+                            }
                         }
                     }
 
@@ -368,7 +367,8 @@ Item {
                 Item { Layout.fillWidth: true }
 
                 GoldButton {
-                    text: "Open Full Grid \u2192"
+                    text: "Open Full Grid"
+                    iconName: "arrow_right"
                     variant: "glass"
                     compact: true
                     onClicked: {

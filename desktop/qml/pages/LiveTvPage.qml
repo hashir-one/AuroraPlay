@@ -112,7 +112,8 @@ Item {
                                 anchors.right: parent.right
                                 anchors.rightMargin: 6
                                 anchors.verticalCenter: parent.verticalCenter
-                                text: "\u2715"
+                                iconName: "close"
+                                iconOnly: true
                                 variant: "glass"
                                 compact: true
                                 onClicked: {
@@ -133,7 +134,9 @@ Item {
 
                         GoldButton {
                             anchors.verticalCenter: parent.verticalCenter
-                            text: livePage.favOnly ? "\u2605 Favorites On" : "\u2606 Favorites"
+                            text: livePage.favOnly ? "Favorites On" : "Favorites"
+                            iconName: "star"
+                            iconFilled: livePage.favOnly
                             variant: livePage.favOnly ? "gold" : "glass"
                             compact: true
                             onClicked: {
@@ -152,7 +155,8 @@ Item {
 
                     GoldButton {
                         visible: catFlick.contentWidth > catFlick.width + 4
-                        text: "\u2039"
+                        iconName: "chevron_left"
+                        iconOnly: true
                         variant: "glass"
                         compact: true
                         enabledBtn: catFlick.contentX > 2
@@ -198,7 +202,8 @@ Item {
 
                     GoldButton {
                         visible: catFlick.contentWidth > catFlick.width + 4
-                        text: "\u203A"
+                        iconName: "chevron_right"
+                        iconOnly: true
                         variant: "glass"
                         compact: true
                         enabledBtn: catFlick.contentX < (catFlick.contentWidth - catFlick.width - 2)
@@ -214,7 +219,8 @@ Item {
 
                     GoldButton {
                         visible: countryFlick.contentWidth > countryFlick.width + 4
-                        text: "\u2039"
+                        iconName: "chevron_left"
+                        iconOnly: true
                         variant: "glass"
                         compact: true
                         enabledBtn: countryFlick.contentX > 2
@@ -262,7 +268,8 @@ Item {
 
                     GoldButton {
                         visible: countryFlick.contentWidth > countryFlick.width + 4
-                        text: "\u203A"
+                        iconName: "chevron_right"
+                        iconOnly: true
                         variant: "glass"
                         compact: true
                         enabledBtn: countryFlick.contentX < (countryFlick.contentWidth - countryFlick.width - 2)
@@ -406,10 +413,11 @@ Item {
                                 border.width: 1
                                 border.color: modelData.is_favorite ? Theme.ctaStart : Theme.borderSoft
 
-                                Text {
+                                AuroraIcon {
                                     anchors.centerIn: parent
-                                    text: modelData.is_favorite ? "\u2605" : "\u2606"
-                                    font.pixelSize: 13
+                                    name: "star"
+                                    filled: !!modelData.is_favorite
+                                    iconSize: 13
                                     color: modelData.is_favorite ? Theme.ctaInk : Theme.textSub
                                 }
 
@@ -436,11 +444,11 @@ Item {
                                 border.width: 1
                                 border.color: chCardHover.containsMouse ? Theme.ctaStart : Theme.borderSoft
 
-                                Text {
+                                AuroraIcon {
                                     anchors.centerIn: parent
                                     anchors.horizontalCenterOffset: 1
-                                    text: "\u25B6"
-                                    font.pixelSize: 11
+                                    name: "play"
+                                    iconSize: 12
                                     color: chCardHover.containsMouse ? Theme.ctaInk : Theme.textSub
                                 }
                             }

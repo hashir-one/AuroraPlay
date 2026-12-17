@@ -5,15 +5,21 @@ Item {
     id: btn
     property string text: ""
     property string badge: ""
+    property string iconName: ""
+    property bool iconFilled: false
+    property real iconSize: compact ? 13 : 14
     property string iconGlyph: ""
     property string variant: "gold" // "gold" | "glass" | "heroGlass" | "danger"
     property bool compact: false
+    property bool iconOnly: false
     property bool enabledBtn: true
     property real hoverSweep: -0.5
     signal clicked()
 
     implicitHeight: compact ? 34 : 44
-    implicitWidth: Math.max(compact ? 76 : 118, row.implicitWidth + (compact ? 26 : 36))
+    implicitWidth: iconOnly
+                   ? (compact ? 36 : 44)
+                   : Math.max(compact ? 72 : 118, row.implicitWidth + (compact ? 26 : 36))
     opacity: enabledBtn ? 1.0 : 0.52
 
     scale: mouseArea.pressed && enabledBtn ? 0.975 : (mouseArea.containsMouse && enabledBtn ? 1.022 : 1.0)
@@ -108,10 +114,19 @@ Item {
     Row {
         id: row
         anchors.centerIn: parent
-        spacing: compact ? 6 : 8
+        spacing: (btn.text !== "" && (btn.iconName !== "" || btn.iconGlyph !== "")) ? (compact ? 6 : 8) : 0
+
+        AuroraIcon {
+            visible: btn.iconName !== ""
+            name: btn.iconName
+            filled: btn.iconFilled
+            iconSize: btn.iconSize
+            color: btn.variant === "gold" ? Theme.ctaInk : (btn.variant === "danger" ? Theme.dangerRed : (btn.variant === "heroGlass" ? "#F8FAFC" : Theme.text))
+            anchors.verticalCenter: parent.verticalCenter
+        }
 
         Text {
-            visible: btn.iconGlyph !== ""
+            visible: btn.iconName === "" && btn.iconGlyph !== ""
             text: btn.iconGlyph
             font.family: Theme.fontSans
             font.pixelSize: compact ? 12 : 14
@@ -121,6 +136,7 @@ Item {
         }
 
         Text {
+            visible: btn.text !== ""
             text: btn.text
             font.family: Theme.fontSans
             font.pixelSize: compact ? 13 : 14

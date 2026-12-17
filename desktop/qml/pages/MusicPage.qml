@@ -102,19 +102,44 @@ Item {
             anchors.rightMargin: 12
             spacing: 12
 
-            Text {
-                text: isActiveTrack && controller && controller.playing ? "\u25B6" : String(sRow.rowIndex + 1)
-                font.family: Theme.fontMono
-                font.pixelSize: 11
-                font.weight: Font.Bold
-                color: isActiveTrack ? Theme.goldBright : Theme.muted
+            Item {
+                implicitWidth: 24
+                implicitHeight: 24
                 Layout.preferredWidth: 24
-                horizontalAlignment: Text.AlignHCenter
+                Layout.preferredHeight: 24
+
+                EqBarsIndicator {
+                    anchors.centerIn: parent
+                    visible: isActiveTrack && !!(controller && controller.playing)
+                    active: !!(controller && controller.playing)
+                    barWidth: 2.5
+                    barHeight: 13
+                    barSpacing: 2
+                    barColor: Theme.goldBright
+                }
+                AuroraIcon {
+                    anchors.centerIn: parent
+                    visible: isActiveTrack && !(controller && controller.playing)
+                    name: "pause"
+                    iconSize: 12
+                    color: Theme.goldBright
+                }
+                Text {
+                    anchors.centerIn: parent
+                    visible: !isActiveTrack
+                    text: String(sRow.rowIndex + 1)
+                    font.family: Theme.fontMono
+                    font.pixelSize: 11
+                    font.weight: Font.Bold
+                    color: Theme.muted
+                }
             }
 
             Rectangle {
-                width: 40
-                height: 40
+                implicitWidth: 40
+                implicitHeight: 40
+                Layout.preferredWidth: 40
+                Layout.preferredHeight: 40
                 radius: 9
                 clip: true
                 color: Theme.glassStrong
@@ -127,10 +152,10 @@ Item {
                         GradientStop { position: 0.0; color: "#2A2110" }
                         GradientStop { position: 1.0; color: "#101219" }
                     }
-                    Text {
+                    AuroraIcon {
                         anchors.centerIn: parent
-                        text: "\u266B"
-                        font.pixelSize: 16
+                        name: "music_note"
+                        iconSize: 16
                         color: Theme.goldBright
                     }
                 }
@@ -140,6 +165,27 @@ Item {
                     source: sRow.song.cover ? App.thumbSource(sRow.song.cover) : ""
                     fillMode: Image.PreserveAspectCrop
                     asynchronous: true
+                }
+                Rectangle {
+                    anchors.fill: parent
+                    visible: isActiveTrack
+                    color: Qt.rgba(0.03, 0.04, 0.06, 0.56)
+                    EqBarsIndicator {
+                        anchors.centerIn: parent
+                        visible: !!(controller && controller.playing)
+                        active: !!(controller && controller.playing)
+                        barWidth: 2.5
+                        barHeight: 13
+                        barSpacing: 2
+                        barColor: Theme.goldBright
+                    }
+                    AuroraIcon {
+                        anchors.centerIn: parent
+                        visible: !(controller && controller.playing)
+                        name: "pause"
+                        iconSize: 13
+                        color: Theme.goldBright
+                    }
                 }
             }
 
@@ -160,13 +206,17 @@ Item {
                     }
                     Rectangle {
                         visible: sRow.isOffline
-                        height: 16
-                        width: 44
+                        implicitWidth: offBadgeTxt.implicitWidth + 12
+                        implicitHeight: 17
+                        Layout.preferredWidth: implicitWidth
+                        Layout.preferredHeight: 17
                         radius: 6
+                        clip: true
                         color: Theme.okBg
                         border.width: 1
                         border.color: Theme.okGreen
                         Text {
+                            id: offBadgeTxt
                             anchors.centerIn: parent
                             text: "OFFLINE"
                             font.family: Theme.fontMono
@@ -196,14 +246,17 @@ Item {
             }
 
             Rectangle {
-                width: 28
-                height: 28
+                implicitWidth: 28
+                implicitHeight: 28
+                Layout.preferredWidth: 28
+                Layout.preferredHeight: 28
                 radius: 14
                 color: rowLikeHover.containsMouse ? Theme.glassHover : "transparent"
-                Text {
+                AuroraIcon {
                     anchors.centerIn: parent
-                    text: sRow.isLiked ? "\u2665" : "\u2661"
-                    font.pixelSize: 14
+                    name: "heart"
+                    filled: sRow.isLiked
+                    iconSize: 14
                     color: sRow.isLiked ? Theme.gold : Theme.muted
                 }
                 MouseArea {
@@ -217,14 +270,16 @@ Item {
 
             Rectangle {
                 visible: sRow.showRemoveFromPlaylist
-                width: 28
-                height: 28
+                implicitWidth: 28
+                implicitHeight: 28
+                Layout.preferredWidth: 28
+                Layout.preferredHeight: 28
                 radius: 14
                 color: remPlHover.containsMouse ? Qt.rgba(0.9, 0.25, 0.25, 0.16) : "transparent"
-                Text {
+                AuroraIcon {
                     anchors.centerIn: parent
-                    text: "\u2715"
-                    font.pixelSize: 11
+                    name: "close"
+                    iconSize: 11
                     color: remPlHover.containsMouse ? Theme.dangerRed : Theme.muted
                 }
                 MouseArea {
@@ -237,15 +292,16 @@ Item {
             }
 
             Rectangle {
-                width: 28
-                height: 28
+                implicitWidth: 28
+                implicitHeight: 28
+                Layout.preferredWidth: 28
+                Layout.preferredHeight: 28
                 radius: 14
                 color: rowMenuHover.containsMouse ? Theme.glassHover : "transparent"
-                Text {
+                AuroraIcon {
                     anchors.centerIn: parent
-                    text: "\u2022\u2022\u2022"
-                    font.family: Theme.fontMono
-                    font.pixelSize: 11
+                    name: "more"
+                    iconSize: 13
                     color: Theme.textSub
                 }
                 MouseArea {
@@ -284,14 +340,16 @@ Item {
                 visible: cardList.contentWidth > cardList.width + 4
                 spacing: 4
                 GoldButton {
-                    text: "\u2039"
+                    iconName: "chevron_left"
+                    iconOnly: true
                     variant: "glass"
                     compact: true
                     enabledBtn: cardList.contentX > 2
                     onClicked: cardList.contentX = Math.max(0, cardList.contentX - 420)
                 }
                 GoldButton {
-                    text: "\u203A"
+                    iconName: "chevron_right"
+                    iconOnly: true
                     variant: "glass"
                     compact: true
                     enabledBtn: cardList.contentX < (cardList.contentWidth - cardList.width - 2)
@@ -367,10 +425,10 @@ Item {
                                 GradientStop { position: 0.0; color: "#2A2110" }
                                 GradientStop { position: 1.0; color: "#101219" }
                             }
-                            Text {
+                            AuroraIcon {
                                 anchors.centerIn: parent
-                                text: "\u266B"
-                                font.pixelSize: 32
+                                name: "music_note"
+                                iconSize: 32
                                 color: Theme.goldBright
                             }
                         }
@@ -395,10 +453,11 @@ Item {
                                 GradientStop { position: 0.0; color: Theme.ctaStart }
                                 GradientStop { position: 1.0; color: Theme.ctaEnd }
                             }
-                            Text {
+                            AuroraIcon {
                                 anchors.centerIn: parent
-                                text: "\u25B6"
-                                font.pixelSize: 12
+                                anchors.horizontalCenterOffset: 1
+                                name: "play"
+                                iconSize: 13
                                 color: Theme.ctaInk
                             }
                             MouseArea {
@@ -667,66 +726,70 @@ Item {
 
             Item { Layout.preferredHeight: 6 }
 
-            // Sticky Studio Header + Sub-Nav + Inline Search
+            // Sticky Studio Header + Responsive Nav + Inline Search
             GlassPanel {
                 Layout.fillWidth: true
-                Layout.preferredHeight: 64
+                Layout.preferredHeight: studioHdrFlow.implicitHeight + 22
                 panelRadius: 18
                 strong: true
                 accentRim: true
 
-                RowLayout {
-                    anchors.fill: parent
-                    anchors.leftMargin: 14
-                    anchors.rightMargin: 14
-                    spacing: 10
+                Flow {
+                    id: studioHdrFlow
+                    x: 14
+                    y: 11
+                    width: Math.max(0, parent.width - 28)
+                    spacing: 8
 
                     GoldButton {
                         visible: !!(controller && controller.detailType)
-                        text: "\u2190 Back"
+                        text: "Back"
+                        iconName: "arrow_left"
                         variant: "glass"
                         compact: true
                         onClicked: controller.clearDetail()
                     }
 
-                    Text {
-                        text: "Aurora Music"
-                        font.family: Theme.fontSans
-                        font.pixelSize: 18
-                        font.weight: Font.Black
-                        color: Theme.text
+                    Item {
+                        visible: musicCol.width >= 960 || !(controller && controller.detailType)
+                        implicitHeight: 34
+                        implicitWidth: studioBrandLbl.implicitWidth + 6
+                        Text {
+                            id: studioBrandLbl
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: "Aurora Music"
+                            font.family: Theme.fontSans
+                            font.pixelSize: 18
+                            font.weight: Font.Black
+                            color: Theme.text
+                        }
                     }
 
-                    Row {
-                        spacing: 6
-                        Repeater {
-                            model: [
-                                { idx: 0, label: "Home" },
-                                { idx: 1, label: "Explore" },
-                                { idx: 2, label: "Search" },
-                                { idx: 3, label: "Library" },
-                                { idx: 4, label: "Insights" }
-                            ]
-                            delegate: GoldButton {
-                                text: modelData.label
-                                variant: (controller && !controller.detailType && musicPage.activeTab === modelData.idx) ? "gold" : "glass"
-                                compact: true
-                                onClicked: {
-                                    controller.clearDetail();
-                                    musicPage.activeTab = modelData.idx;
-                                    if (modelData.idx === 3) controller.loadLibrary();
-                                    else if (modelData.idx === 4) controller.loadAnalytics(30);
-                                }
+                    Repeater {
+                        model: [
+                            { idx: 0, label: "Home" },
+                            { idx: 1, label: "Explore" },
+                            { idx: 2, label: "Search" },
+                            { idx: 3, label: "Library" },
+                            { idx: 4, label: "Insights" }
+                        ]
+                        delegate: GoldButton {
+                            text: modelData.label
+                            variant: (controller && !controller.detailType && musicPage.activeTab === modelData.idx) ? "gold" : "glass"
+                            compact: true
+                            onClicked: {
+                                controller.clearDetail();
+                                musicPage.activeTab = modelData.idx;
+                                if (modelData.idx === 3) controller.loadLibrary();
+                                else if (modelData.idx === 4) controller.loadAnalytics(30);
                             }
                         }
                     }
 
-                    Item { Layout.fillWidth: true }
-
                     Rectangle {
-                        Layout.preferredWidth: Math.min(280, Math.max(180, musicCol.width * 0.28))
-                        Layout.preferredHeight: 36
-                        radius: 18
+                        width: Math.min(270, Math.max(185, musicCol.width >= 1120 ? musicCol.width * 0.24 : 210))
+                        height: 34
+                        radius: 17
                         color: Theme.glass
                         border.width: 1
                         border.color: musicSearchInput.activeFocus ? Theme.borderGold : Theme.borderSoft
@@ -737,10 +800,12 @@ Item {
                             anchors.rightMargin: 10
                             spacing: 6
 
-                            Text {
-                                text: "\u2315"
-                                font.pixelSize: 14
+                            AuroraIcon {
+                                name: "search"
+                                iconSize: 14
                                 color: Theme.muted
+                                Layout.preferredWidth: 14
+                                Layout.preferredHeight: 14
                             }
 
                             TextField {
@@ -760,11 +825,18 @@ Item {
                                 }
                             }
 
-                            Text {
+                            Item {
                                 visible: musicSearchInput.text.length > 0
-                                text: "\u2715"
-                                font.pixelSize: 11
-                                color: Theme.muted
+                                implicitWidth: 18
+                                implicitHeight: 18
+                                Layout.preferredWidth: 18
+                                Layout.preferredHeight: 18
+                                AuroraIcon {
+                                    anchors.centerIn: parent
+                                    name: "close"
+                                    iconSize: 11
+                                    color: Theme.muted
+                                }
                                 MouseArea {
                                     anchors.fill: parent
                                     cursorShape: Qt.PointingHandCursor
@@ -778,14 +850,17 @@ Item {
                     }
 
                     GoldButton {
-                        text: "\u2728 Tune Taste"
+                        text: "Tune Taste"
+                        iconName: "sparkles"
                         variant: "glass"
                         compact: true
                         onClicked: controller.openOnboardingDialog(false)
                     }
 
                     GoldButton {
-                        text: controller && controller.homeLoading ? "Sync..." : "\u21BB"
+                        text: (controller && controller.homeLoading) ? "Sync..." : ""
+                        iconName: "refresh"
+                        iconOnly: !(controller && controller.homeLoading)
                         variant: "glass"
                         compact: true
                         onClicked: {
@@ -822,8 +897,10 @@ Item {
                         spacing: 20
 
                         Rectangle {
-                            width: 136
-                            height: 136
+                            implicitWidth: 136
+                            implicitHeight: 136
+                            Layout.preferredWidth: 136
+                            Layout.preferredHeight: 136
                             radius: (controller && controller.detailType === "artist") ? 68 : 16
                             clip: true
                             color: Theme.glassStrong
@@ -884,7 +961,8 @@ Item {
                                         return (controller && controller.detailType === "artist") ? (d.top_songs || []) : (d.songs || []);
                                     }
                                     enabledBtn: tracks.length > 0
-                                    text: "\u25B6 Play All"
+                                    text: "Play All"
+                                    iconName: "play"
                                     variant: "gold"
                                     compact: true
                                     onClicked: {
@@ -893,7 +971,8 @@ Item {
                                 }
                                 GoldButton {
                                     visible: controller && controller.detailType === "artist"
-                                    text: (controller && controller.detailData.is_following) ? "\u2713 Following" : "+ Follow"
+                                    text: (controller && controller.detailData.is_following) ? "Following" : "Follow"
+                                    iconName: (controller && controller.detailData.is_following) ? "check" : "plus"
                                     variant: (controller && controller.detailData.is_following) ? "gold" : "glass"
                                     compact: true
                                     onClicked: controller.toggleFollowArtist(controller.detailData.id, controller.detailData.name, controller.detailData.cover || "")
@@ -959,12 +1038,26 @@ Item {
                         ColumnLayout {
                             Layout.fillWidth: true
                             spacing: 4
-                            Text {
-                                text: (controller && controller.homeData.greeting) ? controller.homeData.greeting : "Aurora Music Studio"
-                                font.family: Theme.fontSans
-                                font.pixelSize: 22
-                                font.weight: Font.Black
-                                color: Theme.text
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 8
+                                EqBarsIndicator {
+                                    visible: !!(controller && controller.playing)
+                                    active: !!(controller && controller.playing)
+                                    barWidth: 3
+                                    barHeight: 15
+                                    barSpacing: 2.5
+                                    barColor: Theme.goldBright
+                                }
+                                Text {
+                                    Layout.fillWidth: true
+                                    text: (controller && controller.homeData.greeting) ? controller.homeData.greeting : "Aurora Music Studio"
+                                    font.family: Theme.fontSans
+                                    font.pixelSize: 22
+                                    font.weight: Font.Black
+                                    color: Theme.text
+                                    elide: Text.ElideRight
+                                }
                             }
                             Text {
                                 text: controller && controller.hasTrack
@@ -980,7 +1073,8 @@ Item {
 
                         GoldButton {
                             visible: controller && controller.hasTrack
-                            text: controller && controller.playing ? "\u25B6 Open Stage" : "\u25B6 Resume Track"
+                            text: controller && controller.playing ? "Open Stage" : "Resume Track"
+                            iconName: "play"
                             variant: "gold"
                             onClicked: {
                                 if (!controller.playing) controller.togglePlayPause();
@@ -990,7 +1084,8 @@ Item {
 
                         GoldButton {
                             visible: controller && !controller.hasTrack && controller.homeData.trending && controller.homeData.trending.length > 0
-                            text: "\u25B6 Play Trending Mix"
+                            text: "Play Trending Mix"
+                            iconName: "play"
                             variant: "gold"
                             onClicked: controller.playSong(controller.homeData.trending[0], controller.homeData.trending, 0, 0.0)
                         }
@@ -1153,8 +1248,9 @@ Item {
                             model: controller ? controller.searchHistory : []
                             delegate: Rectangle {
                                 height: 28
-                                width: sChipRow.implicitWidth + 18
+                                width: Math.min(260, sChipRow.implicitWidth + 18)
                                 radius: 14
+                                clip: true
                                 color: Theme.glass
                                 border.width: 1
                                 border.color: Theme.borderSoft
@@ -1176,10 +1272,15 @@ Item {
                                             }
                                         }
                                     }
-                                    Text {
-                                        text: "\u2715"
-                                        font.pixelSize: 10
-                                        color: Theme.muted
+                                    Item {
+                                        width: 14
+                                        height: 14
+                                        AuroraIcon {
+                                            anchors.centerIn: parent
+                                            name: "close"
+                                            iconSize: 10
+                                            color: Theme.muted
+                                        }
                                         MouseArea {
                                             anchors.fill: parent
                                             cursorShape: Qt.PointingHandCursor
@@ -1333,11 +1434,11 @@ Item {
                                         fillMode: Image.PreserveAspectCrop
                                         asynchronous: true
                                     }
-                                    Text {
+                                    AuroraIcon {
                                         visible: !modelData.cover
                                         anchors.centerIn: parent
-                                        text: "\u266B"
-                                        font.pixelSize: 36
+                                        name: "music_note"
+                                        iconSize: 34
                                         color: Theme.goldBright
                                     }
                                 }
@@ -1441,8 +1542,10 @@ Item {
                                 spacing: 8
                                 Rectangle {
                                     Layout.alignment: Qt.AlignHCenter
-                                    width: 112
-                                    height: 112
+                                    implicitWidth: 112
+                                    implicitHeight: 112
+                                    Layout.preferredWidth: 112
+                                    Layout.preferredHeight: 112
                                     radius: 56
                                     clip: true
                                     color: Theme.glassStrong

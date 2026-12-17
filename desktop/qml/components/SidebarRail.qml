@@ -52,19 +52,19 @@ Item {
                 Item { visible: rail.collapsed; Layout.fillWidth: true }
 
                 Rectangle {
-                    width: 26
-                    height: 26
+                    implicitWidth: 26
+                    implicitHeight: 26
+                    Layout.preferredWidth: 26
+                    Layout.preferredHeight: 26
                     radius: 8
                     color: collapseMouse.containsMouse ? Theme.glassHover : Theme.glass
                     border.width: 1
                     border.color: collapseMouse.containsMouse ? Theme.borderGold : Theme.borderSoft
 
-                    Text {
+                    AuroraIcon {
                         anchors.centerIn: parent
-                        text: rail.collapsed ? "\u203A" : "\u2039"
-                        font.family: Theme.fontSans
-                        font.pixelSize: 15
-                        font.weight: Font.Bold
+                        name: rail.collapsed ? "chevron_right" : "chevron_left"
+                        iconSize: 13
                         color: collapseMouse.containsMouse ? Theme.goldBright : Theme.textSub
                     }
 
@@ -133,7 +133,8 @@ Item {
                     Item {
                         id: navWrap
                         Layout.fillWidth: true
-                        height: 40
+                        implicitHeight: 40
+                        Layout.preferredHeight: 40
 
                         Rectangle {
                         anchors.fill: parent
@@ -192,8 +193,10 @@ Item {
                         Item {
                             Layout.alignment: Qt.AlignVCenter
                             Layout.fillWidth: rail.collapsed
-                            width: 22
-                            height: 22
+                            implicitWidth: 22
+                            implicitHeight: 22
+                            Layout.preferredWidth: 22
+                            Layout.preferredHeight: 22
 
                             Canvas {
                                 id: navIconCv
@@ -327,26 +330,42 @@ Item {
                         Rectangle {
                             visible: !rail.collapsed && !!modelData.showMusicLive && App.music.playing
                             radius: 8
-                            Layout.preferredHeight: 19
-                            Layout.preferredWidth: playDotTxt.implicitWidth + 12
+                            implicitWidth: playLiveRow.implicitWidth + 12
+                            implicitHeight: 20
+                            Layout.preferredHeight: 20
+                            Layout.preferredWidth: implicitWidth
                             color: Qt.rgba(0.83, 0.69, 0.22, Theme.dark ? 0.16 : 0.14)
                             border.width: 1
                             border.color: Theme.borderGold
-                            Text {
-                                id: playDotTxt
+                            Row {
+                                id: playLiveRow
                                 anchors.centerIn: parent
-                                text: "\u266B LIVE"
-                                font.family: Theme.fontMono
-                                font.pixelSize: 9
-                                font.weight: Font.Bold
-                                color: Theme.goldBright
+                                spacing: 4
+                                EqBarsIndicator {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    active: App.music.playing
+                                    barWidth: 2.2
+                                    barHeight: 10
+                                    barSpacing: 1.8
+                                    barColor: Theme.goldBright
+                                }
+                                Text {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    text: "LIVE"
+                                    font.family: Theme.fontMono
+                                    font.pixelSize: 9
+                                    font.weight: Font.Bold
+                                    color: Theme.goldBright
+                                }
                             }
                         }
 
                         Rectangle {
                             visible: !rail.collapsed && !!modelData.showLiveDot
-                            width: 7
-                            height: 7
+                            implicitWidth: 7
+                            implicitHeight: 7
+                            Layout.preferredWidth: 7
+                            Layout.preferredHeight: 7
                             radius: 4
                             color: Theme.okGreen
                         }
@@ -450,14 +469,23 @@ Item {
                         elide: Text.ElideRight
                     }
 
-                    Text {
+                    Row {
                         visible: App.updater.updateAvailable
-                        width: parent.width
-                        text: "Update v" + App.updater.latestVersion + " ready \u2192"
-                        font.family: Theme.fontSans
-                        font.pixelSize: 11
-                        font.weight: Font.Bold
-                        color: Theme.goldBright
+                        spacing: 4
+                        AuroraIcon {
+                            anchors.verticalCenter: parent.verticalCenter
+                            name: "arrow_right"
+                            iconSize: 11
+                            color: Theme.goldBright
+                        }
+                        Text {
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: "Update v" + App.updater.latestVersion + " ready"
+                            font.family: Theme.fontSans
+                            font.pixelSize: 11
+                            font.weight: Font.Bold
+                            color: Theme.goldBright
+                        }
                     }
                 }
 

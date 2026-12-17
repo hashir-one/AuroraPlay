@@ -96,7 +96,8 @@ Item {
                         anchors.top: parent.top
                         anchors.margins: 16
                         z: 3
-                        text: App.homeLoading ? "Syncing..." : "\u21BB Refresh"
+                        text: App.homeLoading ? "Syncing..." : "Refresh"
+                        iconName: "refresh"
                         variant: "heroGlass"
                         compact: true
                         onClicked: App.refreshHome()
@@ -119,20 +120,30 @@ Item {
 
                                 Rectangle {
                                     height: 24
-                                    width: spotTxt.implicitWidth + 18
+                                    width: spotRow.implicitWidth + 18
                                     radius: 12
                                     color: Qt.rgba(0.83, 0.69, 0.22, 0.22)
                                     border.width: 1
                                     border.color: Theme.borderGold
-                                    Text {
-                                        id: spotTxt
+                                    Row {
+                                        id: spotRow
                                         anchors.centerIn: parent
-                                        text: "\u2726 SPOTLIGHT"
-                                        font.family: Theme.fontMono
-                                        font.pixelSize: 10
-                                        font.weight: Font.Bold
-                                        font.letterSpacing: 0.8
-                                        color: Theme.ctaStart
+                                        spacing: 5
+                                        AuroraIcon {
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            name: "sparkles"
+                                            iconSize: 10
+                                            color: Theme.ctaStart
+                                        }
+                                        Text {
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            text: "SPOTLIGHT"
+                                            font.family: Theme.fontMono
+                                            font.pixelSize: 10
+                                            font.weight: Font.Bold
+                                            font.letterSpacing: 0.8
+                                            color: Theme.ctaStart
+                                        }
                                     }
                                 }
                                 Rectangle {
@@ -159,10 +170,29 @@ Item {
                                 Rectangle {
                                     visible: (App.featured.rating || 0) > 0
                                     height: 24
-                                    width: rtTxt.implicitWidth + 16
+                                    width: rtRow.implicitWidth + 16
                                     radius: 12
                                     color: Qt.rgba(1, 1, 1, 0.14)
-                                    Text { id: rtTxt; anchors.centerIn: parent; text: "\u2605 " + Number(App.featured.rating || 0).toFixed(1); font.family: Theme.fontSans; font.pixelSize: 11; font.weight: Font.Bold; color: Theme.ctaStart }
+                                    Row {
+                                        id: rtRow
+                                        anchors.centerIn: parent
+                                        spacing: 4
+                                        AuroraIcon {
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            name: "star"
+                                            filled: true
+                                            iconSize: 11
+                                            color: Theme.ctaStart
+                                        }
+                                        Text {
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            text: Number(App.featured.rating || 0).toFixed(1)
+                                            font.family: Theme.fontSans
+                                            font.pixelSize: 11
+                                            font.weight: Font.Bold
+                                            color: Theme.ctaStart
+                                        }
+                                    }
                                 }
                             }
 
@@ -211,7 +241,7 @@ Item {
 
                                 GoldButton {
                                     text: "Play in Theater"
-                                    iconGlyph: "\u25B6"
+                                    iconName: "play"
                                     onClicked: homePage.playQuick(App.featured)
                                 }
 
@@ -229,7 +259,9 @@ Item {
                                 }
 
                                 GoldButton {
-                                    text: !!App.featured.in_my_list ? "\u2605 Saved" : "\u2606 Save"
+                                    text: !!App.featured.in_my_list ? "Saved" : "Save"
+                                    iconName: "star"
+                                    iconFilled: !!App.featured.in_my_list
                                     variant: !!App.featured.in_my_list ? "gold" : "heroGlass"
                                     onClicked: App.toggleWatchlist(App.featured.id, !!App.featured.in_my_list)
                                 }
@@ -360,8 +392,10 @@ Item {
                     // Obsidian & Gold Liquid Crest
                     Rectangle {
                         Layout.alignment: Qt.AlignVCenter
-                        width: 52
-                        height: 52
+                        implicitWidth: 52
+                        implicitHeight: 52
+                        Layout.preferredWidth: 52
+                        Layout.preferredHeight: 52
                         radius: 15
                         border.width: 1
                         border.color: Theme.borderGold
@@ -428,9 +462,12 @@ Item {
                             }
 
                             Rectangle {
-                                height: 21
-                                width: musicBadgeRow.implicitWidth + 14
+                                implicitWidth: musicBadgeRow.implicitWidth + 14
+                                implicitHeight: 22
+                                Layout.preferredWidth: implicitWidth
+                                Layout.preferredHeight: 22
                                 radius: 11
+                                clip: true
                                 color: Qt.rgba(0.10, 0.72, 0.45, 0.16)
                                 border.width: 1
                                 border.color: Qt.rgba(0.10, 0.72, 0.45, 0.45)
@@ -439,7 +476,17 @@ Item {
                                     id: musicBadgeRow
                                     anchors.centerIn: parent
                                     spacing: 5
+                                    EqBarsIndicator {
+                                        visible: App.music.playing
+                                        active: App.music.playing
+                                        barWidth: 2.2
+                                        barHeight: 10
+                                        barSpacing: 1.8
+                                        barColor: Theme.okGreen
+                                        anchors.verticalCenter: parent.verticalCenter
+                                    }
                                     Rectangle {
+                                        visible: !App.music.playing
                                         width: 6
                                         height: 6
                                         radius: 3
@@ -480,9 +527,12 @@ Item {
 
                         Rectangle {
                             visible: homeCol.width >= 820
-                            height: 32
-                            width: urlHintTxt.implicitWidth + 18
+                            implicitWidth: urlHintTxt.implicitWidth + 18
+                            implicitHeight: 32
+                            Layout.preferredWidth: implicitWidth
+                            Layout.preferredHeight: 32
                             radius: 10
+                            clip: true
                             color: Theme.glass
                             border.width: 1
                             border.color: Theme.borderSoft
@@ -499,7 +549,7 @@ Item {
 
                         GoldButton {
                             text: "Open Aurora Music"
-                            iconGlyph: "\u266B"
+                            iconName: "music_note"
                             variant: "gold"
                             onClicked: homePage.openMusic()
                         }
@@ -532,14 +582,17 @@ Item {
                     }
 
                     Rectangle {
-                        width: 1
-                        height: 18
+                        implicitWidth: 1
+                        implicitHeight: 18
+                        Layout.preferredWidth: 1
+                        Layout.preferredHeight: 18
                         color: Theme.borderSoft
                     }
 
                     GoldButton {
                         visible: genreFlick.contentWidth > genreFlick.width + 4
-                        text: "\u2039"
+                        iconName: "chevron_left"
+                        iconOnly: true
                         variant: "glass"
                         compact: true
                         enabledBtn: genreFlick.contentX > 2
@@ -592,7 +645,8 @@ Item {
 
                     GoldButton {
                         visible: genreFlick.contentWidth > genreFlick.width + 4
-                        text: "\u203A"
+                        iconName: "chevron_right"
+                        iconOnly: true
                         variant: "glass"
                         compact: true
                         enabledBtn: genreFlick.contentX < (genreFlick.contentWidth - genreFlick.width - 2)
@@ -601,7 +655,8 @@ Item {
 
                     GoldButton {
                         visible: App.musicEnabled
-                        text: "\u266B Aurora Music"
+                        text: "Aurora Music"
+                        iconName: "music_note"
                         variant: "glass"
                         compact: true
                         onClicked: homePage.openMusic()
@@ -609,7 +664,8 @@ Item {
 
                     GoldButton {
                         visible: !(App.featured && App.featured.title)
-                        text: App.homeLoading ? "Sync..." : "\u21BB Refresh"
+                        text: App.homeLoading ? "Sync..." : "Refresh"
+                        iconName: "refresh"
                         variant: "glass"
                         compact: true
                         onClicked: App.refreshHome()
@@ -637,14 +693,16 @@ Item {
                         visible: cwList.contentWidth > cwList.width + 4
                         spacing: 4
                         GoldButton {
-                            text: "\u2039"
+                            iconName: "chevron_left"
+                            iconOnly: true
                             variant: "glass"
                             compact: true
                             enabledBtn: cwList.contentX > 2
                             onClicked: cwList.contentX = Math.max(0, cwList.contentX - 480)
                         }
                         GoldButton {
-                            text: "\u203A"
+                            iconName: "chevron_right"
+                            iconOnly: true
                             variant: "glass"
                             compact: true
                             enabledBtn: cwList.contentX < (cwList.contentWidth - cwList.width - 2)

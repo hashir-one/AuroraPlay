@@ -177,15 +177,25 @@ Item {
 
                             Rectangle {
                                 visible: (modelData.quality_label || "") !== ""
-                                height: 22
-                                width: dlQTxt.implicitWidth + 14
+                                implicitWidth: Math.min(130, dlQTxt.implicitWidth + 16)
+                                implicitHeight: 22
+                                Layout.preferredWidth: implicitWidth
+                                Layout.maximumWidth: 130
+                                Layout.preferredHeight: 22
                                 radius: 7
+                                clip: true
                                 color: Theme.glassStrong
                                 border.width: 1
                                 border.color: Theme.borderGold
                                 Text {
                                     id: dlQTxt
-                                    anchors.centerIn: parent
+                                    anchors.left: parent.left
+                                    anchors.right: parent.right
+                                    anchors.leftMargin: 8
+                                    anchors.rightMargin: 8
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    horizontalAlignment: Text.AlignHCenter
+                                    elide: Text.ElideRight
                                     text: modelData.quality_label || ""
                                     font.family: Theme.fontMono
                                     font.pixelSize: 10
@@ -214,7 +224,8 @@ Item {
 
                         Rectangle {
                             Layout.fillWidth: true
-                            height: 6
+                            implicitHeight: 6
+                            Layout.preferredHeight: 6
                             radius: 3
                             color: Theme.border
                             Rectangle {
@@ -249,7 +260,8 @@ Item {
                             }
                             GoldButton {
                                 visible: modelData.status === "completed"
-                                text: "\u25B6 Play Offline"
+                                text: "Play Offline"
+                                iconName: "play"
                                 compact: true
                                 onClicked: App.playOfflineFile(modelData.id)
                             }

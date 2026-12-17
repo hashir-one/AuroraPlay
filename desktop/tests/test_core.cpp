@@ -17,8 +17,11 @@
 #include "core/LocalFailoverProxy.hpp"
 #include "core/MusicController.hpp"
 #include "core/ThumbnailImageProvider.hpp"
+#include "player/AudioSpectrumAnalyzer.hpp"
 #include "player/MpvAudioPlayer.hpp"
 #include "player/PlayerMath.hpp"
+#include <cmath>
+#include <vector>
 
 void AuroraCoreTests::configStorePersistenceAndNormalization() {
     QTemporaryDir tmp;
@@ -982,6 +985,81 @@ void AuroraCoreTests::musicSearchRadioAndOnboarding() {
     mc.setSleepTimer(QStringLiteral("45m"));
     QCOMPARE(mc.sleepRemainingSec(), 2700);
     mc.setSleepTimer(QStringLiteral("off"));
+}
+
+void AuroraCoreTests::audioSpectrumFftAndBandIsolation() {
+    constexpr int kFs = 48000;
+    constexpr int kN = AudioSpectrumAnalyzer::kFftSize;
+    constexpr double kTwoPi = 6.28318530717958647692;
+
+    std::vector<double> bands10(AudioSpectrumAnalyzer::kBandCount10, AudioSpectrumAnalyzer::kFloorLevel);
+    std::vector<double> bars36(AudioSpectrumAnalyzer::kBarCount36, AudioSpectrumAnalyzer::kFloorLevel);
+
+    // 1. 100 Hz bass sine wave (plus intentional DC offset +0.25 which must be removed by mean subtraction)
+    std::vector<float> bassPcm(kN, 0.0f);
+    for (int i = 0; i < kN; ++i) {
+        bassPcm[i] = static_cast<float>(0.25 + 0.35 * std::sin(kTwoPi * 100.0 * i / kFs));
+    }
+    for (int step = 0; step < 5; ++step) {
+        AudioSpectrumAnalyzer::computeSpectrumFromPcm(bassPcm.data(), kN, kFs, bands10, bars36);
+    }
+    QCOMPARE(static_cast<int>(bands10.size()), 10);
+    QCOMPARE(static_cast<int>(bars36.size()), 36);
+    // 100 Hz sits inside ISO Band 2 (88..177 Hz, center 125 Hz)
+    QVERIFY2(bands10[2] > 0.60, qPrintable(QStringLiteral("Expected 125Hz band peak, got %1").arg(bands10[2])));
+    QVERIFY(bands10[2] > bands10[7]); // much stronger than 4kHz
+    QVERIFY(bands10[8] <= 0.14);
+    QVERIFY(bands10[9] <= 0.14);
+    QVERIFY2(bars36[2] > 0.65, qPrintable(QStringLiteral("Expected 100Hz 36-bar peak at index 2, got %1").arg(bars36[2])));
+    QVERIFY(bars36[2] > bars36[18]);
+    QVERIFY(bars36[32] <= 0.14);
+
+    // 2. 4000 Hz tone -> peaks cleanly in ISO Band 7 (2828..5657 Hz, center 4K) while bass decays
+    std::vector<float> highPcm(kN, 0.0f);
+    for (int i = 0; i < kN; ++i) {
+        highPcm[i] = static_cast<float>(0.35 * std::sin(kTwoPi * 4000.0 * i / kFs));
+    }
+    for (int step = 0; step < 8; ++step) {
+        AudioSpectrumAnalyzer::computeSpectrumFromPcm(highPcm.data(), kN, kFs, bands10, bars36);
+    }
+    QVERIFY2(bands10[7] > 0.65, qPrintable(QStringLiteral("Expected 4K band peak, got %1").arg(bands10[7])));
+    QVERIFY(bands10[7] > bands10[2]);
+    QVERIFY2(bars36[18] > 0.65, qPrintable(QStringLiteral("Expected 4kHz 36-bar peak at index 18, got %1").arg(bars36[18])));
+    QVERIFY(bars36[18] > bars36[2]);
+
+    // 3. Silence settles smoothly back down to rest floor without NaNs
+    std::vector<float> silentPcm(kN, 0.0f);
+    for (int step = 0; step < 20; ++step) {
+        AudioSpectrumAnalyzer::computeSpectrumFromPcm(silentPcm.data(), kN, kFs, bands10, bars36);
+    }
+    for (double v : bands10) {
+        QVERIFY(!std::isnan(v));
+        QVERIFY(v >= AudioSpectrumAnalyzer::kFloorLevel && v <= 0.10);
+    }
+    for (double v : bars36) {
+        QVERIFY(!std::isnan(v));
+        QVERIFY(v >= AudioSpectrumAnalyzer::kFloorLevel && v <= 0.10);
+    }
+
+    // 4. MusicController initializes 10-band and 36-bar spectrum properties cleanly
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    AppConfigStore cfg(tmp.path());
+    AuroraApiClient api(&cfg);
+    MusicController mc(&cfg, &api);
+    QCOMPARE(mc.spectrumBands10().size(), 10);
+    QCOMPARE(mc.spectrumBars36().size(), 36);
+
+    // 5. Live Windows WASAPI Loopback worker starts, captures/idles cleanly, and joins without deadlock
+    AudioSpectrumAnalyzer liveAnalyzer;
+    QCOMPARE(liveAnalyzer.active(), false);
+    liveAnalyzer.setActive(true);
+    QCOMPARE(liveAnalyzer.active(), true);
+    QTest::qWait(80);
+    liveAnalyzer.setActive(false);
+    QCOMPARE(liveAnalyzer.active(), false);
+    QCOMPARE(liveAnalyzer.bands10().size(), 10);
+    QCOMPARE(liveAnalyzer.bars36().size(), 36);
 }
 
 QTEST_MAIN(AuroraCoreTests)

@@ -138,13 +138,23 @@ Item {
                 ColumnLayout {
                     Layout.fillWidth: true
                     spacing: 3
-                    Text {
-                        text: "\u2728 PERSONALIZE YOUR TASTE"
-                        font.family: Theme.fontMono
-                        font.pixelSize: 10
-                        font.weight: Font.Bold
-                        font.letterSpacing: 1.0
-                        color: Theme.goldBright
+                    Row {
+                        spacing: 6
+                        AuroraIcon {
+                            anchors.verticalCenter: parent.verticalCenter
+                            name: "sparkles"
+                            iconSize: 12
+                            color: Theme.goldBright
+                        }
+                        Text {
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: "PERSONALIZE YOUR TASTE"
+                            font.family: Theme.fontMono
+                            font.pixelSize: 10
+                            font.weight: Font.Bold
+                            font.letterSpacing: 1.0
+                            color: Theme.goldBright
+                        }
                     }
                     Text {
                         text: onbDlg.step === 0 ? "Choose your favorite music languages" : "Pick 3 or more favorite artists"
@@ -163,7 +173,8 @@ Item {
                     }
                 }
                 GoldButton {
-                    text: "\u2715"
+                    iconName: "close"
+                    iconOnly: true
                     variant: "glass"
                     compact: true
                     onClicked: controller.submitOnboarding(onbDlg.selectedLangs, [], true)
@@ -181,7 +192,8 @@ Item {
                     model: onbDlg.availableLangs
                     delegate: GoldButton {
                         readonly property bool picked: onbDlg.isLangSelected(modelData)
-                        text: (picked ? "\u2713 " : "") + modelData
+                        text: modelData
+                        iconName: picked ? "check" : ""
                         variant: picked ? "gold" : "glass"
                         onClicked: onbDlg.toggleLang(modelData)
                     }
@@ -208,7 +220,13 @@ Item {
                             anchors.leftMargin: 14
                             anchors.rightMargin: 14
                             spacing: 8
-                            Text { text: "\u2315"; font.pixelSize: 14; color: Theme.gold }
+                            AuroraIcon {
+                                name: "search"
+                                iconSize: 14
+                                color: Theme.gold
+                                Layout.preferredWidth: 14
+                                Layout.preferredHeight: 14
+                            }
                             TextField {
                                 id: artistSearchBox
                                 Layout.fillWidth: true
@@ -271,8 +289,10 @@ Item {
 
                                     Item {
                                         Layout.alignment: Qt.AlignHCenter
-                                        width: 62
-                                        height: 62
+                                        implicitWidth: 62
+                                        implicitHeight: 62
+                                        Layout.preferredWidth: 62
+                                        Layout.preferredHeight: 62
                                         Rectangle {
                                             anchors.fill: parent
                                             radius: 31
@@ -303,11 +323,10 @@ Item {
                                             height: 20
                                             radius: 10
                                             color: Theme.goldBright
-                                            Text {
+                                            AuroraIcon {
                                                 anchors.centerIn: parent
-                                                text: "\u2713"
-                                                font.pixelSize: 11
-                                                font.weight: Font.Black
+                                                name: "check"
+                                                iconSize: 11
                                                 color: Theme.ctaInk
                                             }
                                         }

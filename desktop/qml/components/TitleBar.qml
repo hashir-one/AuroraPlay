@@ -80,7 +80,8 @@ Item {
 
             GoldButton {
                 visible: bar.isTheaterMode
-                text: bar.width < 1100 ? "\u2190 Back" : "\u2190 Back to Library"
+                text: bar.width < 1100 ? "Back" : "Back to Library"
+                iconName: "arrow_left"
                 variant: "glass"
                 compact: true
                 anchors.verticalCenter: parent.verticalCenter
@@ -109,27 +110,12 @@ Item {
                     anchors.rightMargin: 10
                     spacing: 8
 
-                    // Crisp vector magnifying glass icon (never thin system unicode fallback)
-                    Canvas {
-                        width: 15
-                        height: 15
-                        antialiasing: true
-                        property color col: Theme.goldBright
-                        onColChanged: requestPaint()
-                        onPaint: {
-                            var ctx = getContext("2d");
-                            ctx.clearRect(0, 0, width, height);
-                            ctx.strokeStyle = col;
-                            ctx.lineWidth = 1.8;
-                            ctx.lineCap = "round";
-                            ctx.beginPath();
-                            ctx.arc(6.5, 6.5, 4.3, 0, Math.PI * 2);
-                            ctx.stroke();
-                            ctx.beginPath();
-                            ctx.moveTo(9.8, 9.8);
-                            ctx.lineTo(13.5, 13.5);
-                            ctx.stroke();
-                        }
+                    AuroraIcon {
+                        name: "search"
+                        iconSize: 15
+                        color: Theme.goldBright
+                        Layout.preferredWidth: 15
+                        Layout.preferredHeight: 15
                     }
 
                     Text {
@@ -143,9 +129,12 @@ Item {
 
                     Rectangle {
                         visible: bar.width >= 1060
+                        implicitWidth: kbdTxt.implicitWidth + 14
+                        implicitHeight: 22
+                        Layout.preferredWidth: implicitWidth
+                        Layout.preferredHeight: 22
                         radius: 7
-                        height: 22
-                        width: kbdTxt.implicitWidth + 14
+                        clip: true
                         color: Theme.glass
                         border.width: 1
                         border.color: Theme.borderSoft
@@ -255,8 +244,13 @@ Item {
 
                 Text {
                     anchors.centerIn: parent
-                    text: Theme.dark ? "\u2600" : "\u263E"
-                    font.pixelSize: 14
+                    visible: false
+                }
+                AuroraIcon {
+                    anchors.centerIn: parent
+                    name: Theme.dark ? "sun" : "moon"
+                    filled: !Theme.dark
+                    iconSize: 15
                     color: Theme.goldBright
                 }
 
@@ -322,9 +316,9 @@ Item {
 
                 Repeater {
                     model: [
-                        { id: "min", glyph: "\u2500" },
-                        { id: "max", glyph: bar.isMaximized ? "\u2752" : "\u25A1" },
-                        { id: "cls", glyph: "\u2715" }
+                        { id: "min", icon: "win_min" },
+                        { id: "max", icon: bar.isMaximized ? "win_restore" : "win_max" },
+                        { id: "cls", icon: "close" }
                     ]
                     delegate: Rectangle {
                         width: 34
@@ -335,10 +329,11 @@ Item {
                                : "transparent"
                         Behavior on color { ColorAnimation { duration: 120 } }
 
-                        Text {
+                        AuroraIcon {
                             anchors.centerIn: parent
-                            text: modelData.glyph
-                            font.pixelSize: 12
+                            name: modelData.icon
+                            iconSize: modelData.id === "cls" ? 13 : 14
+                            strokeWidth: 1.8
                             color: (capMouse.containsMouse && modelData.id === "cls") ? "#FFFFFF" : Theme.textSub
                         }
 

@@ -263,11 +263,19 @@ Item {
                         color: Theme.dangerRed
                         Behavior on width { NumberAnimation { duration: 120 } }
 
-                        Text {
+                        AuroraIcon {
+                            visible: pickerPage.pendingDeleteId !== modelData.id
                             anchors.centerIn: parent
-                            text: pickerPage.pendingDeleteId === modelData.id ? "Confirm?" : "\u2715"
+                            name: "close"
+                            iconSize: 12
+                            color: "#FFFFFF"
+                        }
+                        Text {
+                            visible: pickerPage.pendingDeleteId === modelData.id
+                            anchors.centerIn: parent
+                            text: "Confirm?"
                             font.family: Theme.fontSans
-                            font.pixelSize: pickerPage.pendingDeleteId === modelData.id ? 11 : 12
+                            font.pixelSize: 11
                             font.weight: Font.Bold
                             color: "#FFFFFF"
                         }
@@ -309,10 +317,10 @@ Item {
                         strong: true
                         accentRim: true
 
-                        Text {
+                        AuroraIcon {
                             anchors.centerIn: parent
-                            text: "+"
-                            font.pixelSize: 30
+                            name: "plus"
+                            iconSize: 28
                             color: Theme.goldBright
                         }
                     }
@@ -355,7 +363,8 @@ Item {
 
                 GoldButton {
                     visible: !!(App.activeProfile && (App.activeProfile.id || 0) > 0)
-                    text: "\u2190 Continue as " + ((App.activeProfile && App.activeProfile.name) || "Viewer")
+                    text: "Continue as " + ((App.activeProfile && App.activeProfile.name) || "Viewer")
+                    iconName: "arrow_left"
                     variant: "gold"
                     compact: true
                     onClicked: {

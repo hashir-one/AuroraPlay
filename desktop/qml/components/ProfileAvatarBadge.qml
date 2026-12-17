@@ -29,13 +29,13 @@ Item {
         if (avatarId === "obsidian_diamond") return "#8B5CF6";
         return "#D4AF37";
     }
-    readonly property string glyph: {
-        if (isKids || avatarId === "mint_leaf") return "\u263A";
-        if (avatarId === "crimson_bolt") return "\u26A1";
-        if (avatarId === "amber_star") return "\u2605";
-        if (avatarId === "cobalt_wave") return "\u2726";
-        if (avatarId === "obsidian_diamond") return "\u25C6";
-        return (profileName || "A").slice(0, 1).toUpperCase();
+    readonly property string iconKey: {
+        if (isKids || avatarId === "mint_leaf") return "smile";
+        if (avatarId === "crimson_bolt") return "bolt";
+        if (avatarId === "amber_star") return "star";
+        if (avatarId === "cobalt_wave") return "wave";
+        if (avatarId === "obsidian_diamond") return "diamond";
+        return "";
     }
 
     Rectangle {
@@ -65,9 +65,19 @@ Item {
             }
         }
 
-        Text {
+        AuroraIcon {
+            visible: badge.iconKey !== ""
             anchors.centerIn: parent
-            text: badge.glyph
+            name: badge.iconKey
+            filled: badge.iconKey === "star" || badge.iconKey === "diamond" || badge.iconKey === "bolt"
+            iconSize: Math.max(12, Math.round(badge.badgeSize * 0.48))
+            color: "#FFFFFF"
+        }
+
+        Text {
+            visible: badge.iconKey === ""
+            anchors.centerIn: parent
+            text: (badge.profileName || "A").slice(0, 1).toUpperCase()
             font.family: Theme.fontSans
             font.pixelSize: Math.max(11, Math.round(badge.badgeSize * 0.44))
             font.weight: Font.Black

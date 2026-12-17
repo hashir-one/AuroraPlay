@@ -599,17 +599,18 @@ Item {
                             anchors.bottomMargin: 12
                             spacing: 8
 
-                            Text {
+                            AuroraIcon {
                                 Layout.alignment: Qt.AlignHCenter
-                                text: "\u2600"
-                                font.pixelSize: 15
+                                name: "sun"
+                                iconSize: 15
                                 color: Theme.ctaStart
                             }
 
                             Item {
                                 Layout.fillHeight: true
                                 Layout.alignment: Qt.AlignHCenter
-                                width: 8
+                                implicitWidth: 8
+                                Layout.preferredWidth: 8
                                 Rectangle {
                                     anchors.fill: parent
                                     radius: 4
@@ -661,17 +662,18 @@ Item {
                             anchors.bottomMargin: 12
                             spacing: 8
 
-                            Text {
+                            AuroraIcon {
                                 Layout.alignment: Qt.AlignHCenter
-                                text: mpv.volume <= 0 ? "\uD83D\uDD07" : "\uD83D\uDD0A"
-                                font.pixelSize: 14
+                                name: mpv.volume <= 0 ? "volume_mute" : "volume"
+                                iconSize: 15
                                 color: Theme.ctaStart
                             }
 
                             Item {
                                 Layout.fillHeight: true
                                 Layout.alignment: Qt.AlignHCenter
-                                width: 8
+                                implicitWidth: 8
+                                Layout.preferredWidth: 8
                                 Rectangle {
                                     anchors.fill: parent
                                     radius: 4
@@ -751,16 +753,26 @@ Item {
 
                             Item {
                                 height: 34
-                                width: skipTxt.implicitWidth + 22
+                                width: skipRowInner.implicitWidth + 22
 
-                                Text {
-                                    id: skipTxt
+                                Row {
+                                    id: skipRowInner
                                     anchors.centerIn: parent
-                                    text: "Skip Intro +85s \u2192"
-                                    font.family: Theme.fontSans
-                                    font.pixelSize: 12
-                                    font.weight: Font.Bold
-                                    color: skipBtnMouse.containsMouse ? "#FFE58F" : Theme.ctaStart
+                                    spacing: 5
+                                    Text {
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        text: "Skip Intro +85s"
+                                        font.family: Theme.fontSans
+                                        font.pixelSize: 12
+                                        font.weight: Font.Bold
+                                        color: skipBtnMouse.containsMouse ? "#FFE58F" : Theme.ctaStart
+                                    }
+                                    AuroraIcon {
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        name: "arrow_right"
+                                        iconSize: 12
+                                        color: skipBtnMouse.containsMouse ? "#FFE58F" : Theme.ctaStart
+                                    }
                                 }
 
                                 MouseArea {
@@ -787,12 +799,10 @@ Item {
                                 width: 28
                                 height: 34
 
-                                Text {
+                                AuroraIcon {
                                     anchors.centerIn: parent
-                                    text: "\u2715"
-                                    font.family: Theme.fontSans
-                                    font.pixelSize: 11
-                                    font.weight: Font.Bold
+                                    name: "close"
+                                    iconSize: 11
                                     color: dismissMouse.containsMouse ? "#FFFFFF" : "#94A3B8"
                                 }
 
@@ -899,26 +909,38 @@ Item {
                             Rectangle {
                                 visible: App.proxy.activeNode !== "" && !App.currentPlayback.is_live && !App.currentPlayback.is_offline
                                 Layout.preferredHeight: 28
-                                Layout.preferredWidth: Math.min(230, nodeTxt.implicitWidth + 20)
+                                Layout.preferredWidth: Math.min(230, nodeTxt.implicitWidth + 34)
                                 Layout.maximumWidth: 230
                                 radius: 14
+                                clip: true
                                 color: Qt.rgba(0.09, 0.64, 0.29, 0.22)
                                 border.width: 1
                                 border.color: Qt.rgba(0.13, 0.77, 0.37, 0.45)
 
-                                Text {
-                                    id: nodeTxt
+                                RowLayout {
                                     anchors.fill: parent
                                     anchors.leftMargin: 10
                                     anchors.rightMargin: 10
-                                    verticalAlignment: Text.AlignVCenter
-                                    horizontalAlignment: Text.AlignHCenter
-                                    elide: Text.ElideRight
-                                    text: "\u25CF " + App.proxy.activeNode +
-                                          (App.proxy.throughputMbps > 0 ? " \u2022 " + App.proxy.throughputMbps.toFixed(1) + " Mbps" : "")
-                                    font.family: Theme.fontMono
-                                    font.pixelSize: 11
-                                    color: "#86EFAC"
+                                    spacing: 6
+
+                                    AuroraIcon {
+                                        name: "dot"
+                                        iconSize: 8
+                                        color: "#86EFAC"
+                                        Layout.preferredWidth: 8
+                                        Layout.preferredHeight: 8
+                                    }
+
+                                    Text {
+                                        id: nodeTxt
+                                        Layout.fillWidth: true
+                                        elide: Text.ElideRight
+                                        text: App.proxy.activeNode +
+                                              (App.proxy.throughputMbps > 0 ? " \u2022 " + App.proxy.throughputMbps.toFixed(1) + " Mbps" : "")
+                                        font.family: Theme.fontMono
+                                        font.pixelSize: 11
+                                        color: "#86EFAC"
+                                    }
                                 }
 
                                 MouseArea {
@@ -1144,15 +1166,26 @@ Item {
                                     color: theater.brightnessMenuOpen ? Qt.rgba(0.83, 0.69, 0.22, 0.34) : Qt.rgba(1, 1, 1, 0.12)
                                     border.width: 1
                                     border.color: Math.abs(mpv.brightness - 100) >= 1 ? Theme.borderGold : Qt.rgba(1, 1, 1, 0.20)
+                                Row {
+                                    id: brBtnRow
+                                    anchors.centerIn: parent
+                                    spacing: 5
+                                    AuroraIcon {
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        name: "sun"
+                                        iconSize: 12
+                                        color: "#F8FAFC"
+                                    }
                                     Text {
                                         id: brBtnTxt
-                                        anchors.centerIn: parent
-                                        text: "\u2600 " + Math.round(mpv.brightness) + "%"
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        text: Math.round(mpv.brightness) + "%"
                                         font.family: Theme.fontMono
                                         font.pixelSize: 11
                                         font.weight: Font.Bold
                                         color: "#F8FAFC"
                                     }
+                                }
                                     MouseArea {
                                         anchors.fill: parent
                                         cursorShape: Qt.PointingHandCursor
@@ -1277,10 +1310,10 @@ Item {
                                     Layout.preferredWidth: 34
                                     radius: 9
                                     color: Qt.rgba(1, 1, 1, 0.12)
-                                    Text {
+                                    AuroraIcon {
                                         anchors.centerIn: parent
-                                        text: theater.drawerOpen ? "\u21E5" : "\u21E4"
-                                        font.pixelSize: 13
+                                        name: theater.drawerOpen ? "panel_close" : "panel_open"
+                                        iconSize: 14
                                         color: "#F8FAFC"
                                     }
                                     MouseArea {
@@ -1295,10 +1328,10 @@ Item {
                                     Layout.preferredWidth: 36
                                     radius: 9
                                     color: Qt.rgba(1, 1, 1, 0.12)
-                                    Text {
+                                    AuroraIcon {
                                         anchors.centerIn: parent
-                                        text: theater.fullscreenActive ? "\u2752" : "\u26F6"
-                                        font.pixelSize: 13
+                                        name: theater.fullscreenActive ? "fullscreen_exit" : "fullscreen"
+                                        iconSize: 14
                                         color: "#F8FAFC"
                                     }
                                     MouseArea {
@@ -1336,12 +1369,22 @@ Item {
 
                             RowLayout {
                                 Layout.fillWidth: true
-                                Text {
-                                    text: "\u2600 Brightness"
-                                    font.family: Theme.fontSans
-                                    font.pixelSize: 13
-                                    font.weight: Font.Bold
-                                    color: "#F8FAFC"
+                                Row {
+                                    spacing: 6
+                                    AuroraIcon {
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        name: "sun"
+                                        iconSize: 14
+                                        color: Theme.ctaStart
+                                    }
+                                    Text {
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        text: "Brightness"
+                                        font.family: Theme.fontSans
+                                        font.pixelSize: 13
+                                        font.weight: Font.Bold
+                                        color: "#F8FAFC"
+                                    }
                                 }
                                 Item { Layout.fillWidth: true }
                                 Text {
@@ -1364,11 +1407,10 @@ Item {
                                     color: brDownMa.containsMouse ? Qt.rgba(1, 1, 1, 0.22) : Qt.rgba(1, 1, 1, 0.12)
                                     border.width: 1
                                     border.color: Qt.rgba(1, 1, 1, 0.22)
-                                    Text {
+                                    AuroraIcon {
                                         anchors.centerIn: parent
-                                        text: "\u25BC"
-                                        font.family: Theme.fontSans
-                                        font.pixelSize: 11
+                                        name: "chevron_down"
+                                        iconSize: 12
                                         color: "#F8FAFC"
                                     }
                                     MouseArea {
@@ -1435,11 +1477,10 @@ Item {
                                     color: brUpMa.containsMouse ? Qt.rgba(1, 1, 1, 0.22) : Qt.rgba(1, 1, 1, 0.12)
                                     border.width: 1
                                     border.color: Qt.rgba(1, 1, 1, 0.22)
-                                    Text {
+                                    AuroraIcon {
                                         anchors.centerIn: parent
-                                        text: "\u25B2"
-                                        font.family: Theme.fontSans
-                                        font.pixelSize: 11
+                                        name: "chevron_up"
+                                        iconSize: 12
                                         color: "#F8FAFC"
                                     }
                                     MouseArea {
@@ -1523,15 +1564,32 @@ Item {
                                         height: 34
                                         radius: 8
                                         color: modelData.selected ? Qt.rgba(0.83, 0.69, 0.22, 0.25) : "transparent"
-                                        Text {
+                                        RowLayout {
                                             anchors.fill: parent
-                                            anchors.margins: 8
-                                            text: (modelData.selected ? "\u2713  " : "    ") + (modelData.label || "Track")
-                                            font.family: Theme.fontSans
-                                            font.pixelSize: 12
-                                            color: modelData.selected ? Theme.ctaStart : "#F8FAFC"
-                                            elide: Text.ElideRight
-                                            verticalAlignment: Text.AlignVCenter
+                                            anchors.leftMargin: 10
+                                            anchors.rightMargin: 10
+                                            spacing: 8
+                                            AuroraIcon {
+                                                visible: !!modelData.selected
+                                                name: "check"
+                                                iconSize: 12
+                                                color: Theme.ctaStart
+                                                Layout.preferredWidth: 12
+                                                Layout.preferredHeight: 12
+                                            }
+                                            Item {
+                                                visible: !modelData.selected
+                                                Layout.preferredWidth: 12
+                                                Layout.preferredHeight: 12
+                                            }
+                                            Text {
+                                                Layout.fillWidth: true
+                                                text: modelData.label || "Track"
+                                                font.family: Theme.fontSans
+                                                font.pixelSize: 12
+                                                color: modelData.selected ? Theme.ctaStart : "#F8FAFC"
+                                                elide: Text.ElideRight
+                                            }
                                         }
                                         MouseArea {
                                             anchors.fill: parent
@@ -1577,14 +1635,31 @@ Item {
                                     height: 34
                                     radius: 8
                                     color: mpv.currentSubtitleId <= 0 ? Qt.rgba(0.83, 0.69, 0.22, 0.25) : "transparent"
-                                    Text {
+                                    RowLayout {
                                         anchors.fill: parent
-                                        anchors.margins: 8
-                                        text: (mpv.currentSubtitleId <= 0 ? "\u2713  " : "    ") + "Off (Disabled)"
-                                        font.family: Theme.fontSans
-                                        font.pixelSize: 12
-                                        color: mpv.currentSubtitleId <= 0 ? Theme.ctaStart : "#F8FAFC"
-                                        verticalAlignment: Text.AlignVCenter
+                                        anchors.leftMargin: 10
+                                        anchors.rightMargin: 10
+                                        spacing: 8
+                                        AuroraIcon {
+                                            visible: mpv.currentSubtitleId <= 0
+                                            name: "check"
+                                            iconSize: 12
+                                            color: Theme.ctaStart
+                                            Layout.preferredWidth: 12
+                                            Layout.preferredHeight: 12
+                                        }
+                                        Item {
+                                            visible: mpv.currentSubtitleId > 0
+                                            Layout.preferredWidth: 12
+                                            Layout.preferredHeight: 12
+                                        }
+                                        Text {
+                                            Layout.fillWidth: true
+                                            text: "Off (Disabled)"
+                                            font.family: Theme.fontSans
+                                            font.pixelSize: 12
+                                            color: mpv.currentSubtitleId <= 0 ? Theme.ctaStart : "#F8FAFC"
+                                        }
                                     }
                                     MouseArea {
                                         anchors.fill: parent
@@ -1603,15 +1678,32 @@ Item {
                                         height: 34
                                         radius: 8
                                         color: modelData.selected ? Qt.rgba(0.83, 0.69, 0.22, 0.25) : "transparent"
-                                        Text {
+                                        RowLayout {
                                             anchors.fill: parent
-                                            anchors.margins: 8
-                                            text: (modelData.selected ? "\u2713  " : "    ") + (modelData.label || "Subtitles")
-                                            font.family: Theme.fontSans
-                                            font.pixelSize: 12
-                                            color: modelData.selected ? Theme.ctaStart : "#F8FAFC"
-                                            elide: Text.ElideRight
-                                            verticalAlignment: Text.AlignVCenter
+                                            anchors.leftMargin: 10
+                                            anchors.rightMargin: 10
+                                            spacing: 8
+                                            AuroraIcon {
+                                                visible: !!modelData.selected
+                                                name: "check"
+                                                iconSize: 12
+                                                color: Theme.ctaStart
+                                                Layout.preferredWidth: 12
+                                                Layout.preferredHeight: 12
+                                            }
+                                            Item {
+                                                visible: !modelData.selected
+                                                Layout.preferredWidth: 12
+                                                Layout.preferredHeight: 12
+                                            }
+                                            Text {
+                                                Layout.fillWidth: true
+                                                text: modelData.label || "Subtitles"
+                                                font.family: Theme.fontSans
+                                                font.pixelSize: 12
+                                                color: modelData.selected ? Theme.ctaStart : "#F8FAFC"
+                                                elide: Text.ElideRight
+                                            }
                                         }
                                         MouseArea {
                                             anchors.fill: parent
@@ -1668,7 +1760,7 @@ Item {
                     GoldButton {
                         visible: !App.currentPlayback.is_live && !App.currentPlayback.is_offline && (App.currentPlayback.download_url || "") !== ""
                         text: "Download Offline"
-                        iconGlyph: "\u2193"
+                        iconName: "download"
                         compact: true
                         onClicked: App.enqueueDownload(
                             App.currentPlayback.title_id || 0,
@@ -1690,7 +1782,8 @@ Item {
                     }
 
                     GoldButton {
-                        text: theater.drawerOpen ? "Hide Tracks \u203A" : "\u2039 Tracks & Saved"
+                        text: theater.drawerOpen ? "Hide Tracks" : "Tracks & Saved"
+                        iconName: theater.drawerOpen ? "chevron_right" : "chevron_left"
                         variant: "glass"
                         compact: true
                         onClicked: theater.drawerOpen = !theater.drawerOpen
@@ -1982,7 +2075,8 @@ Item {
 
                             Rectangle {
                                 Layout.fillWidth: true
-                                height: 5
+                                implicitHeight: 5
+                                Layout.preferredHeight: 5
                                 radius: 2.5
                                 color: Theme.border
                                 Rectangle {
@@ -2015,7 +2109,8 @@ Item {
                                 }
                                 GoldButton {
                                     visible: modelData.status === "completed"
-                                    text: "\u25B6 Play"
+                                    text: "Play"
+                                    iconName: "play"
                                     compact: true
                                     onClicked: App.playOfflineFile(modelData.id)
                                 }

@@ -91,7 +91,8 @@ Item {
             RowLayout {
                 Layout.fillWidth: true
                 GoldButton {
-                    text: "\u2190 Back"
+                    text: "Back"
+                    iconName: "arrow_left"
                     variant: "glass"
                     compact: true
                     onClicked: detailPage.goBack()
@@ -246,10 +247,29 @@ Item {
                                 Rectangle {
                                     visible: (titleObj.rating || 0) > 0
                                     height: 24
-                                    width: drTxt.implicitWidth + 14
+                                    width: drRow.implicitWidth + 14
                                     radius: 12
                                     color: Qt.rgba(1, 1, 1, 0.16)
-                                    Text { id: drTxt; anchors.centerIn: parent; text: "\u2605 " + Number(titleObj.rating || 0).toFixed(1); font.family: Theme.fontSans; font.pixelSize: 11; font.weight: Font.Bold; color: Theme.ctaStart }
+                                    Row {
+                                        id: drRow
+                                        anchors.centerIn: parent
+                                        spacing: 4
+                                        AuroraIcon {
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            name: "star"
+                                            filled: true
+                                            iconSize: 11
+                                            color: Theme.ctaStart
+                                        }
+                                        Text {
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            text: Number(titleObj.rating || 0).toFixed(1)
+                                            font.family: Theme.fontSans
+                                            font.pixelSize: 11
+                                            font.weight: Font.Bold
+                                            color: Theme.ctaStart
+                                        }
+                                    }
                                 }
                             }
 
@@ -290,13 +310,14 @@ Item {
 
                                 GoldButton {
                                     text: (titleObj.resume_position_ms || 0) > 5000 ? "Resume Playback" : "Play Best Quality"
-                                    iconGlyph: "\u25B6"
+                                    iconName: "play"
                                     enabledBtn: filesList.length > 0 || seasonsList.length > 0
                                     onClicked: detailPage.playPrimary()
                                 }
 
                                 GoldButton {
-                                    text: titleObj.in_my_list ? "\u2713 In My List" : "+ My List"
+                                    text: titleObj.in_my_list ? "In My List" : "My List"
+                                    iconName: titleObj.in_my_list ? "check" : "plus"
                                     variant: "heroGlass"
                                     onClicked: App.toggleWatchlist(titleObj.id, !!titleObj.in_my_list)
                                 }
@@ -304,7 +325,7 @@ Item {
                                 GoldButton {
                                     visible: filesList.length > 0
                                     text: "Download Best"
-                                    iconGlyph: "\u2193"
+                                    iconName: "download"
                                     variant: "heroGlass"
                                     onClicked: {
                                         var f = filesList[0];
@@ -407,8 +428,10 @@ Item {
                             spacing: 14
 
                             Rectangle {
-                                width: 46
-                                height: 46
+                                implicitWidth: 46
+                                implicitHeight: 46
+                                Layout.preferredWidth: 46
+                                Layout.preferredHeight: 46
                                 radius: 11
                                 gradient: Gradient {
                                     GradientStop { position: 0.0; color: Theme.ctaStart }
@@ -461,7 +484,8 @@ Item {
                             }
 
                             GoldButton {
-                                text: "\u2193"
+                                iconName: "download"
+                                iconOnly: true
                                 variant: "glass"
                                 compact: true
                                 onClicked: App.enqueueDownload(titleObj.id, epFile.msg_id, titleObj.title + " E" + modelData.episode, epFile.file_name, epFile.quality_label, titleObj.card_image, epFile.download_url)
@@ -469,7 +493,7 @@ Item {
 
                             GoldButton {
                                 text: epProg > 0 ? "Resume" : "Play"
-                                iconGlyph: "\u25B6"
+                                iconName: "play"
                                 compact: true
                                 onClicked: detailPage.playFile(epFile, (modelData.resume_position_ms || 0) / 1000.0, ({}))
                             }
@@ -563,16 +587,26 @@ Item {
                                     spacing: 8
 
                                     Rectangle {
-                                        height: 24
-                                        width: edQTxt.implicitWidth + 16
+                                        implicitWidth: Math.min(115, edQTxt.implicitWidth + 16)
+                                        implicitHeight: 24
+                                        Layout.preferredWidth: implicitWidth
+                                        Layout.maximumWidth: 115
+                                        Layout.preferredHeight: 24
                                         radius: 8
+                                        clip: true
                                         gradient: Gradient {
                                             GradientStop { position: 0.0; color: Theme.ctaStart }
                                             GradientStop { position: 1.0; color: Theme.ctaEnd }
                                         }
                                         Text {
                                             id: edQTxt
-                                            anchors.centerIn: parent
+                                            anchors.left: parent.left
+                                            anchors.right: parent.right
+                                            anchors.leftMargin: 8
+                                            anchors.rightMargin: 8
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            horizontalAlignment: Text.AlignHCenter
+                                            elide: Text.ElideRight
                                             text: modelData.quality_label || modelData.resolution || "Stream"
                                             font.family: Theme.fontMono
                                             font.pixelSize: 11
@@ -599,7 +633,8 @@ Item {
                                     }
 
                                     GoldButton {
-                                        text: "\u2193"
+                                        iconName: "download"
+                                        iconOnly: true
                                         variant: "glass"
                                         compact: true
                                         onClicked: App.enqueueDownload(titleObj.id, modelData.msg_id, titleObj.title, modelData.file_name, modelData.quality_label, titleObj.card_image, modelData.download_url)
@@ -607,7 +642,7 @@ Item {
 
                                     GoldButton {
                                         text: "Play"
-                                        iconGlyph: "\u25B6"
+                                        iconName: "play"
                                         compact: true
                                         onClicked: detailPage.playFile(modelData, 0.0, ({}))
                                     }

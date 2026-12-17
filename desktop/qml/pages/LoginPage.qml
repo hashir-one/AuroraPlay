@@ -307,7 +307,8 @@ Item {
                     Rectangle {
                         visible: loginPage.displayedError !== ""
                         Layout.fillWidth: true
-                        height: errTxt.implicitHeight + 18
+                        implicitHeight: errTxt.implicitHeight + 18
+                        Layout.preferredHeight: implicitHeight
                         radius: 12
                         color: Qt.rgba(0.86, 0.15, 0.15, 0.13)
                         border.width: 1
@@ -340,7 +341,8 @@ Item {
                     Item {
                         visible: App.signupEnabled
                         Layout.fillWidth: true
-                        height: 28
+                        implicitHeight: 28
+                        Layout.preferredHeight: 28
 
                         Text {
                             anchors.centerIn: parent

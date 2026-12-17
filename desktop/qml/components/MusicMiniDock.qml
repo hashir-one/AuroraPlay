@@ -36,8 +36,10 @@ GlassPanel {
 
             // Cover Thumbnail (click to expand Stage)
             Rectangle {
-                width: 52
-                height: 52
+                implicitWidth: 52
+                implicitHeight: 52
+                Layout.preferredWidth: 52
+                Layout.preferredHeight: 52
                 radius: 11
                 clip: true
                 color: Theme.glassStrong
@@ -51,10 +53,10 @@ GlassPanel {
                         GradientStop { position: 0.0; color: "#2A2110" }
                         GradientStop { position: 1.0; color: "#101219" }
                     }
-                    Text {
+                    AuroraIcon {
                         anchors.centerIn: parent
-                        text: "\u266B"
-                        font.pixelSize: 20
+                        name: "music_note"
+                        iconSize: 20
                         color: Theme.goldBright
                     }
                 }
@@ -70,13 +72,22 @@ GlassPanel {
 
                 Rectangle {
                     anchors.fill: parent
-                    color: Qt.rgba(0, 0, 0, coverMouse.containsMouse ? 0.34 : 0.0)
+                    color: Qt.rgba(0, 0, 0, coverMouse.containsMouse ? 0.36 : ((controller && controller.playing) ? 0.22 : 0.0))
                     Behavior on color { ColorAnimation { duration: 130 } }
-                    Text {
+                    EqBarsIndicator {
+                        anchors.centerIn: parent
+                        visible: !coverMouse.containsMouse && !!(controller && controller.playing)
+                        active: !!(controller && controller.playing)
+                        barWidth: 3
+                        barHeight: 15
+                        barSpacing: 2.5
+                        barColor: "#FAE39C"
+                    }
+                    AuroraIcon {
                         anchors.centerIn: parent
                         visible: coverMouse.containsMouse
-                        text: "\u25B2"
-                        font.pixelSize: 12
+                        name: "chevron_up"
+                        iconSize: 16
                         color: "#FFFFFF"
                     }
                 }
@@ -86,7 +97,7 @@ GlassPanel {
                     anchors.fill: parent
                     hoverEnabled: true
                     cursorShape: Qt.PointingHandCursor
-                    onClicked: controller.expandedStage = true
+                    onClicked: dock.navigateToMusicRequested(-1)
                 }
             }
 
@@ -112,7 +123,7 @@ GlassPanel {
                             anchors.fill: parent
                             hoverEnabled: true
                             cursorShape: Qt.PointingHandCursor
-                            onClicked: controller.expandedStage = true
+                            onClicked: dock.navigateToMusicRequested(-1)
                         }
                     }
 
@@ -161,18 +172,21 @@ GlassPanel {
 
             // Like toggle
             Rectangle {
-                width: 30
-                height: 30
+                implicitWidth: 30
+                implicitHeight: 30
+                Layout.preferredWidth: 30
+                Layout.preferredHeight: 30
                 radius: 15
                 color: likeHover.containsMouse ? Theme.glassHover : "transparent"
                 border.width: controller && controller.isCurrentLiked ? 1 : 0
                 border.color: Theme.borderGold
 
-                Text {
+                AuroraIcon {
                     anchors.centerIn: parent
-                    text: controller && controller.isCurrentLiked ? "\u2665" : "\u2661"
-                    font.pixelSize: 15
-                    color: controller && controller.isCurrentLiked ? Theme.gold : Theme.textSub
+                    name: "heart"
+                    filled: !!(controller && controller.isCurrentLiked)
+                    iconSize: 15
+                    color: (controller && controller.isCurrentLiked) ? Theme.gold : Theme.textSub
                 }
 
                 MouseArea {
@@ -189,17 +203,17 @@ GlassPanel {
 
             // Add to playlist button
             Rectangle {
-                width: 30
-                height: 30
+                implicitWidth: 30
+                implicitHeight: 30
+                Layout.preferredWidth: 30
+                Layout.preferredHeight: 30
                 radius: 15
                 color: addPlHover.containsMouse ? Theme.glassHover : "transparent"
 
-                Text {
+                AuroraIcon {
                     anchors.centerIn: parent
-                    text: "+"
-                    font.family: Theme.fontSans
-                    font.pixelSize: 17
-                    font.weight: Font.Bold
+                    name: "plus"
+                    iconSize: 15
                     color: Theme.textSub
                 }
 
@@ -293,34 +307,20 @@ GlassPanel {
 
                 // Shuffle
                 Rectangle {
-                    width: 28
-                    height: 28
+                    implicitWidth: 28
+                    implicitHeight: 28
+                    Layout.preferredWidth: 28
+                    Layout.preferredHeight: 28
                     radius: 14
                     color: shufHover.containsMouse ? Theme.glassHover : (controller && controller.shuffle ? Qt.rgba(0.83, 0.69, 0.22, 0.16) : "transparent")
                     border.width: controller && controller.shuffle ? 1 : 0
                     border.color: Theme.borderGold
 
-                    Canvas {
+                    AuroraIcon {
                         anchors.centerIn: parent
-                        width: 15
-                        height: 15
-                        antialiasing: true
-                        property color col: (controller && controller.shuffle) ? Theme.goldBright : Theme.textSub
-                        onColChanged: requestPaint()
-                        onPaint: {
-                            var ctx = getContext("2d");
-                            ctx.clearRect(0, 0, width, height);
-                            ctx.strokeStyle = col;
-                            ctx.lineWidth = 1.6;
-                            ctx.lineCap = "round";
-                            ctx.lineJoin = "round";
-                            ctx.beginPath();
-                            ctx.moveTo(2, 4); ctx.lineTo(5.5, 4); ctx.lineTo(9.5, 11); ctx.lineTo(13, 11);
-                            ctx.moveTo(2, 11); ctx.lineTo(5.5, 11); ctx.lineTo(9.5, 4); ctx.lineTo(13, 4);
-                            ctx.moveTo(11, 2.5); ctx.lineTo(13.2, 4); ctx.lineTo(11, 5.5);
-                            ctx.moveTo(11, 9.5); ctx.lineTo(13.2, 11); ctx.lineTo(11, 12.5);
-                            ctx.stroke();
-                        }
+                        name: "shuffle"
+                        iconSize: 15
+                        color: (controller && controller.shuffle) ? Theme.goldBright : Theme.textSub
                     }
 
                     MouseArea {
@@ -334,30 +334,18 @@ GlassPanel {
 
                 // Previous
                 Rectangle {
-                    width: 30
-                    height: 30
+                    implicitWidth: 30
+                    implicitHeight: 30
+                    Layout.preferredWidth: 30
+                    Layout.preferredHeight: 30
                     radius: 15
                     color: prevHover.containsMouse ? Theme.glassHover : "transparent"
 
-                    Canvas {
+                    AuroraIcon {
                         anchors.centerIn: parent
-                        width: 14
-                        height: 14
-                        antialiasing: true
-                        property bool hov: prevHover.containsMouse
-                        onHovChanged: requestPaint()
-                        onPaint: {
-                            var ctx = getContext("2d");
-                            ctx.clearRect(0, 0, width, height);
-                            ctx.fillStyle = hov ? Theme.text : Theme.textSub;
-                            ctx.fillRect(2, 3, 2, 8);
-                            ctx.beginPath();
-                            ctx.moveTo(12, 3);
-                            ctx.lineTo(5.2, 7);
-                            ctx.lineTo(12, 11);
-                            ctx.closePath();
-                            ctx.fill();
-                        }
+                        name: "prev"
+                        iconSize: 14
+                        color: prevHover.containsMouse ? Theme.text : Theme.textSub
                     }
 
                     MouseArea {
@@ -371,8 +359,10 @@ GlassPanel {
 
                 // Gold Play/Pause Pill
                 Rectangle {
-                    width: 38
-                    height: 38
+                    implicitWidth: 38
+                    implicitHeight: 38
+                    Layout.preferredWidth: 38
+                    Layout.preferredHeight: 38
                     radius: 19
                     scale: playBtnHover.pressed ? 0.94 : (playBtnHover.containsMouse ? 1.05 : 1.0)
                     Behavior on scale { NumberAnimation { duration: 110; easing.type: Easing.OutCubic } }
@@ -411,30 +401,18 @@ GlassPanel {
 
                 // Next
                 Rectangle {
-                    width: 30
-                    height: 30
+                    implicitWidth: 30
+                    implicitHeight: 30
+                    Layout.preferredWidth: 30
+                    Layout.preferredHeight: 30
                     radius: 15
                     color: nextHover.containsMouse ? Theme.glassHover : "transparent"
 
-                    Canvas {
+                    AuroraIcon {
                         anchors.centerIn: parent
-                        width: 14
-                        height: 14
-                        antialiasing: true
-                        property bool hov: nextHover.containsMouse
-                        onHovChanged: requestPaint()
-                        onPaint: {
-                            var ctx = getContext("2d");
-                            ctx.clearRect(0, 0, width, height);
-                            ctx.fillStyle = hov ? Theme.text : Theme.textSub;
-                            ctx.fillRect(10, 3, 2, 8);
-                            ctx.beginPath();
-                            ctx.moveTo(2, 3);
-                            ctx.lineTo(8.8, 7);
-                            ctx.lineTo(2, 11);
-                            ctx.closePath();
-                            ctx.fill();
-                        }
+                        name: "next"
+                        iconSize: 14
+                        color: nextHover.containsMouse ? Theme.text : Theme.textSub
                     }
 
                     MouseArea {
@@ -448,19 +426,19 @@ GlassPanel {
 
                 // Repeat
                 Rectangle {
-                    width: 28
-                    height: 28
+                    implicitWidth: 28
+                    implicitHeight: 28
+                    Layout.preferredWidth: 28
+                    Layout.preferredHeight: 28
                     radius: 14
                     color: repHover.containsMouse ? Theme.glassHover : (controller && controller.repeatMode !== "off" ? Qt.rgba(0.83, 0.69, 0.22, 0.16) : "transparent")
                     border.width: controller && controller.repeatMode !== "off" ? 1 : 0
                     border.color: Theme.borderGold
 
-                    Text {
+                    AuroraIcon {
                         anchors.centerIn: parent
-                        text: (controller && controller.repeatMode === "one") ? "1\u21BB" : "\u21BB"
-                        font.family: Theme.fontSans
-                        font.pixelSize: (controller && controller.repeatMode === "one") ? 11 : 14
-                        font.weight: Font.Bold
+                        name: (controller && controller.repeatMode === "one") ? "repeat_one" : "repeat"
+                        iconSize: 14
                         color: (controller && controller.repeatMode !== "off") ? Theme.goldBright : Theme.textSub
                     }
 
@@ -570,9 +548,12 @@ GlassPanel {
             spacing: 6
 
             Rectangle {
-                height: 28
-                width: lyrTxt.implicitWidth + 16
+                implicitWidth: lyrTxt.implicitWidth + 16
+                implicitHeight: 28
+                Layout.preferredWidth: implicitWidth
+                Layout.preferredHeight: 28
                 radius: 14
+                clip: true
                 color: lyrHover.containsMouse ? Theme.glassHover : Theme.glass
                 border.width: 1
                 border.color: Theme.borderSoft
@@ -595,9 +576,12 @@ GlassPanel {
             }
 
             Rectangle {
-                height: 28
-                width: qTxt.implicitWidth + 16
+                implicitWidth: qTxt.implicitWidth + 16
+                implicitHeight: 28
+                Layout.preferredWidth: implicitWidth
+                Layout.preferredHeight: 28
                 radius: 14
+                clip: true
                 color: qHover.containsMouse ? Theme.glassHover : Theme.glass
                 border.width: 1
                 border.color: Theme.borderSoft
@@ -620,9 +604,12 @@ GlassPanel {
             }
 
             Rectangle {
-                height: 28
-                width: eqTxt.implicitWidth + 16
+                implicitWidth: eqTxt.implicitWidth + 16
+                implicitHeight: 28
+                Layout.preferredWidth: implicitWidth
+                Layout.preferredHeight: 28
                 radius: 14
+                clip: true
                 color: (controller && controller.eqEnabled)
                        ? Qt.rgba(0.83, 0.69, 0.22, 0.18)
                        : (eqHover.containsMouse ? Theme.glassHover : Theme.glass)
@@ -647,9 +634,12 @@ GlassPanel {
             }
 
             Rectangle {
-                height: 28
-                width: bassTxt.implicitWidth + 16
+                implicitWidth: bassTxt.implicitWidth + 16
+                implicitHeight: 28
+                Layout.preferredWidth: implicitWidth
+                Layout.preferredHeight: 28
                 radius: 14
+                clip: true
                 color: (controller && controller.deepBassActive)
                        ? Theme.gold
                        : (bassHover.containsMouse ? Theme.glassHover : Theme.glass)
@@ -685,24 +675,23 @@ GlassPanel {
                     anchors.fill: parent
                     spacing: 4
 
-                    Canvas {
-                        width: 14
-                        height: 14
-                        antialiasing: true
-                        onPaint: {
-                            var ctx = getContext("2d");
-                            ctx.clearRect(0, 0, width, height);
-                            ctx.fillStyle = Theme.textSub;
-                            ctx.strokeStyle = Theme.textSub;
-                            ctx.lineWidth = 1.4;
-                            ctx.beginPath();
-                            ctx.moveTo(2, 5); ctx.lineTo(5, 5); ctx.lineTo(8.5, 2.5);
-                            ctx.lineTo(8.5, 11.5); ctx.lineTo(5, 9); ctx.lineTo(2, 9);
-                            ctx.closePath();
-                            ctx.fill();
-                            ctx.beginPath();
-                            ctx.arc(9.5, 7, 2.8, -0.7, 0.7);
-                            ctx.stroke();
+                    Item {
+                        implicitWidth: 16
+                        implicitHeight: 16
+                        Layout.preferredWidth: 16
+                        Layout.preferredHeight: 16
+                        AuroraIcon {
+                            anchors.centerIn: parent
+                            name: (controller && (controller.muted || controller.volume <= 0.1)) ? "volume_mute" : "volume"
+                            iconSize: 14
+                            color: dockVolMuteMouse.containsMouse ? Theme.goldBright : Theme.textSub
+                        }
+                        MouseArea {
+                            id: dockVolMuteMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: if (controller) controller.toggleMute()
                         }
                     }
 
@@ -747,16 +736,18 @@ GlassPanel {
 
             // Expand button
             Rectangle {
-                width: 28
-                height: 28
+                implicitWidth: 28
+                implicitHeight: 28
+                Layout.preferredWidth: 28
+                Layout.preferredHeight: 28
                 radius: 14
                 color: expHover.containsMouse ? Theme.glassHover : Theme.glass
                 border.width: 1
                 border.color: Theme.borderSoft
-                Text {
+                AuroraIcon {
                     anchors.centerIn: parent
-                    text: "\u25B2"
-                    font.pixelSize: 10
+                    name: "chevron_up"
+                    iconSize: 13
                     color: Theme.textSub
                 }
                 MouseArea {
@@ -764,7 +755,7 @@ GlassPanel {
                     anchors.fill: parent
                     hoverEnabled: true
                     cursorShape: Qt.PointingHandCursor
-                    onClicked: controller.expandedStage = true
+                    onClicked: dock.navigateToMusicRequested(-1)
                 }
                 ToolTip.visible: expHover.containsMouse
                 ToolTip.delay: 350
@@ -773,14 +764,16 @@ GlassPanel {
 
             // Dismiss dock button
             Rectangle {
-                width: 26
-                height: 26
+                implicitWidth: 26
+                implicitHeight: 26
+                Layout.preferredWidth: 26
+                Layout.preferredHeight: 26
                 radius: 13
                 color: clsHover.containsMouse ? Qt.rgba(0.92, 0.25, 0.25, 0.16) : "transparent"
-                Text {
+                AuroraIcon {
                     anchors.centerIn: parent
-                    text: "\u2715"
-                    font.pixelSize: 11
+                    name: "close"
+                    iconSize: 11
                     color: clsHover.containsMouse ? Theme.dangerRed : Theme.muted
                 }
                 MouseArea {

@@ -3,6 +3,7 @@
 #include "core/AppConfigStore.hpp"
 #include "core/AuroraApiClient.hpp"
 #include "core/DownloadManager.hpp"
+#include "player/AudioSpectrumAnalyzer.hpp"
 #include "player/MpvAudioPlayer.hpp"
 
 #include <QDateTime>
@@ -36,9 +37,22 @@ MusicController::MusicController(AppConfigStore* config, AuroraApiClient* api, Q
       m_config(config),
       m_api(api),
       m_player(new MpvAudioPlayer(this)),
+      m_analyzer(new AudioSpectrumAnalyzer(this)),
       m_sessionId(QUuid::createUuid().toString(QUuid::WithoutBraces)) {
+    m_spectrumBands10 = QVariantList(AudioSpectrumAnalyzer::kBandCount10, AudioSpectrumAnalyzer::kFloorLevel);
+    m_spectrumBars36 = QVariantList(AudioSpectrumAnalyzer::kBarCount36, AudioSpectrumAnalyzer::kFloorLevel);
+
     loadPrefs();
     loadOfflineIndex();
+
+    connect(m_analyzer, &AudioSpectrumAnalyzer::spectrumUpdated, this,
+            [this](const QVariantList& bands10, const QVariantList& bars36) {
+        m_spectrumBands10 = bands10;
+        m_spectrumBars36 = bars36;
+        emit spectrumChanged();
+    });
+    connect(this, &MusicController::playbackStateChanged, this, &MusicController::updateSpectrumCaptureState);
+    connect(this, &MusicController::uiStateChanged, this, &MusicController::updateSpectrumCaptureState);
 
     m_player->setVolume(m_volume);
     m_player->setSpeed(m_speed);
@@ -109,8 +123,16 @@ MusicController::MusicController(AppConfigStore* config, AuroraApiClient* api, Q
 }
 
 MusicController::~MusicController() {
+    if (m_analyzer) {
+        m_analyzer->setActive(false);
+    }
     flushResumeSave(false);
     savePrefs();
+}
+
+void MusicController::updateSpectrumCaptureState() {
+    if (!m_analyzer) return;
+    m_analyzer->setActive(playing() && m_expandedStage);
 }
 
 QString MusicController::prefsPath() const {

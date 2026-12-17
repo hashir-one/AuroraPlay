@@ -10,6 +10,7 @@
 #include <QVariantMap>
 
 class AppConfigStore;
+class AudioSpectrumAnalyzer;
 class AuroraApiClient;
 class MpvAudioPlayer;
 
@@ -53,6 +54,8 @@ class MusicController : public QObject {
     Q_PROPERTY(QString eqPreset READ eqPreset NOTIFY eqChanged)
     Q_PROPERTY(QVariantList eqBands READ eqBands NOTIFY eqChanged)
     Q_PROPERTY(QStringList eqPresetNames READ eqPresetNames CONSTANT)
+    Q_PROPERTY(QVariantList spectrumBands10 READ spectrumBands10 NOTIFY spectrumChanged)
+    Q_PROPERTY(QVariantList spectrumBars36 READ spectrumBars36 NOTIFY spectrumChanged)
 
     Q_PROPERTY(QVariantList queue READ queue NOTIFY queueChanged)
     Q_PROPERTY(int queueIndex READ queueIndex NOTIFY queueChanged)
@@ -131,6 +134,8 @@ public:
     QString eqPreset() const { return m_eqPreset; }
     QVariantList eqBands() const;
     QStringList eqPresetNames() const;
+    QVariantList spectrumBands10() const { return m_spectrumBands10; }
+    QVariantList spectrumBars36() const { return m_spectrumBars36; }
 
     QVariantList queue() const { return m_queue; }
     int queueIndex() const { return m_queueIndex; }
@@ -249,6 +254,7 @@ signals:
     void settingsChanged();
     void uiStateChanged();
     void eqChanged();
+    void spectrumChanged();
     void queueChanged();
     void lyricsChanged();
     void homeChanged();
@@ -283,12 +289,14 @@ private:
     void recordServerEvent(const QString& eventType, const QVariantMap& song, int posSec);
     void applyRestoredSnapshot(const QVariantMap& songRaw, const QVariantList& queueRaw, int posSec, qint64 updatedEpochMs);
     void refreshLikedFlagsOnModels();
+    void updateSpectrumCaptureState();
     static QVariantMap stripToServerSong(const QVariantMap& song);
     static QString bestImageUrl(const QVariant& imagesVar);
 
     AppConfigStore* m_config = nullptr;
     AuroraApiClient* m_api = nullptr;
     MpvAudioPlayer* m_player = nullptr;
+    AudioSpectrumAnalyzer* m_analyzer = nullptr;
 
     QString m_sessionUser;
     int m_sessionProfileId = 0;
@@ -349,6 +357,8 @@ private:
     bool m_prevEqEnabled = false;
     QString m_prevEqPreset = QStringLiteral("Flat");
     QList<double> m_prevEqBands = QList<double>(10, 0.0);
+    QVariantList m_spectrumBands10;
+    QVariantList m_spectrumBars36;
 
     QString m_sleepTimerMode = QStringLiteral("off");
     int m_sleepRemainingSec = 0;

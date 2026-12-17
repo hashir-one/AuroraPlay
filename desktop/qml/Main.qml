@@ -158,7 +158,13 @@ ApplicationWindow {
     Shortcut {
         sequence: "Escape"
         enabled: App.authenticated && App.profileSelected && App.music.expandedStage
-        onActivated: App.music.expandedStage = false
+        onActivated: {
+            if (musicStageOverlay.activeTab >= 0) {
+                musicStageOverlay.activeTab = -1;
+            } else {
+                App.music.expandedStage = false;
+            }
+        }
     }
 
     function isTypingInput() {

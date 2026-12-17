@@ -130,11 +130,11 @@ Item {
                     scale: bmMouse.containsMouse ? 1.10 : 1.0
                     Behavior on scale { NumberAnimation { duration: 120 } }
 
-                    Text {
+                    AuroraIcon {
                         anchors.centerIn: parent
-                        text: !!card.itemData.in_my_list ? "\u2605" : "\u2606"
-                        font.pixelSize: 13
-                        font.weight: Font.Bold
+                        name: "star"
+                        filled: !!card.itemData.in_my_list
+                        iconSize: 13
                         color: !!card.itemData.in_my_list ? Theme.ctaInk : "#F8FAFC"
                     }
 
@@ -189,11 +189,11 @@ Item {
                     border.width: 1.5
                     border.color: Qt.rgba(1, 1, 1, 0.90)
 
-                    Text {
+                    AuroraIcon {
                         anchors.centerIn: parent
                         anchors.horizontalCenterOffset: 2
-                        text: "\u25B6"
-                        font.pixelSize: 16
+                        name: "play"
+                        iconSize: 16
                         color: Theme.ctaInk
                     }
 
@@ -240,13 +240,24 @@ Item {
                     visible: text !== ""
                 }
 
-                Text {
+                Row {
                     visible: (card.itemData.rating || 0) > 0
-                    text: "\u2605 " + Number(card.itemData.rating || 0).toFixed(1)
-                    font.family: Theme.fontSans
-                    font.pixelSize: 12
-                    font.weight: Font.DemiBold
-                    color: Theme.goldBright
+                    spacing: 4
+                    AuroraIcon {
+                        anchors.verticalCenter: parent.verticalCenter
+                        name: "star"
+                        filled: true
+                        iconSize: 11
+                        color: Theme.goldBright
+                    }
+                    Text {
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: Number(card.itemData.rating || 0).toFixed(1)
+                        font.family: Theme.fontSans
+                        font.pixelSize: 12
+                        font.weight: Font.DemiBold
+                        color: Theme.goldBright
+                    }
                 }
             }
         }

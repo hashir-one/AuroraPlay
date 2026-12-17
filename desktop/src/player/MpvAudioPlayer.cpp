@@ -133,7 +133,7 @@ bool MpvAudioPlayer::ensureEngine() {
     m_api.set_option_string(raw, "tls-verify", "yes");
     m_api.set_option_string(raw, "audio-pitch-correction", "yes");
     m_api.set_option_string(raw, "volume-max", "150");
-    m_api.set_option_string(raw, "user-agent", "AuroraPlayDesktop/1.1.0");
+    m_api.set_option_string(raw, "user-agent", "AuroraPlayDesktop/1.2.0");
 
     if (m_api.initialize(raw) < 0) {
         m_api.terminate_destroy(raw);
