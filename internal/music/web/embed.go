@@ -69,6 +69,10 @@ func serveEmbeddedBytes(w http.ResponseWriter, name string, data []byte) {
 		ct = "application/json; charset=utf-8"
 	case ".svg":
 		ct = "image/svg+xml"
+	case ".png":
+		ct = "image/png"
+	case ".ico":
+		ct = "image/x-icon"
 	}
 	if ct != "" {
 		w.Header().Set("Content-Type", ct)
