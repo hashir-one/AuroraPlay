@@ -211,9 +211,11 @@ html, body, #root {
 }
 
 .bottom-chrome {
+  position: relative;
+  z-index: 40;
   min-width: 0;
   max-width: 100%;
-  overflow: hidden;
+  overflow: visible;
 }
 
 .scroll-body > * {
@@ -1085,6 +1087,7 @@ input[type="range"].aurora-range::-webkit-slider-thumb {
 /* Player Dock */
 .player-dock {
   position: relative;
+  z-index: 40;
   margin: 10px;
   padding: 10px 16px;
   border-radius: 18px;

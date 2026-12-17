@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import {
   AudioLines,
   ChevronUp,
@@ -67,31 +68,25 @@ export function PlayerBar({ onNavigate }: { onNavigate: (hash: string) => void }
 
   const scrubRef = useRef<HTMLDivElement | null>(null)
   const dockRef = useRef<HTMLElement | null>(null)
+  const playlistBtnRef = useRef<HTMLButtonElement | null>(null)
+  const toolsBtnRef = useRef<HTMLButtonElement | null>(null)
   const [hoverTime, setHoverTime] = useState<{ pct: number; sec: number } | null>(null)
   const [showRemaining, setShowRemaining] = useState(false)
   const [toolsOpen, setToolsOpen] = useState(false)
   const [playlistOpen, setPlaylistOpen] = useState(false)
+  const [plPos, setPlPos] = useState<{ left: number; bottom: number }>({ left: 16, bottom: 96 })
+  const [toolsPos, setToolsPos] = useState<{ right: number; bottom: number }>({ right: 16, bottom: 96 })
 
   useEffect(() => {
     if (!toolsOpen && !playlistOpen) return
-    const onOutside = (e: MouseEvent | TouchEvent) => {
-      if (dockRef.current && !dockRef.current.contains(e.target as Node)) {
-        setToolsOpen(false)
-        setPlaylistOpen(false)
-      }
-    }
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setToolsOpen(false)
         setPlaylistOpen(false)
       }
     }
-    document.addEventListener('mousedown', onOutside)
-    document.addEventListener('touchstart', onOutside, { passive: true })
     window.addEventListener('keydown', onKey)
     return () => {
-      document.removeEventListener('mousedown', onOutside)
-      document.removeEventListener('touchstart', onOutside)
       window.removeEventListener('keydown', onKey)
     }
   }, [toolsOpen, playlistOpen])
@@ -182,11 +177,19 @@ export function PlayerBar({ onNavigate }: { onNavigate: (hash: string) => void }
             </button>
 
             <button
+              ref={playlistBtnRef}
               type="button"
               className="btn-icon-plain desktop-only"
               style={{ padding: 7 }}
               onClick={() => {
                 setToolsOpen(false)
+                if (!playlistOpen && playlistBtnRef.current) {
+                  const r = playlistBtnRef.current.getBoundingClientRect()
+                  setPlPos({
+                    left: Math.max(12, Math.min(window.innerWidth - 248, r.left - 24)),
+                    bottom: Math.max(16, window.innerHeight - r.top + 12),
+                  })
+                }
                 setPlaylistOpen((o) => !o)
               }}
               title="Add to Playlist"
@@ -195,43 +198,58 @@ export function PlayerBar({ onNavigate }: { onNavigate: (hash: string) => void }
               <ListPlus size={17} />
             </button>
 
-            {playlistOpen && (
-              <div
-                className="glass-strong"
-                style={{
-                  position: 'absolute',
-                  left: 0,
-                  bottom: '100%',
-                  marginBottom: 10,
-                  width: 224,
-                  borderRadius: 14,
-                  padding: 6,
-                  zIndex: 70,
-                  boxShadow: 'var(--shadow)',
-                }}
-              >
-                <div style={{ fontSize: 11, fontWeight: 700, color: 'var(--muted)', padding: '4px 10px' }}>ADD TO PLAYLIST</div>
-                {userPlaylists.length === 0 ? (
-                  <div style={{ fontSize: 12, color: 'var(--muted)', padding: '8px 10px' }}>No playlists yet</div>
-                ) : (
-                  userPlaylists.slice(0, 6).map((pl) => (
-                    <button
-                      key={pl.id}
-                      className="nav-item"
-                      style={{ fontSize: 12.5, padding: '7px 10px' }}
-                      onClick={async () => {
-                        await musicApi.addSongToPlaylist(pl.id, currentSong.id, currentSong)
-                        await refreshPlaylists()
-                        showToast(`Added to "${pl.name}"`)
-                        setPlaylistOpen(false)
-                      }}
-                    >
-                      <ListPlus size={14} /> <span className="clamp-1">{pl.name}</span>
-                    </button>
-                  ))
-                )}
-              </div>
-            )}
+            {playlistOpen &&
+              typeof document !== 'undefined' &&
+              createPortal(
+                <div
+                  className="music-menu-backdrop is-popover"
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    setPlaylistOpen(false)
+                  }}
+                  role="presentation"
+                >
+                  <div
+                    className="glass-strong"
+                    style={{
+                      position: 'fixed',
+                      left: plPos.left,
+                      bottom: plPos.bottom,
+                      width: 232,
+                      maxHeight: 'min(65vh, 360px)',
+                      overflowY: 'auto',
+                      borderRadius: 14,
+                      padding: 6,
+                      boxShadow: 'var(--shadow)',
+                    }}
+                    onClick={(e) => e.stopPropagation()}
+                    role="dialog"
+                    aria-label="Add track to playlist"
+                  >
+                    <div style={{ fontSize: 11, fontWeight: 700, color: 'var(--muted)', padding: '5px 10px' }}>ADD TO PLAYLIST</div>
+                    {userPlaylists.length === 0 ? (
+                      <div style={{ fontSize: 12, color: 'var(--muted)', padding: '8px 10px' }}>No playlists yet</div>
+                    ) : (
+                      userPlaylists.slice(0, 6).map((pl) => (
+                        <button
+                          key={pl.id}
+                          className="nav-item"
+                          style={{ fontSize: 12.5, padding: '8px 10px' }}
+                          onClick={async () => {
+                            await musicApi.addSongToPlaylist(pl.id, currentSong.id, currentSong)
+                            await refreshPlaylists()
+                            showToast(`Added to "${pl.name}"`)
+                            setPlaylistOpen(false)
+                          }}
+                        >
+                          <ListPlus size={14} /> <span className="clamp-1">{pl.name}</span>
+                        </button>
+                      ))
+                    )}
+                  </div>
+                </div>,
+                document.body
+              )}
           </div>
         )}
       </div>
@@ -356,10 +374,18 @@ export function PlayerBar({ onNavigate }: { onNavigate: (hash: string) => void }
         </button>
 
         <button
+          ref={toolsBtnRef}
           className="btn-icon-plain desktop-only"
           style={{ padding: 7, color: hasToolsActive ? 'var(--gold-bright)' : undefined }}
           onClick={() => {
             setPlaylistOpen(false)
+            if (!toolsOpen && toolsBtnRef.current) {
+              const r = toolsBtnRef.current.getBoundingClientRect()
+              setToolsPos({
+                right: Math.max(12, Math.min(window.innerWidth - 280, window.innerWidth - r.right - 12)),
+                bottom: Math.max(16, window.innerHeight - r.top + 12),
+              })
+            }
             setToolsOpen((o) => !o)
           }}
           title="Audio Quality, Speed, Sleep Timer & Proxy"
@@ -368,86 +394,99 @@ export function PlayerBar({ onNavigate }: { onNavigate: (hash: string) => void }
           <SlidersHorizontal size={15} />
         </button>
 
-        {toolsOpen && (
-          <div
-            className="glass-strong desktop-only"
-            style={{
-              position: 'absolute',
-              right: 84,
-              bottom: '100%',
-              marginBottom: 12,
-              width: 260,
-              borderRadius: 16,
-              padding: 12,
-              zIndex: 75,
-              boxShadow: 'var(--shadow)',
-              display: 'flex',
-              flexDirection: 'column',
-              gap: 10,
-            }}
-          >
-            <div>
-              <div style={{ fontSize: 10.5, fontWeight: 700, color: 'var(--muted)', marginBottom: 6 }}>STREAM BITRATE</div>
-              <div style={{ display: 'flex', gap: 5 }}>
-                {(['320', '160', '96'] as AudioQuality[]).map((q) => (
-                  <button
-                    key={q}
-                    className={quality === q ? 'btn-gold' : 'btn-glass'}
-                    style={{ flex: 1, padding: '5px 0', fontSize: 11 }}
-                    onClick={() => setQuality(q)}
-                  >
-                    {q}k
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div>
-              <div style={{ fontSize: 10.5, fontWeight: 700, color: 'var(--muted)', marginBottom: 6 }}>PLAYBACK SPEED</div>
-              <div style={{ display: 'flex', gap: 5 }}>
-                {[0.75, 1, 1.25, 1.5].map((r) => (
-                  <button
-                    key={r}
-                    className={playbackRate === r ? 'btn-gold' : 'btn-glass'}
-                    style={{ flex: 1, padding: '5px 0', fontSize: 11 }}
-                    onClick={() => setPlaybackRate(r)}
-                  >
-                    {r}×
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div>
-              <div style={{ fontSize: 10.5, fontWeight: 700, color: 'var(--muted)', marginBottom: 6 }}>
-                SLEEP TIMER {sleepRemainingSec > 0 ? `(${formatDuration(sleepRemainingSec)})` : ''}
-              </div>
-              <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
-                {(['off', '15m', '30m', '60m', 'track'] as SleepTimerMode[]).map((m) => (
-                  <button
-                    key={m}
-                    className={sleepMode === m ? 'btn-gold' : 'btn-glass'}
-                    style={{ padding: '4px 8px', fontSize: 11 }}
-                    onClick={() => setSleepTimer(m)}
-                  >
-                    <Moon size={10} /> {m === 'track' ? 'End Track' : m}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', borderTop: '1px solid var(--border-soft)', paddingTop: 8 }}>
-              <span style={{ fontSize: 12, color: 'var(--text-soft)' }}>Go Range Proxy</span>
-              <button
-                className={usingProxyActive ? 'btn-gold' : 'btn-glass'}
-                style={{ padding: '4px 10px', fontSize: 11 }}
-                onClick={() => setUseProxy(!useProxy)}
+        {toolsOpen &&
+          typeof document !== 'undefined' &&
+          createPortal(
+            <div
+              className="music-menu-backdrop is-popover"
+              onClick={(e) => {
+                e.stopPropagation()
+                setToolsOpen(false)
+              }}
+              role="presentation"
+            >
+              <div
+                className="glass-strong desktop-only"
+                style={{
+                  position: 'fixed',
+                  right: toolsPos.right,
+                  bottom: toolsPos.bottom,
+                  width: 268,
+                  borderRadius: 16,
+                  padding: 13,
+                  boxShadow: 'var(--shadow)',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 10,
+                }}
+                onClick={(e) => e.stopPropagation()}
+                role="dialog"
+                aria-label="Audio Settings"
               >
-                {usingProxyActive ? (useProxy ? 'Proxy ON' : 'Proxy (EQ)') : 'CDN Direct'}
-              </button>
-            </div>
-          </div>
-        )}
+                <div>
+                  <div style={{ fontSize: 10.5, fontWeight: 700, color: 'var(--muted)', marginBottom: 6 }}>STREAM BITRATE</div>
+                  <div style={{ display: 'flex', gap: 5 }}>
+                    {(['320', '160', '96'] as AudioQuality[]).map((q) => (
+                      <button
+                        key={q}
+                        className={quality === q ? 'btn-gold' : 'btn-glass'}
+                        style={{ flex: 1, padding: '6px 0', fontSize: 11.5 }}
+                        onClick={() => setQuality(q)}
+                      >
+                        {q}k
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div>
+                  <div style={{ fontSize: 10.5, fontWeight: 700, color: 'var(--muted)', marginBottom: 6 }}>PLAYBACK SPEED</div>
+                  <div style={{ display: 'flex', gap: 5 }}>
+                    {[0.75, 1, 1.25, 1.5].map((r) => (
+                      <button
+                        key={r}
+                        className={playbackRate === r ? 'btn-gold' : 'btn-glass'}
+                        style={{ flex: 1, padding: '6px 0', fontSize: 11.5 }}
+                        onClick={() => setPlaybackRate(r)}
+                      >
+                        {r}×
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div>
+                  <div style={{ fontSize: 10.5, fontWeight: 700, color: 'var(--muted)', marginBottom: 6 }}>
+                    SLEEP TIMER {sleepRemainingSec > 0 ? `(${formatDuration(sleepRemainingSec)})` : ''}
+                  </div>
+                  <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
+                    {(['off', '15m', '30m', '60m', 'track'] as SleepTimerMode[]).map((m) => (
+                      <button
+                        key={m}
+                        className={sleepMode === m ? 'btn-gold' : 'btn-glass'}
+                        style={{ padding: '5px 9px', fontSize: 11 }}
+                        onClick={() => setSleepTimer(m)}
+                      >
+                        <Moon size={10} /> {m === 'track' ? 'End Track' : m}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', borderTop: '1px solid var(--border-soft)', paddingTop: 8 }}>
+                  <span style={{ fontSize: 12, color: 'var(--text-soft)' }}>Go Range Proxy</span>
+                  <button
+                    className={usingProxyActive ? 'btn-gold' : 'btn-glass'}
+                    style={{ padding: '5px 11px', fontSize: 11 }}
+                    onClick={() => setUseProxy(!useProxy)}
+                  >
+                    {usingProxyActive ? (useProxy ? 'Proxy ON' : 'Proxy (EQ)') : 'CDN Direct'}
+                  </button>
+                </div>
+              </div>
+            </div>,
+            document.body
+          )}
 
         <div className="desktop-only" style={{ display: 'flex', alignItems: 'center', gap: 4, width: 100 }}>
           <button className="btn-icon-plain" style={{ padding: 6 }} onClick={toggleMute} title="Mute (M)" aria-label="Mute">
