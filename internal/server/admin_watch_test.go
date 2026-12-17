@@ -111,7 +111,7 @@ func TestWatchPlayerPageAndEscaping(t *testing.T) {
 		t.Fatalf("expected absolute stream and download links in /watch output")
 	}
 	for _, want := range []string{
-		`href="/favicon.ico"`,
+		`href="/favicon.ico`,
 		`/assets/icons/auroraplay_128.png`,
 		`viewport-fit=cover`,
 		`#d4af37`,

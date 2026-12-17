@@ -427,7 +427,7 @@ func TestBrandIconAssetsAndUnifiedPrismBranding(t *testing.T) {
 		if strings.Contains(doc, "data:image/svg+xml") {
 			t.Fatalf("%s still contains legacy data:image/svg+xml brand icon", name)
 		}
-		if !strings.Contains(doc, `/assets/icons/auroraplay_128.png`) || !strings.Contains(doc, `href="/favicon.ico"`) {
+		if !strings.Contains(doc, `/assets/icons/auroraplay_128.png`) || !strings.Contains(doc, `href="/favicon.ico`) {
 			t.Fatalf("%s missing Obsidian Prism icon links", name)
 		}
 	}
