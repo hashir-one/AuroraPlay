@@ -57,6 +57,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, [theme])
 
   const logout = useCallback(() => {
+    try {
+      window.dispatchEvent(new Event('aurora:before-logout'))
+    } catch {}
     setStoredToken('')
     setStoredProfileId(0)
     localStorage.removeItem(USER_NAME_KEY)
@@ -88,6 +91,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       if (valid) {
         setActiveProfileId(valid.id)
         setStoredProfileId(valid.id)
+        if (valid.owner_user_key) {
+          try {
+            localStorage.setItem(USER_KEY_STORE, valid.owner_user_key)
+          } catch {}
+          setUserKey((cur) => cur || valid.owner_user_key)
+        }
       }
     } catch {
       // Handled gracefully by unauthorized handler if 401
@@ -148,6 +157,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   )
 
   const selectProfile = useCallback((pid: number) => {
+    try {
+      window.dispatchEvent(new Event('aurora:before-profile-switch'))
+    } catch {}
     setActiveProfileId(pid)
     setStoredProfileId(pid)
   }, [])
@@ -155,6 +167,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const createProfile = useCallback(async (name: string) => {
     const res = await authApi.createProfile(name)
     if (res.profile) {
+      try {
+        window.dispatchEvent(new Event('aurora:before-profile-switch'))
+      } catch {}
       setProfiles((prev) => [...prev, res.profile])
       setActiveProfileId(res.profile.id)
       setStoredProfileId(res.profile.id)

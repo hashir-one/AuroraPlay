@@ -395,3 +395,40 @@ func TestRenderHumorHTMLPoolsAndNoLeaks(t *testing.T) {
 		}
 	}
 }
+
+func TestBrandIconAssetsAndUnifiedPrismBranding(t *testing.T) {
+	ico, icoType, ok := BrandIconAsset("auroraplay.ico")
+	if !ok || icoType != "image/x-icon" || len(ico) < 1024 {
+		t.Fatalf("expected valid embedded auroraplay.ico, ok=%v type=%q len=%d", ok, icoType, len(ico))
+	}
+	for _, pngName := range []string{"auroraplay_32.png", "auroraplay_64.png", "auroraplay_128.png", "auroraplay_192.png", "auroraplay_256.png"} {
+		data, ctype, ok := BrandIconAsset(pngName)
+		if !ok || ctype != "image/png" || len(data) < 4 || string(data[:4]) != "\x89PNG" {
+			t.Fatalf("invalid embedded brand PNG %s: ok=%v type=%q len=%d", pngName, ok, ctype, len(data))
+		}
+	}
+	if _, _, ok := BrandIconAsset("../secret.txt"); ok {
+		t.Fatalf("unsafe brand icon path must be rejected")
+	}
+
+	homeOut := RenderHomeHTML(HomeViewData{BrandName: "AuroraPlay"})
+	watchOut := RenderWatchHTML(WatchViewData{BrandName: "AuroraPlay", FileName: "movie.mkv"})
+	dlOut := RenderDownloadsHTML(DownloadsViewData{BrandName: "AuroraPlay"})
+	humorOut := RenderHumorHTML(HumorViewData{BrandName: "AuroraPlay", StatusCode: 404, Kind: HumorNotFound})
+	adminOut := string(AdminHTMLWithBase("/ops", "AuroraPlay"))
+
+	for name, doc := range map[string]string{
+		"home":      homeOut,
+		"watch":     watchOut,
+		"downloads": dlOut,
+		"humor":     humorOut,
+		"admin":     adminOut,
+	} {
+		if strings.Contains(doc, "data:image/svg+xml") {
+			t.Fatalf("%s still contains legacy data:image/svg+xml brand icon", name)
+		}
+		if !strings.Contains(doc, `/assets/icons/auroraplay_128.png`) || !strings.Contains(doc, `href="/favicon.ico"`) {
+			t.Fatalf("%s missing Obsidian Prism icon links", name)
+		}
+	}
+}

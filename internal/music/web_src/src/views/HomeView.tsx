@@ -12,7 +12,7 @@ type HomeTab = 'all' | 'mixes' | 'charts' | 'trending'
 
 export function HomeView({ onNavigate }: { onNavigate: (hash: string) => void }) {
   const { isAuthenticated, activeProfile, setAuthModalOpen } = useAuth()
-  const { playSong, userPlaylists } = usePlayer()
+  const { playSong, togglePlayPause, userPlaylists, currentSong, progress, queue, isPlaying } = usePlayer()
   const [feed, setFeed] = useState<HomeFeed | null>(null)
   const [tab, setTab] = useState<HomeTab>('all')
   const [loading, setLoading] = useState(false)
@@ -50,8 +50,12 @@ export function HomeView({ onNavigate }: { onNavigate: (hash: string) => void })
     )
   }
 
-  const resumeSong = feed?.continue_listening?.song
-  const resumePos = feed?.continue_listening?.position_sec || 0
+  const liveMatched = Boolean(currentSong && (!feed?.continue_listening?.song || feed.continue_listening.song.id === currentSong.id))
+  const resumeSong = currentSong || feed?.continue_listening?.song
+  const resumeQueue = currentSong && queue.length > 0 ? queue : feed?.continue_listening?.queue
+  const resumePos = currentSong
+    ? Math.floor(progress)
+    : feed?.continue_listening?.position_sec || 0
   const resumePct = resumeSong?.duration ? Math.min(100, Math.round((resumePos / Math.max(1, resumeSong.duration)) * 100)) : 0
 
   return (
@@ -204,15 +208,20 @@ export function HomeView({ onNavigate }: { onNavigate: (hash: string) => void })
             <button
               className="btn-gold"
               style={{ padding: '10px 18px', fontSize: 13 }}
-              onClick={() =>
-                playSong(resumeSong, {
-                  queue: feed?.continue_listening?.queue,
-                  startSec: resumePos,
-                  contextLabel: 'Continue Listening',
-                })
-              }
+              onClick={() => {
+                if (currentSong && resumeSong?.id === currentSong.id) {
+                  togglePlayPause()
+                } else {
+                  playSong(resumeSong, {
+                    queue: resumeQueue,
+                    startSec: resumePos,
+                    contextLabel: liveMatched ? 'Continue Listening' : 'Saved Session',
+                  })
+                }
+              }}
             >
-              <Play size={15} fill="currentColor" /> Resume Track
+              <Play size={15} fill="currentColor" />{' '}
+              {currentSong && resumeSong?.id === currentSong.id && isPlaying ? 'Pause' : 'Resume Track'}
             </button>
           </div>
 

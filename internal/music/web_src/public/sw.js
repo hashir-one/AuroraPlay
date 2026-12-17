@@ -1,8 +1,20 @@
-const CACHE_NAME = 'aurora-music-shell-v1'
+const CACHE_NAME = 'aurora-music-shell-v2'
 
 self.addEventListener('install', (event) => {
   self.skipWaiting()
-  event.waitUntil(caches.open(CACHE_NAME).then((cache) => cache.addAll(['./', './index.html'])))
+  event.waitUntil(
+    caches.open(CACHE_NAME).then((cache) =>
+      cache.addAll([
+        './',
+        './index.html',
+        './favicon.ico',
+        './icons/icon-32.png',
+        './icons/icon-128.png',
+        './icons/icon-192.png',
+        './icons/icon-256.png',
+      ])
+    )
+  )
 })
 
 self.addEventListener('activate', (event) => {

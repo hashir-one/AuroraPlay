@@ -16,6 +16,18 @@ import {
 } from '../utils/api'
 import { EQ_FREQUENCIES, EQ_PRESETS, WebAudioDSP } from '../utils/dspEngine'
 import { getOfflineSongBlobURL, listOfflineSongs, removeOfflineSong, saveSongOffline } from '../utils/offlineDb'
+import { getStoredProfileId, getStoredToken } from '../utils/api'
+import {
+  buildPlayerScopeKey,
+  clearLastPlayerScopePointer,
+  clearLocalPlayerSnapshot,
+  getBoundedQueueSnapshot,
+  loadLastLocalPlayerSnapshot,
+  loadLocalPlayerSnapshot,
+  resolveQueueIndexForSong,
+  saveLocalPlayerSnapshot,
+  type SavedPlayerSnapshot,
+} from '../utils/playerPersistence'
 import { useAuth } from './AuthContext'
 
 // Matches SimpMusic RadioQueueTrim.kt constants
@@ -118,6 +130,8 @@ interface PlayerContextValue {
   refreshPlaylists: () => Promise<void>
   refreshLikes: () => Promise<void>
   refreshOfflineIds: () => Promise<void>
+  dismissMiniPlayer: () => void
+  restoredFromSession: boolean
   showToast: (msg: string) => void
   toastMsg: string
 }
@@ -125,7 +139,7 @@ interface PlayerContextValue {
 const PlayerContext = createContext<PlayerContextValue | null>(null)
 
 export function PlayerProvider({ children }: { children: React.ReactNode }) {
-  const { isAuthenticated, activeProfile } = useAuth()
+  const { isAuthenticated, activeProfile, userKey, loading: authLoading } = useAuth()
   const sessionIdRef = useRef<string>(
     typeof crypto !== 'undefined' && 'randomUUID' in crypto ? crypto.randomUUID() : `sess-${Date.now()}`
   )
@@ -137,19 +151,39 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
   const prefetchedForRef = useRef<string>('')
   const completeReportedRef = useRef<string>('')
   const lastSavedPosRef = useRef<number>(0)
+  const lastLocalSaveAtRef = useRef<number>(0)
+  const hydratedScopeRef = useRef<string>('')
+  const userInteractedRef = useRef<boolean>(false)
+  const bootHydratedRef = useRef<boolean>(false)
 
-  const [currentSong, setCurrentSong] = useState<Song | null>(null)
-  const [queue, setQueue] = useState<Song[]>([])
-  const [queueIndex, setQueueIndex] = useState<number>(-1)
+  const bootSnapRef = useRef<SavedPlayerSnapshot | null | undefined>(undefined)
+  if (bootSnapRef.current === undefined) {
+    const hasTok = Boolean(getStoredToken())
+    const storedUk = (() => {
+      try {
+        return localStorage.getItem('aurora_music_user_key') || ''
+      } catch {
+        return ''
+      }
+    })()
+    const storedPid = getStoredProfileId()
+    bootSnapRef.current = hasTok ? loadLastLocalPlayerSnapshot(storedUk || undefined, storedPid) : null
+  }
+  const bootSnap = bootSnapRef.current
+
+  const [currentSong, setCurrentSong] = useState<Song | null>(() => bootSnap?.song || null)
+  const [queue, setQueue] = useState<Song[]>(() => bootSnap?.queue || [])
+  const [queueIndex, setQueueIndex] = useState<number>(() => (bootSnap ? bootSnap.queueIndex : -1))
   const [isPlaying, setIsPlaying] = useState<boolean>(false)
   const [isLoadingAudio, setIsLoadingAudio] = useState<boolean>(false)
-  const [progress, setProgress] = useState<number>(0)
-  const [duration, setDuration] = useState<number>(0)
+  const [progress, setProgress] = useState<number>(() => bootSnap?.progress || 0)
+  const [duration, setDuration] = useState<number>(() => bootSnap?.duration || 0)
   const [bufferedPct, setBufferedPct] = useState<number>(0)
   const [volume, setVolumeState] = useState<number>(() => Number(localStorage.getItem('aurora_music_vol') || '0.88'))
   const [muted, setMuted] = useState<boolean>(false)
-  const [shuffle, setShuffle] = useState<boolean>(false)
-  const [repeat, setRepeat] = useState<RepeatMode>('off')
+  const [shuffle, setShuffle] = useState<boolean>(() => Boolean(bootSnap?.shuffle))
+  const [repeat, setRepeat] = useState<RepeatMode>(() => bootSnap?.repeat || 'off')
+  const [restoredFromSession, setRestoredFromSession] = useState<boolean>(() => Boolean(bootSnap?.song))
   const [quality, setQualityState] = useState<AudioQuality>(() => (localStorage.getItem('aurora_music_quality') as AudioQuality) || '320')
   const [useProxy, setUseProxyState] = useState<boolean>(() => localStorage.getItem('aurora_music_proxy') === '1')
   const [autoProxyFallback, setAutoProxyFallback] = useState<boolean>(false)
@@ -167,7 +201,7 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
 
   const [drawerTab, setDrawerTab] = useState<DrawerTab>('closed')
   const [expandedPlayer, setExpandedPlayer] = useState<boolean>(false)
-  const [playContextLabel, setPlayContextLabel] = useState<string>('Aurora Radio')
+  const [playContextLabel, setPlayContextLabel] = useState<string>(() => bootSnap?.contextLabel || 'Aurora Radio')
   const [lyrics, setLyrics] = useState<LyricsResult | null>(null)
   const [lyricsLoading, setLyricsLoading] = useState<boolean>(false)
   const [userPlaylists, setUserPlaylists] = useState<UserPlaylist[]>([])
@@ -177,7 +211,7 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
   const [offlineSavingIds, setOfflineSavingIds] = useState<Set<string>>(new Set())
   const [toastMsg, setToastMsg] = useState<string>('')
 
-  // Synchronous refs keep active element tracking, EQ state, and MediaSession immune to async React closure lag
+  // Synchronous refs keep active element tracking, EQ state, persistence & MediaSession immune to async React closure lag
   const activeElRef = useRef<'direct' | 'proxy'>(localStorage.getItem(EQ_ENABLED_KEY) === '1' ? 'proxy' : 'direct')
   const eqEnabledRef = useRef<boolean>(eqEnabled)
   const eqGainsRef = useRef<number[]>(eqGains)
@@ -192,8 +226,15 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
   const intendedPlayingRef = useRef<boolean>(false)
   const userPausedAtRef = useRef<number>(0)
   const currentSongRef = useRef<Song | null>(currentSong)
+  const queueRef = useRef<Song[]>(queue)
+  const queueIndexRef = useRef<number>(queueIndex)
   const progressRef = useRef<number>(progress)
   const durationRef = useRef<number>(duration)
+  const playContextLabelRef = useRef<string>(playContextLabel)
+  const shuffleRef = useRef<boolean>(shuffle)
+  const repeatRef = useRef<RepeatMode>(repeat)
+  const userKeyRef = useRef<string>(userKey)
+  const activeProfileIdRef = useRef<number>(activeProfile?.id || getStoredProfileId())
   const lastMediaSessionPosRef = useRef<number>(0)
 
   eqEnabledRef.current = eqEnabled
@@ -205,8 +246,15 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
   mutedRef.current = muted
   playbackRateRef.current = playbackRate
   currentSongRef.current = currentSong
+  queueRef.current = queue
+  queueIndexRef.current = queueIndex
   progressRef.current = progress
   durationRef.current = duration
+  playContextLabelRef.current = playContextLabel
+  shuffleRef.current = shuffle
+  repeatRef.current = repeat
+  userKeyRef.current = userKey
+  activeProfileIdRef.current = activeProfile?.id || getStoredProfileId()
 
   const showToast = useCallback((msg: string) => {
     setToastMsg(msg)
@@ -218,6 +266,59 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
   const getActiveAudio = useCallback((): HTMLAudioElement | null => {
     return activeElRef.current === 'proxy' ? proxyAudioRef.current : directAudioRef.current
   }, [])
+
+  const getCurrentScopeKey = useCallback((): string => {
+    const storedUk = (() => {
+      try {
+        return localStorage.getItem('aurora_music_user_key') || ''
+      } catch {
+        return ''
+      }
+    })()
+    return buildPlayerScopeKey(userKeyRef.current || storedUk, activeProfileIdRef.current || getStoredProfileId())
+  }, [])
+
+  const persistSnapshot = useCallback(
+    (opts?: { flushServer?: boolean; keepalive?: boolean; overridePos?: number; overrideSong?: Song; overrideQueue?: Song[]; overrideIdx?: number; overrideLabel?: string }) => {
+      const song = opts?.overrideSong || currentSongRef.current
+      if (!song?.id) return
+      const q = opts?.overrideQueue || queueRef.current
+      const idx = opts?.overrideIdx !== undefined ? opts.overrideIdx : queueIndexRef.current
+      const activeAudio = getActiveAudio()
+      const liveTime =
+        activeAudio && Number.isFinite(activeAudio.currentTime) && activeAudio.currentTime > 0
+          ? activeAudio.currentTime
+          : progressRef.current
+      const pos = opts?.overridePos !== undefined ? opts.overridePos : liveTime
+      const scopeKey = getCurrentScopeKey()
+      const snap: SavedPlayerSnapshot = {
+        version: 1,
+        scopeKey,
+        song,
+        queue: q.length > 0 ? q : [song],
+        queueIndex: idx >= 0 ? idx : 0,
+        progress: Math.max(0, pos),
+        duration: durationRef.current || song.duration || 0,
+        contextLabel: opts?.overrideLabel || playContextLabelRef.current,
+        shuffle: shuffleRef.current,
+        repeat: repeatRef.current,
+        updatedAt: Date.now(),
+      }
+      saveLocalPlayerSnapshot(snap)
+      lastLocalSaveAtRef.current = snap.updatedAt
+
+      if (opts?.flushServer && getStoredToken()) {
+        const boundedQ = getBoundedQueueSnapshot(snap.queue, snap.queueIndex)
+        lastSavedPosRef.current = snap.progress
+        if (opts.keepalive) {
+          musicApi.saveNowPlayingKeepalive(song.id, Math.floor(snap.progress), song, boundedQ)
+        } else {
+          void musicApi.saveNowPlaying(song.id, Math.floor(snap.progress), song, boundedQ).catch(() => {})
+        }
+      }
+    },
+    [getActiveAudio, getCurrentScopeKey]
+  )
 
   const refreshPlaylists = useCallback(async () => {
     if (!isAuthenticated) return
@@ -499,12 +600,21 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
         nextIdx = 0
       }
       const trimmed = trimBoundedQueue(nextQ, nextIdx)
+      userInteractedRef.current = true
+      setRestoredFromSession(false)
       setQueue(trimmed.list)
+      queueRef.current = trimmed.list
       setQueueIndex(trimmed.idx)
+      queueIndexRef.current = trimmed.idx
       setCurrentSong(song)
       currentSongRef.current = song
       setProgress(opts?.startSec || 0)
+      progressRef.current = opts?.startSec || 0
       setDuration(song.duration || 0)
+      durationRef.current = song.duration || 0
+      if (opts?.contextLabel) {
+        playContextLabelRef.current = opts.contextLabel
+      }
 
       if (eqEnabledRef.current && !bgNativeBypassRef.current) {
         void dspRef.current.resume()
@@ -512,9 +622,20 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
       void startAudioSource(song, opts?.startSec)
       void loadLyricsFor(song.id)
 
+      persistSnapshot({
+        overrideSong: song,
+        overrideQueue: trimmed.list,
+        overrideIdx: trimmed.idx,
+        overridePos: opts?.startSec || 0,
+        overrideLabel: opts?.contextLabel,
+        flushServer: false,
+      })
+
       if (isAuthenticated) {
+        const boundedQ = getBoundedQueueSnapshot(trimmed.list, trimmed.idx)
         void musicApi.recordEvent(song.id, 'play_start', sessionIdRef.current, opts?.startSec || 0, song).catch(() => {})
-        void musicApi.saveNowPlaying(song.id, opts?.startSec || 0, song, trimmed.list.slice(trimmed.idx, trimmed.idx + 30)).catch(() => {})
+        void musicApi.saveNowPlaying(song.id, opts?.startSec || 0, song, boundedQ).catch(() => {})
+        lastSavedPosRef.current = opts?.startSec || 0
         if (trimmed.list.length - 1 - trimmed.idx <= 1) {
           void prefetchRadioAfter(song.id, trimmed.list)
         }
@@ -551,8 +672,22 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
   const togglePlayPause = useCallback(() => {
     const a = getActiveAudio()
     if (!a || !currentSong) return
+    userInteractedRef.current = true
+    setRestoredFromSession(false)
     if (a.paused) {
       intendedPlayingRef.current = true
+      if (!a.currentSrc && !a.getAttribute('src')) {
+        void startAudioSource(currentSong, progressRef.current)
+        return
+      }
+      if (pendingResumeRef.current && pendingResumeRef.current > 0 && a.readyState >= 1) {
+        const target = pendingResumeRef.current
+        pendingResumeRef.current = null
+        try {
+          a.currentTime = target
+          setProgress(target)
+        } catch {}
+      }
       if (activeElRef.current === 'proxy') {
         void dspRef.current.resume()
       }
@@ -562,18 +697,27 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
       intendedPlayingRef.current = false
       a.pause()
       setIsPlaying(false)
+      persistSnapshot({ flushServer: true })
     }
-  }, [getActiveAudio, currentSong])
+  }, [getActiveAudio, currentSong, startAudioSource, persistSnapshot])
 
   const seekTo = useCallback(
     (sec: number) => {
       const a = getActiveAudio()
       if (!a) return
-      const clamped = Math.max(0, Math.min(sec, Number.isFinite(a.duration) ? a.duration : duration || sec))
-      a.currentTime = clamped
+      userInteractedRef.current = true
+      const maxDur = Number.isFinite(a.duration) && a.duration > 0 ? a.duration : duration || currentSong?.duration || sec
+      const clamped = Math.max(0, Math.min(sec, maxDur))
+      if (a.readyState >= 1) {
+        a.currentTime = clamped
+      } else {
+        pendingResumeRef.current = clamped
+      }
+      progressRef.current = clamped
       setProgress(clamped)
+      persistSnapshot({ overridePos: clamped, flushServer: true })
     },
-    [getActiveAudio, duration]
+    [getActiveAudio, duration, currentSong, persistSnapshot]
   )
 
   const skipNext = useCallback(async () => {
@@ -1136,6 +1280,213 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
     } catch {}
   }, [isPlaying, progress, duration, playbackRate, currentSong])
 
+  // Hydrate saved playback into paused mini-player safely across reloads, logins & profile switches
+  const hydratePausedSession = useCallback(
+    (song: Song, startSec: number, list: Song[], idx: number, label: string, persistLocal = false) => {
+      if (!song?.id) return
+      const normalizedQ = list.length > 0 ? list : [song]
+      const resolvedIdx = resolveQueueIndexForSong(normalizedQ, song.id, idx >= 0 ? idx : 0)
+      const safePos = Number.isFinite(startSec) && startSec >= 0 ? startSec : 0
+      const dur = song.duration || durationRef.current || 0
+
+      currentSongRef.current = song
+      queueRef.current = normalizedQ
+      queueIndexRef.current = resolvedIdx
+      progressRef.current = safePos
+      durationRef.current = dur
+      playContextLabelRef.current = label
+
+      setCurrentSong(song)
+      setQueue(normalizedQ)
+      setQueueIndex(resolvedIdx)
+      setProgress(safePos)
+      setDuration(dur)
+      setPlayContextLabel(label)
+      setIsPlaying(false)
+      setRestoredFromSession(true)
+
+      void loadLyricsFor(song.id)
+      void startAudioSource(song, safePos, { pauseAfterLoad: true })
+
+      if ('mediaSession' in navigator) {
+        try {
+          const img = getBestImage(song.image, '500x500')
+          navigator.mediaSession.metadata = new MediaMetadata({
+            title: song.name,
+            artist: getPrimaryArtistLine(song),
+            album: song.album?.name || 'Aurora Music',
+            artwork: img ? [{ src: img, sizes: '500x500', type: 'image/jpeg' }] : [],
+          })
+          navigator.mediaSession.playbackState = 'paused'
+        } catch {}
+      }
+
+      if (persistLocal) {
+        persistSnapshot({
+          overrideSong: song,
+          overrideQueue: normalizedQ,
+          overrideIdx: resolvedIdx,
+          overridePos: safePos,
+          overrideLabel: label,
+          flushServer: false,
+        })
+      }
+    },
+    [loadLyricsFor, startAudioSource, persistSnapshot]
+  )
+
+  const clearInMemoryPlayer = useCallback(() => {
+    intendedPlayingRef.current = false
+    pendingResumeRef.current = null
+    for (const el of [directAudioRef.current, proxyAudioRef.current]) {
+      if (el) {
+        try {
+          el.pause()
+          el.removeAttribute('src')
+          el.load()
+        } catch {}
+      }
+    }
+    currentSongRef.current = null
+    queueRef.current = []
+    queueIndexRef.current = -1
+    progressRef.current = 0
+    durationRef.current = 0
+    setCurrentSong(null)
+    setQueue([])
+    setQueueIndex(-1)
+    setProgress(0)
+    setDuration(0)
+    setIsPlaying(false)
+    setIsLoadingAudio(false)
+    setRestoredFromSession(false)
+    setExpandedPlayer(false)
+    setLyrics(null)
+  }, [])
+
+  const dismissMiniPlayer = useCallback(() => {
+    clearLocalPlayerSnapshot(getCurrentScopeKey())
+    clearInMemoryPlayer()
+    showToast('Mini-player dismissed')
+  }, [clearInMemoryPlayer, getCurrentScopeKey, showToast])
+
+  // Cue pre-loaded boot snapshot audio immediately on mount after <audio> refs attach
+  useEffect(() => {
+    if (bootHydratedRef.current) return
+    bootHydratedRef.current = true
+    if (bootSnapRef.current?.song?.id) {
+      const b = bootSnapRef.current
+      hydratePausedSession(b.song, b.progress, b.queue, b.queueIndex, b.contextLabel || 'Continue Listening', false)
+    }
+  }, [hydratePausedSession])
+
+  // Hydrate or reconcile player state whenever auth settles (refresh, login, register, or profile switch)
+  useEffect(() => {
+    if (authLoading) return
+    if (!isAuthenticated) {
+      hydratedScopeRef.current = ''
+      return
+    }
+    const storedUk = (() => {
+      try {
+        return localStorage.getItem('aurora_music_user_key') || ''
+      } catch {
+        return ''
+      }
+    })()
+    const effectiveUk = userKey || activeProfile?.owner_user_key || storedUk || 'account'
+    const effectivePid = activeProfile?.id || getStoredProfileId()
+    const scopeKey = buildPlayerScopeKey(effectiveUk, effectivePid)
+    if (hydratedScopeRef.current === scopeKey) return
+    hydratedScopeRef.current = scopeKey
+
+    const localSnap = loadLocalPlayerSnapshot(scopeKey)
+    if (localSnap && !currentSongRef.current && !userInteractedRef.current) {
+      hydratePausedSession(
+        localSnap.song,
+        localSnap.progress,
+        localSnap.queue,
+        localSnap.queueIndex,
+        localSnap.contextLabel || 'Continue Listening',
+        false
+      )
+    }
+
+    let cancelled = false
+    void musicApi
+      .nowPlaying()
+      .then((serverNp) => {
+        if (cancelled || !serverNp?.song?.id) return
+        if (userInteractedRef.current && currentSongRef.current) return
+        const serverUpdatedMs = serverNp.updated_at ? Date.parse(serverNp.updated_at) : 0
+        const localUpdatedMs = localSnap?.updatedAt || 0
+        const shouldAdopt =
+          !currentSongRef.current ||
+          !localSnap ||
+          serverUpdatedMs > localUpdatedMs + 2500
+        if (!shouldAdopt) return
+
+        const serverQ = serverNp.queue && serverNp.queue.length > 0 ? serverNp.queue : [serverNp.song]
+        const idx = resolveQueueIndexForSong(serverQ, serverNp.song.id, 0)
+        hydratePausedSession(
+          serverNp.song,
+          serverNp.position_sec || 0,
+          serverQ,
+          idx,
+          'Continue Listening',
+          true
+        )
+      })
+      .catch(() => {})
+
+    return () => {
+      cancelled = true
+    }
+  }, [isAuthenticated, authLoading, activeProfile?.id, userKey, hydratePausedSession])
+
+  // Flush exact position before logout, profile switches, page hide, or tab refresh/close
+  useEffect(() => {
+    const onBeforeLogout = () => {
+      persistSnapshot({ flushServer: true, keepalive: true })
+      clearLastPlayerScopePointer()
+      userInteractedRef.current = false
+      hydratedScopeRef.current = ''
+      clearInMemoryPlayer()
+    }
+    const onBeforeProfileSwitch = () => {
+      persistSnapshot({ flushServer: true, keepalive: true })
+      userInteractedRef.current = false
+      hydratedScopeRef.current = ''
+      clearInMemoryPlayer()
+    }
+    const onPageHideOrUnload = () => {
+      persistSnapshot({ flushServer: true, keepalive: true })
+    }
+    const onVisibilitySave = () => {
+      if (document.visibilityState === 'hidden') {
+        persistSnapshot({ flushServer: true, keepalive: true })
+      }
+    }
+    window.addEventListener('aurora:before-logout', onBeforeLogout)
+    window.addEventListener('aurora:before-profile-switch', onBeforeProfileSwitch)
+    window.addEventListener('pagehide', onPageHideOrUnload)
+    window.addEventListener('beforeunload', onPageHideOrUnload)
+    document.addEventListener('visibilitychange', onVisibilitySave)
+    return () => {
+      window.removeEventListener('aurora:before-logout', onBeforeLogout)
+      window.removeEventListener('aurora:before-profile-switch', onBeforeProfileSwitch)
+      window.removeEventListener('pagehide', onPageHideOrUnload)
+      window.removeEventListener('beforeunload', onPageHideOrUnload)
+      document.removeEventListener('visibilitychange', onVisibilitySave)
+    }
+  }, [persistSnapshot, clearInMemoryPlayer])
+
+  // Persist queue mutators automatically so refresh preserves Up Next edits
+  useEffect(() => {
+    if (!currentSongRef.current) return
+    persistSnapshot({ flushServer: false })
+  }, [queue, queueIndex, shuffle, repeat, persistSnapshot])
+
   // Audio event binding handler factory (synchronized via activeElRef so UI progress never desyncs)
   const applyPendingResume = (a: HTMLAudioElement) => {
     if (pendingResumeRef.current && pendingResumeRef.current > 0 && a.readyState >= 1) {
@@ -1174,12 +1525,17 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
           return
         }
         setProgress(a.currentTime)
+        progressRef.current = a.currentTime
         if (a.buffered.length > 0 && a.duration > 0) {
           setBufferedPct(Math.min(100, (a.buffered.end(a.buffered.length - 1) / a.duration) * 100))
         }
-        if (isAuthenticated && Math.abs(a.currentTime - lastSavedPosRef.current) >= 12) {
+        if (Date.now() - lastLocalSaveAtRef.current >= 2000) {
+          persistSnapshot({ overridePos: a.currentTime, flushServer: false })
+        }
+        if (isAuthenticated && Math.abs(a.currentTime - lastSavedPosRef.current) >= 8) {
           lastSavedPosRef.current = a.currentTime
-          void musicApi.saveNowPlaying(currentSong.id, Math.floor(a.currentTime), currentSong, queue.slice(Math.max(0, queueIndex), Math.max(0, queueIndex) + 30)).catch(() => {})
+          const boundedQ = getBoundedQueueSnapshot(queue, queueIndex)
+          void musicApi.saveNowPlaying(currentSong.id, Math.floor(a.currentTime), currentSong, boundedQ).catch(() => {})
         }
         if (isAuthenticated && a.duration > 10 && a.currentTime >= Math.min(30, a.duration * 0.5) && completeReportedRef.current !== currentSong.id) {
           completeReportedRef.current = currentSong.id
@@ -1203,11 +1559,20 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
           setAutoProxyFallback(true)
           autoProxyFallbackRef.current = true
           showToast('Direct CDN blocked — switching to Go Range Proxy fallback')
-          void startAudioSource(currentSong, progressRef.current, { useWebAudio: eqEnabledRef.current && !bgNativeBypassRef.current, forceProxyUrl: true })
+          void startAudioSource(currentSong, progressRef.current, {
+            useWebAudio: eqEnabledRef.current && !bgNativeBypassRef.current,
+            forceProxyUrl: true,
+            pauseAfterLoad: !intendedPlayingRef.current,
+          })
         }
       },
-      onPlay: () => {
+      onPlay: (e: React.SyntheticEvent<HTMLAudioElement>) => {
         if (!matchesActive()) return
+        const a = e.currentTarget
+        if (pendingResumeRef.current && pendingResumeRef.current > 0 && a.readyState >= 1 && Math.abs(a.currentTime - pendingResumeRef.current) > 1.5) {
+          applyPendingResume(a)
+        }
+        setRestoredFromSession(false)
         setIsPlaying(true)
         if (isProxyEl) void dspRef.current.resume()
       },
@@ -1233,6 +1598,7 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
           return
         }
         setIsPlaying(false)
+        persistSnapshot({ overridePos: a.currentTime, flushServer: true })
       },
     }
   }
@@ -1306,6 +1672,8 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
         refreshPlaylists,
         refreshLikes,
         refreshOfflineIds,
+        dismissMiniPlayer,
+        restoredFromSession,
         showToast,
         toastMsg,
       }}

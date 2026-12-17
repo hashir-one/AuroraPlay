@@ -2,7 +2,7 @@ package web
 
 import (
 	"crypto/rand"
-	_ "embed"
+	"embed"
 	"encoding/json"
 	"fmt"
 	"html"
@@ -10,6 +10,27 @@ import (
 	"strings"
 	"time"
 )
+
+//go:embed icons/*
+var embeddedBrandIcons embed.FS
+
+// BrandIconAsset returns the embedded Obsidian Prism brand icon bytes and MIME type for safe filenames.
+func BrandIconAsset(name string) ([]byte, string, bool) {
+	var ctype string
+	switch name {
+	case "auroraplay.ico":
+		ctype = "image/x-icon"
+	case "auroraplay_32.png", "auroraplay_64.png", "auroraplay_128.png", "auroraplay_192.png", "auroraplay_256.png":
+		ctype = "image/png"
+	default:
+		return nil, "", false
+	}
+	b, err := embeddedBrandIcons.ReadFile("icons/" + name)
+	if err != nil || len(b) == 0 {
+		return nil, "", false
+	}
+	return b, ctype, true
+}
 
 //go:embed watch.html
 var watchTemplateHTML string

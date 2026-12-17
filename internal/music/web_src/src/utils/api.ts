@@ -173,6 +173,29 @@ export const musicApi = {
       method: 'POST',
       body: JSON.stringify({ song_id: songId, position_sec: Math.floor(positionSec), song, queue }),
     }),
+  saveNowPlayingKeepalive: (songId: string, positionSec: number, song?: Song, queue?: Song[]) => {
+    const token = getStoredToken()
+    if (!token || !songId) return
+    const profileId = getStoredProfileId()
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    }
+    if (profileId > 0) headers['X-Profile-Id'] = String(profileId)
+    try {
+      void fetch(apiPath('/api/music/library/now-playing'), {
+        method: 'POST',
+        keepalive: true,
+        headers,
+        body: JSON.stringify({
+          song_id: songId,
+          position_sec: Math.max(0, Math.floor(positionSec)),
+          song,
+          queue,
+        }),
+      }).catch(() => {})
+    } catch {}
+  },
 
   searchHistory: () => reqJSON<string[]>(apiPath('/api/music/library/search-history')),
   clearSearchHistory: (q?: string) =>

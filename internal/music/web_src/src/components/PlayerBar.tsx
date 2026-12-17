@@ -20,6 +20,7 @@ import {
   SlidersHorizontal,
   Volume2,
   VolumeX,
+  X,
 } from 'lucide-react'
 import { usePlayer } from '../context/PlayerContext'
 import type { AudioQuality, SleepTimerMode } from '../types'
@@ -63,6 +64,8 @@ export function PlayerBar({ onNavigate }: { onNavigate: (hash: string) => void }
     isSongLiked,
     toggleLikeCurrentOrSong,
     refreshPlaylists,
+    dismissMiniPlayer,
+    restoredFromSession,
     showToast,
   } = usePlayer()
 
@@ -108,7 +111,7 @@ export function PlayerBar({ onNavigate }: { onNavigate: (hash: string) => void }
   return (
     <footer
       ref={dockRef}
-      className={`player-dock glass-strong ${currentSong ? 'has-track' : 'is-idle'}`}
+      className={`player-dock glass-strong ${currentSong ? 'has-track' : 'is-idle'} ${isPlaying ? 'is-playing' : ''}`}
       aria-label="Music Player Controls"
     >
       {/* Mobile edge-to-edge thin gold progress line */}
@@ -159,7 +162,11 @@ export function PlayerBar({ onNavigate }: { onNavigate: (hash: string) => void }
               {currentSong ? currentSong.name : 'Aurora Music Studio'}
             </div>
             <div className="clamp-1" style={{ fontSize: 12, color: 'var(--muted)' }}>
-              {currentSong ? getPrimaryArtistLine(currentSong) : 'Pick any track to stream Hi-Res'}
+              {currentSong
+                ? restoredFromSession && !isPlaying && progress > 0
+                  ? `${getPrimaryArtistLine(currentSong)} · Saved ${formatDuration(progress)}`
+                  : getPrimaryArtistLine(currentSong)
+                : 'Pick any track to stream Hi-Res'}
             </div>
           </div>
         </button>
@@ -518,6 +525,19 @@ export function PlayerBar({ onNavigate }: { onNavigate: (hash: string) => void }
         >
           <Maximize2 size={15} />
         </button>
+
+        {currentSong && (
+          <button
+            type="button"
+            className="btn-icon-plain desktop-only"
+            style={{ padding: 6 }}
+            onClick={dismissMiniPlayer}
+            title="Dismiss Mini Player"
+            aria-label="Dismiss Mini Player"
+          >
+            <X size={15} />
+          </button>
+        )}
 
         {/* Mobile compact controls (40px+ spacing with zero dead-zone collision!) */}
         {currentSong && (

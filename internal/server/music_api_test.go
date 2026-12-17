@@ -176,4 +176,51 @@ func TestMainServerMusicIntegrationAndWorkerGuard(t *testing.T) {
 	if !bytes.Equal(sRec.Body.Bytes(), audioBytes[:64]) {
 		t.Fatal("streamed audio bytes mismatch")
 	}
+
+	// 7. Public brand icon routes serve embedded Obsidian Prism ICO/PNG and 404 unknown icons.
+	for _, tc := range []struct {
+		path string
+		mime string
+	}{
+		{"/favicon.ico", "image/x-icon"},
+		{"/assets/icons/auroraplay_128.png", "image/png"},
+	} {
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, tc.path, nil))
+		if rec.Code != http.StatusOK || rec.Header().Get("Content-Type") != tc.mime {
+			t.Fatalf("%s failed: status=%d ct=%q", tc.path, rec.Code, rec.Header().Get("Content-Type"))
+		}
+	}
+	recMissing := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(recMissing, httptest.NewRequest(http.MethodGet, "/assets/icons/nonexistent.png", nil))
+	if recMissing.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for unknown brand icon, got %d", recMissing.Code)
+	}
+
+	// 8. Save now-playing in Session 1, then log in fresh via /api/app/login and confirm state restores cleanly.
+	saveNPReq := httptest.NewRequest(http.MethodPost, "/api/music/library/now-playing", strings.NewReader(`{"song_id":"trk_main_1","position_sec":74,"queue":[{"id":"trk_main_1","name":"Main Server Song","duration":210}]}`))
+	saveNPReq.Header.Set("Authorization", "Bearer "+regResp.Token)
+	saveNPRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(saveNPRec, saveNPReq)
+	if saveNPRec.Code != http.StatusOK {
+		t.Fatalf("save now-playing failed: %d %s", saveNPRec.Code, saveNPRec.Body.String())
+	}
+
+	loginRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(loginRec, httptest.NewRequest(http.MethodPost, "/api/app/login", strings.NewReader(`{"username":"hashir","password":"secret123"}`)))
+	if loginRec.Code != http.StatusOK {
+		t.Fatalf("re-login failed: %d %s", loginRec.Code, loginRec.Body.String())
+	}
+	var loginResp struct {
+		Token string `json:"token"`
+	}
+	_ = json.Unmarshal(loginRec.Body.Bytes(), &loginResp)
+
+	getNPReq := httptest.NewRequest(http.MethodGet, "/api/music/library/now-playing", nil)
+	getNPReq.Header.Set("Authorization", "Bearer "+loginResp.Token)
+	getNPRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(getNPRec, getNPReq)
+	if getNPRec.Code != http.StatusOK || !strings.Contains(getNPRec.Body.String(), `"position_sec":74`) || !strings.Contains(getNPRec.Body.String(), `"song_id":"trk_main_1"`) {
+		t.Fatalf("cross-login now-playing restore failed: status=%d body=%s", getNPRec.Code, getNPRec.Body.String())
+	}
 }

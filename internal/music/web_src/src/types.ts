@@ -264,6 +264,7 @@ export interface EQPreset {
 
 export type RouteView =
   | { page: 'home' }
+  | { page: 'explore' }
   | { page: 'search'; q?: string }
   | { page: 'library'; tab?: 'likes' | 'playlists' | 'artists' | 'history' | 'offline' | 'blocked' }
   | { page: 'analytics' }

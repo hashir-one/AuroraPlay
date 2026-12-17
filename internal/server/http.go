@@ -189,6 +189,8 @@ func NewServerWithStreamer(
 	mux.HandleFunc("GET /api/public/updates", s.handlePublicUpdates)
 	mux.HandleFunc("GET /api/public/search", s.handlePublicSearch)
 	mux.HandleFunc("GET /api/public/title/{id}", s.handlePublicTitleDetail)
+	mux.HandleFunc("GET /favicon.ico", s.handleFavicon)
+	mux.HandleFunc("GET /assets/icons/{name}", s.handleBrandIcon)
 	mux.HandleFunc("GET /robots.txt", s.handleRobotsTxt)
 	mux.HandleFunc("POST /internal/cluster/heartbeat", s.handleClusterHeartbeat)
 
@@ -1197,4 +1199,26 @@ func isPreviewCrawler(ua string) bool {
 		}
 	}
 	return false
+}
+
+func (s *Server) serveBrandAsset(w http.ResponseWriter, r *http.Request, name string) {
+	data, ctype, ok := web.BrandIconAsset(name)
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Content-Type", ctype)
+	w.Header().Set("Cache-Control", "public, max-age=604800")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(data)
+}
+
+func (s *Server) handleFavicon(w http.ResponseWriter, r *http.Request) {
+	s.serveBrandAsset(w, r, "auroraplay.ico")
+}
+
+func (s *Server) handleBrandIcon(w http.ResponseWriter, r *http.Request) {
+	name := strings.TrimSpace(r.PathValue("name"))
+	s.serveBrandAsset(w, r, name)
 }

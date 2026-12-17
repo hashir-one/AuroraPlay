@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import {
   BarChart3,
+  Compass,
   Film,
   Heart,
   Home,
@@ -23,6 +24,7 @@ import type { RouteView } from './types'
 import { getBestImage, musicApi } from './utils/api'
 import { AnalyticsView } from './views/AnalyticsView'
 import { DetailView } from './views/DetailView'
+import { ExploreView } from './views/ExploreView'
 import { HomeView } from './views/HomeView'
 import { LibraryView } from './views/LibraryView'
 import { SearchView } from './views/SearchView'
@@ -30,6 +32,7 @@ import { SearchView } from './views/SearchView'
 function parseHash(): RouteView {
   const raw = window.location.hash.replace(/^#/, '') || '/home'
   const parts = raw.split('/').filter(Boolean)
+  if (parts[0] === 'explore') return { page: 'explore' }
   if (parts[0] === 'search') return { page: 'search', q: parts[1] ? decodeURIComponent(parts[1]) : '' }
   if (parts[0] === 'library') {
     const t = parts[1] as 'likes' | 'playlists' | 'artists' | 'history' | 'offline' | 'blocked' | undefined
@@ -59,6 +62,19 @@ function MusicWorkspace() {
       window.location.hash = '#/library'
     }
   }, [activeProfile?.id])
+
+  // Disable browser right-click context menu in web player while allowing normal edit paste inside form inputs
+  useEffect(() => {
+    const onContextMenu = (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null
+      if (target && target.closest('input, textarea, select, [contenteditable="true"]')) {
+        return
+      }
+      e.preventDefault()
+    }
+    document.addEventListener('contextmenu', onContextMenu)
+    return () => document.removeEventListener('contextmenu', onContextMenu)
+  }, [])
 
   const navigate = (hash: string) => {
     window.location.hash = hash
@@ -99,6 +115,9 @@ function MusicWorkspace() {
 
               <button className={`nav-item ${route.page === 'home' ? 'active' : ''}`} onClick={() => navigate('#/home')}>
                 <Home size={17} /> Home
+              </button>
+              <button className={`nav-item ${route.page === 'explore' ? 'active' : ''}`} onClick={() => navigate('#/explore')}>
+                <Compass size={17} /> Explore
               </button>
               <button className={`nav-item ${route.page === 'search' ? 'active' : ''}`} onClick={() => navigate('#/search')}>
                 <Search size={17} /> Search
@@ -231,14 +250,17 @@ function MusicWorkspace() {
             </header>
 
             <div className="scroll-body">
-              {route.page === 'home' && <HomeView onNavigate={navigate} />}
-              {route.page === 'search' && <SearchView initialQuery={route.q} onNavigate={navigate} />}
-              {route.page === 'library' && <LibraryView initialTab={route.tab} onNavigate={navigate} />}
-              {route.page === 'analytics' && <AnalyticsView />}
-              {route.page === 'album' && <DetailView kind="album" id={route.id} onNavigate={navigate} />}
-              {route.page === 'artist' && <DetailView kind="artist" id={route.id} onNavigate={navigate} />}
-              {route.page === 'catalog-playlist' && <DetailView kind="catalog-playlist" id={route.id} onNavigate={navigate} />}
-              {route.page === 'my-playlist' && <DetailView kind="my-playlist" id={String(route.id)} onNavigate={navigate} />}
+              <div key={`${route.page}-${'id' in route ? route.id : 'tab' in route ? route.tab || '' : ''}`} className="view-enter">
+                {route.page === 'home' && <HomeView onNavigate={navigate} />}
+                {route.page === 'explore' && <ExploreView onNavigate={navigate} />}
+                {route.page === 'search' && <SearchView initialQuery={route.q} onNavigate={navigate} />}
+                {route.page === 'library' && <LibraryView initialTab={route.tab} onNavigate={navigate} />}
+                {route.page === 'analytics' && <AnalyticsView />}
+                {route.page === 'album' && <DetailView kind="album" id={route.id} onNavigate={navigate} />}
+                {route.page === 'artist' && <DetailView kind="artist" id={route.id} onNavigate={navigate} />}
+                {route.page === 'catalog-playlist' && <DetailView kind="catalog-playlist" id={route.id} onNavigate={navigate} />}
+                {route.page === 'my-playlist' && <DetailView kind="my-playlist" id={String(route.id)} onNavigate={navigate} />}
+              </div>
             </div>
           </main>
 
@@ -251,17 +273,20 @@ function MusicWorkspace() {
 
           {/* Mobile Fixed Bottom Nav */}
           <nav className="mobile-nav-bar" aria-label="Mobile Navigation">
-            <button className="nav-item" style={{ flexDirection: 'column', gap: 3, padding: 6, fontSize: 11, justifyContent: 'center', color: route.page === 'home' ? 'var(--gold-bright)' : 'var(--muted)' }} onClick={() => navigate('#/home')}>
-              <Home size={18} /> Home
+            <button className={`nav-item mobile-tab-btn ${route.page === 'home' ? 'is-active' : ''}`} onClick={() => navigate('#/home')}>
+              <Home size={18} /> <span>Home</span>
             </button>
-            <button className="nav-item" style={{ flexDirection: 'column', gap: 3, padding: 6, fontSize: 11, justifyContent: 'center', color: route.page === 'search' ? 'var(--gold-bright)' : 'var(--muted)' }} onClick={() => navigate('#/search')}>
-              <Search size={18} /> Search
+            <button className={`nav-item mobile-tab-btn ${route.page === 'explore' ? 'is-active' : ''}`} onClick={() => navigate('#/explore')}>
+              <Compass size={18} /> <span>Explore</span>
             </button>
-            <button className="nav-item" style={{ flexDirection: 'column', gap: 3, padding: 6, fontSize: 11, justifyContent: 'center', color: route.page === 'library' ? 'var(--gold-bright)' : 'var(--muted)' }} onClick={() => navigate('#/library')}>
-              <Library size={18} /> Library
+            <button className={`nav-item mobile-tab-btn ${route.page === 'search' ? 'is-active' : ''}`} onClick={() => navigate('#/search')}>
+              <Search size={18} /> <span>Search</span>
             </button>
-            <button className="nav-item" style={{ flexDirection: 'column', gap: 3, padding: 6, fontSize: 11, justifyContent: 'center', color: route.page === 'analytics' ? 'var(--gold-bright)' : 'var(--muted)' }} onClick={() => navigate('#/analytics')}>
-              <BarChart3 size={18} /> Insights
+            <button className={`nav-item mobile-tab-btn ${route.page === 'library' ? 'is-active' : ''}`} onClick={() => navigate('#/library')}>
+              <Library size={18} /> <span>Library</span>
+            </button>
+            <button className={`nav-item mobile-tab-btn ${route.page === 'analytics' ? 'is-active' : ''}`} onClick={() => navigate('#/analytics')}>
+              <BarChart3 size={18} /> <span>Insights</span>
             </button>
           </nav>
         </div>
