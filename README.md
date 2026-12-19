@@ -1,27 +1,150 @@
-# AuroraPlay (`tg-dirl`) — All-In-One Streaming Studio & Ecosystem
+# AuroraPlay — All-In-One Streaming Studio & Cluster Ecosystem
 
-[![CI](https://github.com/hashir-one/TG-DIRL/actions/workflows/ci.yml/badge.svg)](https://github.com/hashir-one/TG-DIRL/actions/workflows/ci.yml)
+[![CI](https://github.com/hashir-one/AuroraPlay/actions/workflows/ci.yml/badge.svg)](https://github.com/hashir-one/AuroraPlay/actions/workflows/ci.yml)
 
-> **Architecture & Operations Reference:** See [ARCHITECTURE.md](ARCHITECTURE.md) for the deeper internal module map, 3-tier VPS + Koyeb cluster topology, GitHub Actions CI/CD pipelines, and Day-2 fleet operations.
+**Quick Links:** [How It Works](#how-it-works) • [System Architecture](#system-architecture) • [Multi-Node Cluster](#multiple-node-delivery-cluster) • [Auto-Deploy & Provisioning](#automated-provisioning-cicd--rolling-auto-deploy) • [Clients (`v1.2.0`)](#client--platform-matrix) • [Setup & CLI](#quick-setup--development) • [Bot Commands](#bot-commands) • [ARCHITECTURE.md](ARCHITECTURE.md)
 
-**AuroraPlay** has evolved from a Telegram link generator into a unified **All-In-One Streaming Studio** uniting **Movies, Series, Live TV, and Hi-Res Aurora Music** behind one Go control plane, a single cross-platform account & multi-profile identity (`X-Profile-Id`), and native **Web, Windows Desktop (`v1.2.0`), Android (`v1.2.0`), and Telegram Bot** experiences.
+**AuroraPlay** (formerly **`tg-dirl`**) is a unified **All-In-One Streaming Studio** uniting **Movies, Series, Live TV, and Hi-Res Aurora Music** behind a single Go control plane, a shared account & multi-profile identity (`X-Profile-Id`), an elastic multi-node Telegram MTProto streaming cluster, and native clients for **Web, Windows Desktop (`v1.2.0`), Android (`v1.2.0`), and Telegram**.
+
+> [!NOTE]
+> **Repository Rename & Legacy Runtime Identifiers:** The GitHub repository was renamed from `hashir-one/tg-dirl` to **`hashir-one/AuroraPlay`**. To preserve zero-downtime compatibility with existing Linux servers and rolling updates, the internal Go module (`go.mod`), Linux release binary (`tg-dirl-linux-{amd64,arm64}`), and systemd unit (`tg-dirl.service`, `/etc/tg-dirl/tg-dirl.env`) still keep `tg-dirl` filenames on VPS hosts.
 
 ---
 
-## Core Idea & Ecosystem Pillars
+## How It Works
 
-Instead of separate tools and logins, one backend powers every surface seamlessly:
+Traditional bots dump media behind single-process relays or force users across separate apps and logins. **AuroraPlay** separates the **Control Plane** from the **Data Plane**:
 
-1. **Movies & Series (`internal/catalog/`, `internal/stream/`):**
-   - Automated Telegram archive indexing (`LOG_CHANNEL` + custom `tg_catalog_sources`), filename normalization, multi-edition quality scoring, and TMDB metadata enrichment.
-   - Public `/title/{id}` showcase hubs, `/api/public/search`, watch progress resume sync across devices, and direct chunked offline downloads.
-2. **Live TV (`internal/iptv/`):**
-   - PostgreSQL-backed `iptv-org` channel synchronization, category curation, admin channel management, and adaptive HLS/DASH playback with PiP support.
-3. **Aurora Music Studio (`internal/music/`, `cmd/music/`, `/music/`):**
-   - Unified Go audio service featuring two-step **Spotify-style Taste Onboarding**, BaRT personalized **Taste Radio** (`mode=search` and `mode=radio` with 30-second engagement telemetry & early-skip retuning), synced LRC lyrics, multi-source CDN/Go-Range-Proxy failover, libraries/playlists/insights analytics, **10-Band EQ + Aurora Deep Bass Mode**, and a **36-bar real-time FFT spectrum visualizer**.
-4. **3-Tier Elastic Telegram Delivery Cluster (`cmd/bot`, `internal/tg/`, `internal/state/`, `internal/provisioner/`):**
-   - Pure-Go MTProto (`gotd/td`) workers stream **0–4 GB** Telegram media with `1 MiB` aligned `upload.getFile` chunk reads, RFC 9110 `Range` (`206 Partial Content`), bounded sliding-window prefetching (`STREAM_PREFETCH_CHUNKS`), multi-bot striping (`BOT_TOKEN` + `MULTI_TOKENS`), and **zero database calls on chunk reads**.
-   - Managed from `/ops` (stealth `/admin` SSO) with real-time bandwidth telemetry, Central Bot Pool leases (`cluster_bot_tokens`), a **Zero-Touch Bot + SSH VPS Onboarding Wizard**, dynamic decoy/humor pages (`humor.html`) on restricted probes, and 1-click GitHub Releases rolling fleet updates.
+1. **Zero-Disk Telegram Chunk Pipeline:** Media stays inside private Telegram channels (`0–4 GB`). Go MTProto (`gotd/td`) workers fetch strictly `1 MiB` (`1,048,576`-byte) aligned slices via `upload.getFile`, enforce full **RFC 9110 `Range` (`206 Partial Content`) / `HEAD` / `ETag`**, prefetch a bounded sliding window (`STREAM_PREFETCH_CHUNKS`), stripe segments across healthy bots, and make **zero database queries while streaming bytes**.
+2. **One Account, Every Media Type:** Logging in once unlocks Movies & Series (`internal/catalog/` + TMDB), Live TV (`internal/iptv/` `iptv-org` channels), and Hi-Res Aurora Music (`internal/music/` + BaRT Taste Radio + 10-band DSP + 36-bar FFT spectrum visualizer), with per-profile watch progress, likes, playlists, PINs, and Kids mode (`X-Profile-Id`).
+3. **Intelligent Multi-Node Routing:** A Main Coordinator watches live push/pull load across **3 tiers of streaming workers**, routing Android/Desktop streams, Web `/watch` playback, and IDM/FDM `/dl/` downloads without saturating any single VPS or leaking Telegram internals.
+4. **Automated Everything:** Provisioning a brand-new VPS over SSH, scaling encrypted bot tokens across nodes, building CI releases on GitHub, rolling out binary updates across fleet nodes, and pushing client OTA updates to `/downloads` are built straight into the repo.
+
+---
+
+## System Architecture
+
+```mermaid
+flowchart TB
+    subgraph Clients["Client Surfaces (Single Unified Auth + Profiles)"]
+        WEB["Web Studio (/ • /downloads • /title • /watch • /music)"]
+        WIN["Windows Desktop v1.2.0 (Qt 6 + libmpv + WASAPI FFT + MSI OTA)"]
+        AND["Android Mobile & TV v1.2.0 (Compose + ExoPlayer + Media3 Music DSP)"]
+        TGB["Telegram Bot (/search • /link • /app • /admin)"]
+    end
+
+    subgraph Control["Main Coordinator (BOT_MODE=full)"]
+        API["Control Plane & HTTP Server (/api/* • /ops • /downloads • /watch)"]
+        CAT["Catalog (TMDB), Live TV (IPTV) & Aurora Music Engine (BaRT Radio)"]
+        POOL["Central Bot Pool Controller (AES-256-GCM Leases / 10s Reconcile)"]
+        RTR["3-Tier Elastic Router (Heartbeat 4s + Rendezvous Affinity)"]
+        PROV["Zero-Touch SSH Provisioner & Rolling Fleet Upgrader"]
+        PG[("PostgreSQL SSL + JSON Fallback")]
+    end
+
+    subgraph Fleet["3-Tier Multi-Node Delivery Fleet (GOTD MTProto -> 1 MiB Chunks)"]
+        T1["Tier-1: Dedicated App Nodes (BOT_MODE=worker, STREAM_APP_ONLY=true, 5 Anchor Bots)"]
+        T2["Tier-2: Hybrid Workers (BOT_MODE=worker, Web/DL + Idle App Borrow, 3 Anchor Bots)"]
+        T3["Tier-3: Cold Standby (Koyeb 512MB, MIN_ANCHOR_BOTS=0, Keep-Alive 240s, Spill >=85%)"]
+        TG[("Telegram Broadcast Channels & Storage (0–4 GB)")]
+    end
+
+    subgraph Auto["Automated CI/CD & Client Release Pipeline"]
+        GH["GitHub Actions (ci.yml • release-worker latest • app-v* • desktop-v*)"]
+        DEP["cmd/deploy CLI (-build APK / -desktop MSI+EXE+ZIP -> /ops & Telegram)"]
+    end
+
+    Clients -->|"REST API, Auth & Metadata"| API
+    API --> CAT
+    API --> PG
+    POOL --> PG
+    TGB --> API
+
+    Clients -->|"RFC 9110 Range Media Streams"| RTR
+    RTR -->|"Android & Desktop Primary + Mirrors"| T1
+    RTR -->|"Web /watch & /dl/ + Idle Overflow"| T2
+    RTR -->|"Spillover Burst (Above 85% VPS Load)"| T3
+
+    T1 -->|"HMAC Heartbeat (4s) + Bot Leases"| POOL
+    T2 -->|"HMAC Heartbeat (4s) + Bot Leases"| POOL
+    T3 -->|"HMAC Heartbeat (4s) + Bot Leases"| POOL
+
+    T1 <-->|"Aligned 1 MiB MTProto Reads"| TG
+    T2 <-->|"Aligned 1 MiB MTProto Reads"| TG
+    T3 <-->|"Aligned 1 MiB MTProto Reads"| TG
+
+    GH -->|"Static Linux amd64/arm64 + SHA256SUMS.txt"| PROV
+    PROV -->|"Zero-Touch Provision & Rolling Upgrade"| T1
+    PROV -->|"Zero-Touch Provision & Rolling Upgrade"| T2
+    GH -->|"Container Deploy (Dockerfile)"| T3
+    DEP -->|"Upload + SHA-256 Verify"| API
+```
+
+---
+
+## Multiple-Node Delivery Cluster
+
+The cluster engine ([internal/state/nodes.go](internal/state/nodes.go), [internal/state/heartbeat.go](internal/state/heartbeat.go), [internal/state/bot_controller.go](internal/state/bot_controller.go), [internal/state/keepalive.go](internal/state/keepalive.go)) coordinates unlimited remote nodes without duplicate bot sessions or wasted RAM.
+
+### 1. Coordinator vs. Worker Nodes
+- **Main Coordinator (`BOT_MODE=full`):** Runs Telegram bot polling, archive/TMDB/IPTV indexing, `/ops` Admin Dashboard, Central Bot Pool leases, Elastic Router, PostgreSQL migrations, Aurora Music Studio (`/music/`), and public web hub (`/`, `/downloads`). Can also serve fallback streams (`WORKER_INCLUDE_SELF=true`).
+- **Stream Workers (`BOT_MODE=worker`):** Stateless HTTP range-streaming nodes with bot command polling disabled. Each worker must share Main's **`SECRET_KEY`** and **`LOG_CHANNEL`**, use a distinct `NODE_ID`, and receive healthy admin bots (via `MULTI_TOKENS` or leased dynamically from Main's Central Bot Pool).
+  - Setting **`STREAM_APP_ONLY=true`** turns a VPS into a **Tier-1 dedicated app node**: native Android & Desktop app requests succeed cleanly while browser hits to direct `/dl/`, `/stream/`, or `/meta/` routes receive an instant stylized **humor/decoy block page** ([humor.html](internal/web/humor.html)) so heavy browser downloads cannot starve app playback.
+
+### 2. Three-Tier Elastic Topology & Anti-Disturb Policy
+| Tier | Role & Config | Bot Strategy | Traffic Served & Elasticity |
+| :--- | :--- | :--- | :--- |
+| **Tier-1 (`stream_app`)** | Dedicated VPS nodes (`STREAM_APP_ONLY=true`, e.g. `node3`) | **`5` Anchor Bots** + dynamic burst scaling (up to `12` per node) | Primary origin + prioritized mirror list for Android & Desktop `AuroraPlay` playback. Never handles browser `/dl/` bulk traffic. |
+| **Tier-2 (`hybrid`)** | Mixed VPS nodes (`BOT_MODE=worker`) | **`3` Anchor Bots** + dynamic scaling | Serves `/watch` HTML5 streaming, IDM/FDM `/dl/` downloads, and allows **idle borrowing** for app overflow once downloads stay quiet (`15s` hold) with anti-disturb headroom protection. |
+| **Tier-3 (`standby`)** | PaaS containers (`MIN_ANCHOR_BOTS=0`, e.g. Koyeb `512 MB`) | **`0` Bots at rest** ("assign only as needed") | Kept warm by Main's `KeepAlivePinger` (`240s` GET). Pre-arms standby leases at **75%** aggregate VPS load and absorbs spillover traffic above **85%** load (with `20s` recovery hysteresis before scaling back down). |
+
+### 3. Traffic Routing, Sticky Affinity & Real-Time Telemetry
+- **Routing Modes (`WORKER_ROUTING_MODE`):** Supports **`mirror`** (default: returns ordered Tier-1 + Tier-2 + `?local=1` mirror list to native clients & `/watch` / `.m3u`), **`redirect`** (HTTP `302` to least-loaded healthy node), **`split`** (distributes byte ranges across healthy workers), or **`off`** (Main-only).
+- **Weighted Rendezvous Affinity (`PickAffinityTarget`):** Long open-ended streams (Android, VLC, browser video) stick consistently to the same warm node across startup probes and seeks while that node stays healthy and below **80%** capacity and **85%** RAM (`4s` optimistic dispatch tracking bridges bursts between telemetry updates).
+- **Push + Pull Telemetry:** Workers push HMAC-signed JSON telemetry (`POST /internal/cluster/heartbeat`) every **`4s`**—plus immediate `500ms`-throttled event pushes on saturation, memory spikes, or `FLOOD_WAIT`—backed by **`5s` `/healthz` probes** if heartbeats go silent.
+
+### 4. Central Bot Pool (`cluster_bot_tokens`)
+Instead of manually juggling tokens in every VPS `.env`, admins add encrypted BotFather tokens (AES-256-GCM via `internal/crypto`) into Main's **Central Bot Pool**:
+- Main's `BotPoolController` runs every **`10s`**, issues HMAC-signed bot leases (`/internal/worker/bots/assign`, `/internal/worker/bots/release`) with a **`120s` TTL**, prevents two workers from ever logging into the same bot token simultaneously (eliminating MTProto split-brain disconnects), and dynamically shifts spare bots onto whichever Tier-1/Tier-2/Tier-3 node is under load or experiencing Telegram `FLOOD_WAIT`.
+
+### 5. Stealth Operations & Dynamic Humor Defense
+- In stealth mode, probing `/admin` or unknown paths returns **dynamic contextual humor/decoy pages** (`404` HTML for browsers via [internal/web/humor.html](internal/web/humor.html)), while owners authenticate cleanly via Telegram `/admin` -> signed one-time **`/sso/{token}`** landing on `/ops`.
+- Unauthorized or browser-blocked worker paths (`/__decoy`, worker root `/`, blocked `STREAM_APP_ONLY` URLs) similarly render clean humor responses without leaking internal topology.
+
+---
+
+## Automated Provisioning, CI/CD & Rolling Auto-Deploy
+
+### 1. Zero-Touch Bot + SSH VPS Onboarding (`/ops` -> Onboarding)
+Powered cleanly by Pure Go (`internal/provisioner/vps.go` + [internal/server/onboarding.go](internal/server/onboarding.go)) with live streaming logs in `/ops`:
+
+| Step | What Happens Automatically |
+| :--- | :--- |
+| **1. DNS & Cloudflare Preflight** | Resolves the worker subdomain and rejects Cloudflare Orange-Cloud proxy IPs (`ErrCloudflareProxiedDNS`), ensuring **DNS Only (Grey Cloud)** for direct streaming & Let's Encrypt TLS. |
+| **2. Pure-Go SSH Connect & Probe** | Connects via password or private key (`ssh.Client` with root fallback), detects `amd64`/`arm64` architecture, OS distro, RAM MiB, free disk, and port `80/443` blockers. |
+| **3. System Prep** | Initializes `/opt/tg-dirl` & `/etc/tg-dirl`, allocates `/swapfile` (`<= 3072 MiB` when disk permits), stops conflicting `nginx`/`apache2`/`httpd`, configures UFW rules (`80`/`443`), and installs **Caddy** reverse proxy (`flush_interval -1`). |
+| **4. Binary Install + SHA-256** | Downloads static `tg-dirl-linux-{amd64,arm64}` + `SHA256SUMS.txt` from GitHub Releases **`latest`** (with direct self-binary SSH stream fallback on Linux). |
+| **5. Env, Systemd & Two-Stage Health Gate** | Writes hardened worker env, systemd unit (`GOMEMLIMIT`), starts services, verifies local `http://127.0.0.1:8080/healthz`, and validates public HTTPS TLS (`VerifyPublicHealthz`). |
+| **6. Bot Promotion & Cluster Attach** | Optionally resolves/promotes new BotFather tokens in `LOG_CHANNEL` & catalog chats (`internal/tg/promoter.go`), links encrypted SSH creds, and registers the node live in Main's `NodePool` with zero coordinator downtime. |
+
+### 2. GitHub Actions CI/CD Workflows (`.github/workflows/`)
+| Workflow | Trigger | Verified Pipeline & Auto-Published Assets |
+| :--- | :--- | :--- |
+| **[ci.yml](.github/workflows/ci.yml)** | Push (`main`, `feat/**`, `fix/**`), PR -> `main` | Path-filtered fast CI: **`go-verify`** (`go mod verify`, `go vet ./...`, `go test -race -v ./...`, Linux `amd64`/`arm64` builds + CLI binaries), **`android-verify`** (`./gradlew testDebugUnitTest assembleDebug`), and **`desktop-verify`** (`windows-latest` Qt 6.8 + MSVC + `libmpv` + `build-desktop.ps1`). |
+| **[release-worker.yml](.github/workflows/release-worker.yml)** | Push to `main` touching `cmd/**`, `internal/**`, `go.mod`, `go.sum`, workflow | **Gated release:** runs `go vet ./...` & `go test -race ./...` first; builds static `tg-dirl-linux-amd64`, `tg-dirl-linux-arm64`, and `SHA256SUMS.txt`, moves tag `latest`, and publishes GitHub Release **`latest`**. |
+| **[release-android.yml](.github/workflows/release-android.yml)** | Tag `app-v*` (or manual dispatch) | Runs Android JUnit tests, decodes optional release signing keystore secrets, builds `assembleRelease` APK + `.sha256.txt`, and publishes GitHub Release `app-v*`. |
+| **[release-desktop.yml](.github/workflows/release-desktop.yml)** | Tag `desktop-v*` (or manual dispatch) | Installs Qt 6.8 MSVC + `libmpv`, runs CMake/CTest + QML verification + WiX MSI / NSIS / ZIP packaging, and publishes desktop release assets. |
+
+### 3. 1-Click Rolling Fleet Upgrades & Auto-Rollback
+- **Worker VPS Fleet (`/ops` -> Workers -> Upgrade All / Upgrade Node):** Main iterates saved SSH nodes sequentially (`handleVPSFleetUpgradeAll`), downloads the new GitHub `latest` binary + verifies `SHA256SUMS.txt`, backs up the running binary to `.bak`, restarts systemd, probes `/healthz`, and **automatically rolls back to `.bak`** if health verification fails.
+- **Main Coordinator Self-Updater ([deploy/scripts/update-main.sh](deploy/scripts/update-main.sh)):** Installed as `aurora-update-main`, fetches `latest` + `SHA256SUMS.txt`, backs up `/usr/local/bin/tg-dirl`, restarts `tg-dirl.service`, checks local `/healthz` for `20s`, and rolls back on failure.
+- **Koyeb Standby Auto-Deploy:** Container nodes on Koyeb auto-build directly from the root [Dockerfile](Dockerfile) whenever `main` advances.
+
+### 4. Client Distribution Automation (`cmd/deploy`)
+[cmd/deploy](cmd/deploy) publishes signed client releases directly to Main's admin upload API (`/ops/api/app-release` or `/ops/api/desktop-release`) using stealth `/sso/` auth (`SECRET_KEY`):
+- Computes & verifies **SHA-256** checksums on upload.
+- Mirrors binaries to **`LOG_CHANNEL`** so Telegram **`/app`** serves instantly.
+- Updates live **`/api/app/info`**, **`/downloads`**, direct download endpoints (`/download/auroraplay.apk`, `/download/auroraplay-setup.msi`, `/download/auroraplay-setup.exe`, `/download/auroraplay-win.zip`), optional Cloudflare cache purge, and Telegram owner/user announcements.
 
 ---
 
@@ -29,38 +152,39 @@ Instead of separate tools and logins, one backend powers every surface seamlessl
 
 | Surface | Stack & Version | Highlights |
 | :--- | :--- | :--- |
-| **Web Studio & Download Hub** | Embedded Go HTML (`internal/web/`) + React 19 / TypeScript / Vite SPA (`internal/music/web_src/`) | Public showcase (`/`), dedicated release center (`/downloads`), `/title/{id}` hub, HTML5 Plyr player (`/watch/{token}` + `.m3u` + VLC/MX deep links), and responsive `/music/` PWA. |
-| **Windows Desktop** | C++20 / Qt 6 QML (`desktop/`, **`v1.2.0`**) | `libmpv` hardware-accelerated video + headless audio engine, Windows WASAPI loopback 2048-point FFT 36-bar visualizer, FFmpeg `lavfi` 10-band EQ & Aurora Deep Bass DSP, WIC WebP artwork fallback, multi-worker downloader, **Obsidian Prism** branding, WiX MSI / NSIS / ZIP packaging, and MSI-first OTA updater. |
-| **Android Mobile & TV** | Kotlin / Jetpack Compose (`android/`, **`v1.2.0`**) | ExoPlayer `ClusterRangeDataSource`, HLS/DASH Live TV player + PiP, `Media3` background `AuroraMusicService` with in-pipeline biquad EQ & permissionless 36-bar FFT audio processors, offline video & music vaults, All-In-One splash screen & **Obsidian Prism** icon, clean teardown exit handling, and in-app OTA updater (`/api/app/info`). |
-| **Telegram Bot** | Pure Go `gotd/td` (`internal/bot/`) | Direct media link/batch generation, `/search` catalog lookup, `/app` release delivery, unified sign-in/SSO linking, and owner fleet/moderation commands. |
+| **Web Studio & Download Hub** | Embedded Go HTML ([internal/web/](internal/web)) + React 19 / TypeScript / Vite ([internal/music/web_src/](internal/music/web_src)) | Public home showcase (`/`), release hub (`/downloads`), `/title/{id}` cross-platform hub, HTML5 Plyr player (`/watch/{token}` + `.m3u` + VLC/MX deep links), stealth `/ops`, and responsive `/music/` PWA. |
+| **Windows Desktop** | C++20 / Qt 6 QML ([desktop/](desktop), **`v1.2.0`**) | `libmpv` hardware video + headless music engine, Windows WASAPI loopback 2048-point FFT 36-bar visualizer, FFmpeg `lavfi` 10-band EQ & Aurora Deep Bass DSP, WIC WebP decoder, offline downloader, **Obsidian Prism** icon, WiX MSI / NSIS / ZIP packaging, and MSI-first OTA updater. |
+| **Android Mobile & TV** | Kotlin / Jetpack Compose ([android/](android), **`v1.2.0`**) | ExoPlayer `ClusterRangeDataSource`, HLS/DASH Live TV player + PiP, `Media3` background `AuroraMusicService` with in-pipeline biquad EQ & permissionless 36-bar FFT audio processors, offline video & music vaults, All-In-One splash overlay & **Obsidian Prism** icon, complete teardown exit handling, and OTA updater (`/api/app/info`). |
+| **Telegram Bot** | Pure Go `gotd/td` ([internal/bot/](internal/bot)) | Direct `0–4 GB` file/batch link generation, `/search` catalog lookup, `/app` release delivery, signed `/admin` SSO access, and fleet/moderation controls. |
 
 ---
 
 ## Repository Layout
 
 ```text
-TG-DIRL/
+AuroraPlay/
 ├── cmd/
-│   ├── bot/         # Main unified server & worker binary (BOT_MODE=full | worker)
+│   ├── bot/         # Unified Main/Worker server binary (BOT_MODE=full | worker)
 │   ├── music/       # Standalone Aurora Music Studio dev/sandbox server (:8095)
 │   ├── addbots/     # Interactive BotFather + channel admin promoter CLI
-│   └── deploy/      # Automated Android APK & Windows MSI/EXE/ZIP release uploader
+│   └── deploy/      # Client release CLI for Android APK & Windows MSI/EXE/ZIP OTA
 ├── internal/
-│   ├── bot/         # Telegram bot command & media handlers
-│   ├── catalog/     # Archive indexer, parser, TMDB sync & library metadata
+│   ├── bot/         # Telegram bot commands, media replies & /app publisher
+│   ├── catalog/     # Archive channel indexer, filename scorer & TMDB sync
 │   ├── config/      # Thread-safe env + DB/JSON runtime hot-patch configuration
-│   ├── crypto/      # HMAC-SHA256 stateless URL/SSO tokens & AES-256-GCM secrets
-│   ├── db/          # PostgreSQL (pgxpool SSL) schema, profiles, stats & leases
-│   ├── iptv/        # Live TV catalog & playlist ingestion
-│   ├── music/       # Go Music recommendation/DSP API + embedded React SPA
-│   ├── provisioner/ # Pure-Go SSH VPS provisioner, Caddy/systemd & GitHub updater
-│   ├── server/      # HTTP streaming, /watch, /downloads, /ops & /api/{app,music}/*
-│   ├── state/       # Metrics, cluster tiers, keep-alive & bot pool controller
-│   ├── stream/      # 1 MiB Telegram chunk fetcher, prefetcher & LRU chunk cache
-│   └── web/         # home.html, downloads.html, title.html, watch.html, humor.html
-├── desktop/         # Qt 6 / QML / C++20 AuroraPlay Desktop app + WiX/NSIS packaging
+│   ├── crypto/      # HMAC-SHA256 stateless URL/SSO tokens & AES-256-GCM encryption
+│   ├── db/          # PostgreSQL (pgxpool SSL) migrations, profiles, leases & fleet state
+│   ├── iptv/        # Live TV catalog & playlist sync
+│   ├── music/       # BaRT Taste Radio, LRC lyrics, DSP & React 19 SPA bundle
+│   ├── provisioner/ # Pure-Go SSH VPS provisioner, Caddy/systemd & rolling updater
+│   ├── server/      # HTTP Range server, /watch, /downloads, /ops, RPC & REST APIs
+│   ├── state/       # HeartbeatPusher, KeepAlivePinger, 3-Tier NodePool & BotPoolController
+│   ├── stream/      # 1 MiB Telegram chunk fetcher, bounded prefetcher & LRU cache
+│   ├── tg/          # gotd MTProto pool, runtime bot assignment & promoter service
+│   └── web/         # Embedded home, downloads, title, watch, admin & humor HTML templates
+├── desktop/         # Qt 6 / QML / C++20 AuroraPlay Desktop + WiX/NSIS build scripts
 ├── android/         # Kotlin / Jetpack Compose AuroraPlay Android app
-└── deploy/          # Docker, systemd, Caddy, Nginx & update-main.sh configs
+└── deploy/          # Docker, systemd units, Caddy/Nginx configs & update-main.sh
 ```
 
 ---
@@ -68,37 +192,37 @@ TG-DIRL/
 ## Quick Setup & Development
 
 ### 1. Prerequisites
-- **Go 1.26+** (`go.mod`)
-- **Telegram Credentials:** `API_ID` & `API_HASH` from [my.telegram.org](https://my.telegram.org), a primary `BOT_TOKEN` (plus optional `MULTI_TOKENS` from `@BotFather`), and a private Telegram **Broadcast Channel** (`LOG_CHANNEL`) where all bots are **Administrators**.
-- **PostgreSQL (`DATABASE_URL`, optional for local testing):** Required in production for unified profiles, catalog persistence, music taste history, broadcasts, and cluster state (falls back cleanly to local JSON / memory storage when unset).
+- **Go 1.26+** ([go.mod](go.mod))
+- **Telegram Credentials:** `API_ID` & `API_HASH` from [my.telegram.org](https://my.telegram.org), primary `BOT_TOKEN` (plus optional `MULTI_TOKENS` via `@BotFather`), and a private Telegram **Broadcast Channel** (`LOG_CHANNEL`) with all bots promoted to **Administrators**.
+- **PostgreSQL (`DATABASE_URL`):** Recommended in production for multi-profile sync, catalog & Live TV state, Music history, Central Bot Pool leases, and VPS Fleet persistence (falls back to JSON/memory for local testing).
 
-### 2. Run Main Server (`BOT_MODE=full`)
+### 2. Clone & Run Main Coordinator (`BOT_MODE=full`)
 ```bash
+git clone https://github.com/hashir-one/AuroraPlay.git
+cd AuroraPlay
 cp .env.example .env
-# Configure API_ID, API_HASH, BOT_TOKEN, LOG_CHANNEL, OWNER_IDS, SECRET_KEY, and optional MULTI_TOKENS / DATABASE_URL
+# Edit API_ID, API_HASH, BOT_TOKEN, LOG_CHANNEL, OWNER_IDS, SECRET_KEY, and optional DATABASE_URL / MULTI_TOKENS
 go run ./cmd/bot
 ```
 
-### 3. Run Standalone Aurora Music Studio & Web UI (Dev)
+### 3. Run Standalone Aurora Music Studio (Dev)
 ```bash
-# Optional: rebuild embedded Music SPA bundle (React 19 + Vite)
+# Optional: rebuild embedded React 19 + TypeScript SPA
 cd internal/music/web_src && npm ci && npm run build && cd ../../..
 
-# Starts standalone Music Studio on http://127.0.0.1:8095 (uses MemoryStore if DATABASE_URL is unset)
+# Launches Music Studio on http://127.0.0.1:8095 (MemoryStore fallback when DATABASE_URL is unset)
 go run ./cmd/music -addr 127.0.0.1:8095
 ```
 
-### 4. Deploy Worker Nodes on Koyeb (Docker) or Compose
-Scale HTTP streaming throughput across worker containers (`BOT_MODE=worker`) + your coordinator VPS:
-1. Build from root [Dockerfile](Dockerfile) with **`BOT_MODE=worker`**, matching **`SECRET_KEY` and `LOG_CHANNEL`**, distinct **`BOT_TOKEN`** (promoted in `LOG_CHANNEL`), distinct **`NODE_ID`**, and optional **`DATABASE_URL`** over SSL. (Set `STREAM_APP_ONLY=true` on dedicated Tier-1 app-streaming nodes.)
-2. On 512 MB containers: `TG_FILE_POOL_SIZE=4`, `STREAM_PREFETCH_CHUNKS=2`, `MAX_INFLIGHT_CHUNKS_PER_WORKER=10`, `CHUNK_CACHE_MB=16`.
-3. Register `WORKER_NODES` and `WORKER_ROUTING_MODE=split` (or `redirect` / `mirror`) on Main (`KEEPALIVE_ENABLED=true` keeps remote containers warm).
-4. Or run locally with Docker Compose:
-   ```bash
-   docker compose up -d --build
-   ```
+### 4. Deploy Worker Nodes (Zero-Touch SSH, Koyeb Docker, or Compose)
+- **Automated VPS Worker (Recommended):** Switch your worker subdomain (e.g. `node4.hxdev.in`) to Cloudflare **DNS Only (Grey Cloud)**, open `/ops` -> **Onboarding / VPS Fleet**, enter the server SSH details + role (`hybrid`, `stream_app`, or `standby`), and AuroraPlay provisions Caddy, TLS, swap, systemd, and bots automatically.
+- **Koyeb 512 MB Standby Worker ([Dockerfile](Dockerfile)):** Set `BOT_MODE=worker`, `MIN_ANCHOR_BOTS=0` (or distinct `BOT_TOKEN`), identical `SECRET_KEY` & `LOG_CHANNEL`, `TG_FILE_POOL_SIZE=4`, `STREAM_PREFETCH_CHUNKS=2`, `MAX_INFLIGHT_CHUNKS_PER_WORKER=10`, `CHUNK_CACHE_MB=16`, and register the worker URL on Main (`KEEPALIVE_ENABLED=true`, `KEEPALIVE_INTERVAL_SEC=240`).
+- **Local Compose:**
+  ```bash
+  docker compose up -d --build
+  ```
 
-### 5. Build Desktop & Android Clients
+### 5. Build Clients Locally & Publish to `/downloads`
 ```powershell
 # Windows Desktop (Qt 6.8 MSVC + libmpv + WiX/NSIS -> dist/)
 powershell -ExecutionPolicy Bypass -File .\desktop\packaging\build-desktop.ps1 -Version "1.2.0"
@@ -106,14 +230,9 @@ powershell -ExecutionPolicy Bypass -File .\desktop\packaging\build-desktop.ps1 -
 # Android Release APK & Unit Tests
 $env:JAVA_HOME = "C:\Program Files\Android\Android Studio\jbr"
 .\android\gradlew.bat -p android testDebugUnitTest assembleRelease
-```
 
-### 6. Publish Releases to `/downloads` & In-App OTA
-```powershell
-# Android APK -> /ops/api/app-release, /downloads, /api/app/info & Telegram /app
+# Publish Android APK or Windows Desktop installers live to /downloads & OTA API
 go run ./cmd/deploy -env .env.koyeb -build -notes "Release notes..."
-
-# Windows Desktop (.msi, .exe, .zip) -> /ops/api/desktop-release
 go run ./cmd/deploy -env .env.koyeb -desktop -version "1.2.0" -notes "Release notes..."
 ```
 
@@ -121,16 +240,16 @@ go run ./cmd/deploy -env .env.koyeb -desktop -version "1.2.0" -notes "Release no
 
 ## Bot Commands
 
-- `/start` / `/help` — Overview, streaming usage guide, and max file size (`4 GB`).
+- `/start` / `/help` — Usage guide, supported media types, and `0–4 GB` limit overview.
 - `/search <query>` — Search indexed Movies & Series directly from Telegram.
-- `/link` or `/link <1..25>` — Reply to media in chat to generate a direct HTTP link or batch up to `25` consecutive files.
-- `/app` / `/download` — Fetch the latest AuroraPlay client packages and links.
-- `/ping` — Telegram MTProto latency and active worker count.
-- `/filestats` — Today, Yesterday, Last 7 Days, and All-Time transfer stats.
-- `/admin` *(Owner only via `OWNER_IDS`)* — Generates a short-lived signed 1-click SSO link into `/ops`.
-- `/stats` *(Owner only)* — Uptime, active streams, total bytes, user count, and node health.
-- `/setapp` *(Owner only)* — Reply to an APK or publish APK metadata directly to the app release channel.
-- `/sync` *(Owner only)* — Trigger catalog / Live TV synchronization.
-- `/ban <user_id>` / `/unban <user_id>` *(Owner only)* — Manage user access.
-- `/maintenance [on|off]` *(Owner only)* — Toggle maintenance mode cleanly while active streams finish.
-- `/broadcast` *(Owner only, requires `DATABASE_URL`)* — Reply to any message to broadcast to active bot users.
+- `/link` or `/link <1..25>` — Reply to a media message to generate a direct streaming link or batch up to `25` consecutive files.
+- `/app` / `/download` — Fetch the latest AuroraPlay APK & Desktop release links.
+- `/ping` — Check Telegram MTProto latency and active bot workers.
+- `/filestats` — View Today, Yesterday, Last 7 Days, and All-Time transfer stats.
+- `/admin` *(Owner only via `OWNER_IDS`)* — Generate a signed short-lived `/sso/{token}` link into `/ops`.
+- `/stats` *(Owner only)* — Uptime, active streams, total bytes, user count, and cluster node health.
+- `/setapp` *(Owner only)* — Publish a new Android release APK directly via Telegram reply.
+- `/sync` *(Owner only)* — Trigger catalog or Live TV sync.
+- `/ban <user_id>` / `/unban <user_id>` *(Owner only)* — Restrict or restore bot access.
+- `/maintenance [on|off]` *(Owner only)* — Pause new links cleanly while active streams finish.
+- `/broadcast` *(Owner only, requires `DATABASE_URL`)* — Broadcast a replied message to active bot users.
