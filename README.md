@@ -1,8 +1,14 @@
 # AuroraPlay — All-In-One Streaming Studio & Cluster Ecosystem
 
 [![CI](https://github.com/hashir-one/AuroraPlay/actions/workflows/ci.yml/badge.svg)](https://github.com/hashir-one/AuroraPlay/actions/workflows/ci.yml)
+[![Main Site](https://img.shields.io/badge/Main%20Site-play.hxdev.in-dfc053?style=flat)](https://play.hxdev.in)
+[![Aurora Music](https://img.shields.io/badge/Aurora%20Music-play.hxdev.in%2Fmusic-38bdf8?style=flat)](https://play.hxdev.in/music/)
+[![Downloads](https://img.shields.io/badge/Downloads-Android%20%26%20Windows-22c55e?style=flat)](https://play.hxdev.in/downloads)
+[![Main Server](https://img.shields.io/endpoint?url=https%3A%2F%2Fplay.hxdev.in%2Fapi%2Fpublic%2Fstatus-badge%3Fmetric%3Dserver)](https://play.hxdev.in/#system)
+[![Running Nodes](https://img.shields.io/endpoint?url=https%3A%2F%2Fplay.hxdev.in%2Fapi%2Fpublic%2Fstatus-badge%3Fmetric%3Dnodes)](https://play.hxdev.in/#system)
+[![Cluster Workers](https://img.shields.io/endpoint?url=https%3A%2F%2Fplay.hxdev.in%2Fapi%2Fpublic%2Fstatus-badge%3Fmetric%3Dworkers)](https://play.hxdev.in/#system)
 
-**Quick Links:** [Live Sites](#live-sites--downloads) • [How It Works](#how-it-works) • [System Architecture](#system-architecture) • [Multi-Node Cluster](#multiple-node-delivery-cluster) • [Auto-Deploy & Provisioning](#automated-provisioning-cicd--rolling-auto-deploy) • [Clients (`v1.2.0`)](#client--platform-matrix) • [Setup & CLI](#quick-setup--development) • [Bot Commands](#bot-commands) • [ARCHITECTURE.md](ARCHITECTURE.md)
+**Quick Links:** [Live Sites](#live-sites) • [Cluster Status](#live-server--cluster-status) • [How It Works](#how-it-works) • [System Architecture](#system-architecture) • [Multi-Node Cluster](#multiple-node-delivery-cluster) • [Auto-Deploy & Provisioning](#automated-provisioning-cicd--rolling-auto-deploy) • [Clients (`v1.2.0`)](#client--platform-matrix) • [Setup & CLI](#quick-setup--development) • [Bot Commands](#bot-commands) • [ARCHITECTURE.md](ARCHITECTURE.md)
 
 **AuroraPlay** (formerly **`tg-dirl`**) is a unified **All-In-One Streaming Studio** uniting **Movies, Series, Live TV, and Hi-Res Aurora Music** behind a single Go control plane, a shared account & multi-profile identity (`X-Profile-Id`), an elastic multi-node Telegram MTProto streaming cluster, and native clients for **Web, Windows Desktop (`v1.2.0`), Android (`v1.2.0`), and Telegram**.
 
@@ -11,15 +17,31 @@
 
 ---
 
-## Live Sites & Downloads
+## Live Sites
 
-| Service | Live URL | Purpose |
+| Experience | Live URL | Purpose |
 | :--- | :--- | :--- |
-| **Main Web Showcase** | [play.hxdev.in](https://play.hxdev.in) | Landing site, public search (`/api/public/search`), `/title/{id}` details & `/watch/{token}` HTML5 Plyr player |
+| **Main Web Showcase** | [play.hxdev.in](https://play.hxdev.in) | Public streaming portal, library search, title detail pages & HTML5 Plyr player |
 | **Aurora Music Studio** | [play.hxdev.in/music/](https://play.hxdev.in/music/) | Standalone Spotify-grade Web PWA with Taste Onboarding, Taste Radio, Synced Lyrics, 10-Band EQ & 36-Bar Visualizer |
-| **Download Center** | [play.hxdev.in/downloads](https://play.hxdev.in/downloads) | Dedicated release page for **Android APK (`v1.2.0`)** and **Windows Desktop (`v1.2.0`)** MSI / EXE / ZIP |
-| **Coordinator & OTA API** | [oracle.hxdev.in/api/app/info](https://oracle.hxdev.in/api/app/info) | Main coordinator control plane (`/healthz`), cluster API, stealth `/ops` console & client OTA manifest |
-| **Direct Package URLs** | [Android APK](https://oracle.hxdev.in/download/auroraplay.apk) · [Win MSI](https://oracle.hxdev.in/download/auroraplay-setup.msi) · [Win EXE](https://oracle.hxdev.in/download/auroraplay-setup.exe) · [Win ZIP](https://oracle.hxdev.in/download/auroraplay-win.zip) | Direct signed/verified client downloads mirrored to `LOG_CHANNEL` |
+| **App & Desktop Downloads** | [play.hxdev.in/downloads](https://play.hxdev.in/downloads) | Dedicated release page for **Android APK (`v1.2.0`)** and **Windows Desktop (`v1.2.0`)** installers with SHA-256 checksums |
+
+---
+
+## Live Server & Cluster Status
+
+Real-time infrastructure status is published from **[play.hxdev.in/#system](https://play.hxdev.in/#system)** via sanitized public endpoints (`/api/public/status` and `/api/public/status-badge`) with all internal node hostnames, IPs, and coordinator admin paths anonymized:
+
+| Component | Live Status | What It Tracks |
+| :--- | :--- | :--- |
+| **Main Coordinator Server** | [![Main Server](https://img.shields.io/endpoint?url=https%3A%2F%2Fplay.hxdev.in%2Fapi%2Fpublic%2Fstatus-badge%3Fmetric%3Dserver)](https://play.hxdev.in/#system) | Control plane health (`Online` / `Maintenance` / `Starting`), uptime & cluster router ([play.hxdev.in](https://play.hxdev.in)) |
+| **Total Running Nodes** | [![Running Nodes](https://img.shields.io/endpoint?url=https%3A%2F%2Fplay.hxdev.in%2Fapi%2Fpublic%2Fstatus-badge%3Fmetric%3Dnodes)](https://play.hxdev.in/#system) | Live running vs standby & offline nodes across Coordinator + Tier 1–3 |
+| **Active Worker Bots** | [![Cluster Workers](https://img.shields.io/endpoint?url=https%3A%2F%2Fplay.hxdev.in%2Fapi%2Fpublic%2Fstatus-badge%3Fmetric%3Dworkers)](https://play.hxdev.in/#system) | Combined healthy MTProto bots pooled across active nodes |
+| **Tier-1 Dedicated App Nodes** | [![Tier-1 App Nodes](https://img.shields.io/endpoint?url=https%3A%2F%2Fplay.hxdev.in%2Fapi%2Fpublic%2Fstatus-badge%3Fmetric%3Dtier1)](https://play.hxdev.in/#system) | `STREAM_APP_ONLY=true` primary Android & Desktop playback nodes |
+| **Tier-2 Hybrid Workers** | [![Tier-2 Hybrid Nodes](https://img.shields.io/endpoint?url=https%3A%2F%2Fplay.hxdev.in%2Fapi%2Fpublic%2Fstatus-badge%3Fmetric%3Dtier2)](https://play.hxdev.in/#system) | Web `/watch`, `/dl/` download & idle app-overflow worker nodes |
+| **Tier-3 Cold Standby** | [![Tier-3 Cold Standby](https://img.shields.io/endpoint?url=https%3A%2F%2Fplay.hxdev.in%2Fapi%2Fpublic%2Fstatus-badge%3Fmetric%3Dtier3)](https://play.hxdev.in/#system) | Auto-warmed spillover burst containers (`MIN_ANCHOR_BOTS=0`) |
+
+> [!TIP]
+> View per-node anonymized status cards (`Main Coordinator`, `Tier-1 Stream #N`, `Tier-2 Hybrid #N`, `Tier-3 Standby #N`), running counts, and Main Server uptime live on **[play.hxdev.in/#system](https://play.hxdev.in/#system)** or inspect the JSON feed at **[`GET /api/public/status`](https://play.hxdev.in/api/public/status)**.
 
 ---
 
@@ -104,12 +126,12 @@ The cluster engine ([internal/state/nodes.go](internal/state/nodes.go), [interna
   - Setting **`STREAM_APP_ONLY=true`** turns a VPS into a **Tier-1 dedicated app node**: native Android & Desktop app requests succeed cleanly while browser hits to direct `/dl/`, `/stream/`, or `/meta/` routes receive an instant stylized **humor/decoy block page** ([humor.html](internal/web/humor.html)) so heavy browser downloads cannot starve app playback.
 
 ### 2. Three-Tier Elastic Topology & Anti-Disturb Policy
-| Tier | Role, Config & Live Hosts | Bot Strategy | Traffic Served & Elasticity |
+| Tier | Role & Config | Bot Strategy | Traffic Served & Elasticity |
 | :--- | :--- | :--- | :--- |
-| **Coordinator** | Main (`BOT_MODE=full`: `oracle.hxdev.in` / `play.hxdev.in`) | **`1` Anchor Bot** (coordinator) + Central Bot Pool | Bot polling, catalog/IPTV indexing, `/ops` Admin UI, Music Studio, Postgres SSL & worker routing. |
-| **Tier-1 (`stream_app`)** | Dedicated VPS nodes (`STREAM_APP_ONLY=true`: `node3.hxdev.in`) | **`5` Anchor Bots** + dynamic burst scaling (up to `12` per node) | Primary origin + prioritized mirror list for Android & Desktop `AuroraPlay` playback. Never handles browser `/dl/` bulk traffic. |
-| **Tier-2 (`hybrid`)** | Mixed VPS nodes (`BOT_MODE=worker`: `node4.hxdev.in`, `node5.hxdev.in`, `node6.hxdev.in`) | **`3` Anchor Bots** + dynamic scaling | Serves `/watch` HTML5 streaming, IDM/FDM `/dl/` downloads, and allows **idle borrowing** for app overflow once downloads stay quiet (`15s` hold) with anti-disturb headroom protection. |
-| **Tier-3 (`standby`)** | PaaS containers (`MIN_ANCHOR_BOTS=0`: `files.hxdev.in`, `wa.hxdev.in` on Koyeb `512 MB`) | **`0` Bots at rest** ("assign only as needed") | Kept warm by Main's `KeepAlivePinger` (`240s` GET). Pre-arms standby leases at **75%** aggregate VPS load and absorbs spillover traffic above **85%** load (with `20s` recovery hysteresis before scaling back down). |
+| **Coordinator** | Main (`BOT_MODE=full` behind [play.hxdev.in](https://play.hxdev.in)) | **`1` Anchor Bot** (coordinator) + Central Bot Pool | Bot polling, catalog/IPTV indexing, `/ops` Admin UI, Music Studio, Postgres SSL & worker routing. |
+| **Tier-1 (`stream_app`)** | Dedicated app VPS nodes (`STREAM_APP_ONLY=true`) | **`5` Anchor Bots** + dynamic burst scaling (up to `12` per node) | Primary origin + prioritized mirror list for Android & Desktop `AuroraPlay` playback. Never handles browser `/dl/` bulk traffic. |
+| **Tier-2 (`hybrid`)** | Mixed VPS worker nodes (`BOT_MODE=worker`) | **`3` Anchor Bots** + dynamic scaling | Serves `/watch` HTML5 streaming, IDM/FDM `/dl/` downloads, and allows **idle borrowing** for app overflow once downloads stay quiet (`15s` hold) with anti-disturb headroom protection. |
+| **Tier-3 (`standby`)** | Cold-standby PaaS containers (`MIN_ANCHOR_BOTS=0`, e.g. Koyeb `512 MB`) | **`0` Bots at rest** ("assign only as needed") | Kept warm by Main's `KeepAlivePinger` (`240s` GET). Pre-arms standby leases at **75%** aggregate VPS load and absorbs spillover traffic above **85%** load (with `20s` recovery hysteresis before scaling back down). |
 
 ### 3. Traffic Routing, Sticky Affinity & Real-Time Telemetry
 - **Routing Modes (`WORKER_ROUTING_MODE`):** Supports **`mirror`** (default: returns ordered Tier-1 + Tier-2 + `?local=1` mirror list to native clients & `/watch` / `.m3u`), **`redirect`** (HTTP `302` to least-loaded healthy node), **`split`** (distributes byte ranges across healthy workers), or **`off`** (Main-only).
@@ -154,10 +176,10 @@ Powered cleanly by Pure Go (`internal/provisioner/vps.go` + [internal/server/onb
 - **Koyeb Standby Auto-Deploy:** Container nodes on Koyeb auto-build directly from the root [Dockerfile](Dockerfile) whenever `main` advances.
 
 ### 4. Client Distribution Automation (`cmd/deploy`)
-[cmd/deploy](cmd/deploy) publishes signed client releases directly to Main's admin upload API (`/ops/api/app-release` or `/ops/api/desktop-release`) using stealth `/sso/` auth (`SECRET_KEY`):
+[cmd/deploy](cmd/deploy) publishes signed client releases directly to Main's authenticated admin release upload endpoints using stealth `/sso/` auth (`SECRET_KEY`):
 - Computes & verifies **SHA-256** checksums on upload.
 - Mirrors binaries to **`LOG_CHANNEL`** so Telegram **`/app`** serves instantly.
-- Updates live **`/api/app/info`**, **`/downloads`**, direct download endpoints (`/download/auroraplay.apk`, `/download/auroraplay-setup.msi`, `/download/auroraplay-setup.exe`, `/download/auroraplay-win.zip`), optional Cloudflare cache purge, and Telegram owner/user announcements.
+- Updates the live **`/downloads`** release showcase, built-in client OTA updater manifest, optional Cloudflare cache purge, and Telegram owner/user announcements.
 
 ---
 
@@ -165,9 +187,9 @@ Powered cleanly by Pure Go (`internal/provisioner/vps.go` + [internal/server/onb
 
 | Surface | Stack & Version | Highlights |
 | :--- | :--- | :--- |
-| **Web Studio & Download Hub** | Embedded Go HTML ([internal/web/](internal/web)) + React 19 / TypeScript / Vite ([internal/music/web_src/](internal/music/web_src)) | Public home showcase (`/`), release hub (`/downloads`), `/title/{id}` cross-platform hub, HTML5 Plyr player (`/watch/{token}` + `.m3u` + VLC/MX deep links), stealth `/ops`, and responsive `/music/` PWA. |
+| **Web Studio & Download Hub** | Embedded Go HTML ([internal/web/](internal/web)) + React 19 / TypeScript / Vite ([internal/music/web_src/](internal/music/web_src)) | Public showcase ([play.hxdev.in](https://play.hxdev.in)), release hub ([play.hxdev.in/downloads](https://play.hxdev.in/downloads)), `/title/{id}` cross-platform hub, HTML5 Plyr player (`/watch/{token}` + `.m3u` + VLC/MX deep links), stealth `/ops`, and Music PWA ([play.hxdev.in/music/](https://play.hxdev.in/music/)). |
 | **Windows Desktop** | C++20 / Qt 6 QML ([desktop/](desktop), **`v1.2.0`**) | `libmpv` hardware video + headless music engine, Windows WASAPI loopback 2048-point FFT 36-bar visualizer, FFmpeg `lavfi` 10-band EQ & Aurora Deep Bass DSP, WIC WebP decoder, offline downloader, **Obsidian Prism** icon, WiX MSI / NSIS / ZIP packaging, and MSI-first OTA updater. |
-| **Android Mobile & TV** | Kotlin / Jetpack Compose ([android/](android), **`v1.2.0`**) | ExoPlayer `ClusterRangeDataSource`, HLS/DASH Live TV player + PiP, `Media3` background `AuroraMusicService` with in-pipeline biquad EQ & permissionless 36-bar FFT audio processors, offline video & music vaults, All-In-One splash overlay & **Obsidian Prism** icon, complete teardown exit handling, and OTA updater (`/api/app/info`). |
+| **Android Mobile & TV** | Kotlin / Jetpack Compose ([android/](android), **`v1.2.0`**) | ExoPlayer `ClusterRangeDataSource`, HLS/DASH Live TV player + PiP, `Media3` background `AuroraMusicService` with in-pipeline biquad EQ & permissionless 36-bar FFT audio processors, offline video & music vaults, All-In-One splash overlay & **Obsidian Prism** icon, complete teardown exit handling, and built-in OTA updater. |
 | **Telegram Bot** | Pure Go `gotd/td` ([internal/bot/](internal/bot)) | Direct `0–4 GB` file/batch link generation, `/search` catalog lookup, `/app` release delivery, signed `/admin` SSO access, and fleet/moderation controls. |
 
 ---
@@ -228,7 +250,7 @@ go run ./cmd/music -addr 127.0.0.1:8095
 ```
 
 ### 4. Deploy Worker Nodes (Zero-Touch SSH, Koyeb Docker, or Compose)
-- **Automated VPS Worker (Recommended):** Switch your worker subdomain (e.g. `node4.hxdev.in`) to Cloudflare **DNS Only (Grey Cloud)**, open `/ops` -> **Onboarding / VPS Fleet**, enter the server SSH details + role (`hybrid`, `stream_app`, or `standby`), and AuroraPlay provisions Caddy, TLS, swap, systemd, and bots automatically.
+- **Automated VPS Worker (Recommended):** Switch your worker subdomain (e.g. `worker1.example.com`) to Cloudflare **DNS Only (Grey Cloud)**, open `/ops` -> **Onboarding / VPS Fleet**, enter the server SSH details + role (`hybrid`, `stream_app`, or `standby`), and AuroraPlay provisions Caddy, TLS, swap, systemd, and bots automatically.
 - **Koyeb 512 MB Standby Worker ([Dockerfile](Dockerfile)):** Set `BOT_MODE=worker`, `MIN_ANCHOR_BOTS=0` (or distinct `BOT_TOKEN`), identical `SECRET_KEY` & `LOG_CHANNEL`, `TG_FILE_POOL_SIZE=4`, `STREAM_PREFETCH_CHUNKS=2`, `MAX_INFLIGHT_CHUNKS_PER_WORKER=10`, `CHUNK_CACHE_MB=16`, and register the worker URL on Main (`KEEPALIVE_ENABLED=true`, `KEEPALIVE_INTERVAL_SEC=240`).
 - **Local Compose:**
   ```bash

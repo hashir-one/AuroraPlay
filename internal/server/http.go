@@ -192,6 +192,8 @@ func NewServerWithStreamer(
 	mux.HandleFunc("GET /app/AuroraPlay-Setup.msi", s.handleDesktopMSIDownload)
 	mux.HandleFunc("GET /app/AuroraPlay-Win64.zip", s.handleDesktopZIPDownload)
 	mux.HandleFunc("GET /api/public/updates", s.handlePublicUpdates)
+	mux.HandleFunc("GET /api/public/status", s.handlePublicStatus)
+	mux.HandleFunc("GET /api/public/status-badge", s.handlePublicStatusBadge)
 	mux.HandleFunc("GET /api/public/search", s.handlePublicSearch)
 	mux.HandleFunc("GET /api/public/title/{id}", s.handlePublicTitleDetail)
 	mux.HandleFunc("GET /favicon.ico", s.handleFavicon)
@@ -361,7 +363,7 @@ func (s *Server) handleRoot(w http.ResponseWriter, r *http.Request) {
 
 		dl := s.resolvePublicClientDownloads()
 
-		stats, pubItems, healthyBots, clusterNodes := s.gatherPublicSnapshot(r.Context(), r)
+		stats, pubItems, clusterStatus := s.gatherPublicSnapshot(r.Context(), r)
 
 		pageHTML := web.RenderHomeHTML(web.HomeViewData{
 			BrandName:           s.cfg.GetBrandName(),
@@ -387,8 +389,9 @@ func (s *Server) handleRoot(w http.ResponseWriter, r *http.Request) {
 			RawMovies:           stats.Movies,
 			RawSeries:           stats.Series,
 			RawFiles:            stats.IndexedFiles,
-			HealthyBots:         healthyBots,
-			ClusterNodes:        clusterNodes,
+			HealthyBots:         clusterStatus.Summary.HealthyBots,
+			ClusterNodes:        clusterStatus.Summary.Online,
+			ClusterStatus:       &clusterStatus,
 			Year:                time.Now().UTC().Format("2006"),
 			Updates:             pubItems,
 		})
@@ -413,7 +416,7 @@ func (s *Server) handleRobotsTxt(w http.ResponseWriter, _ *http.Request) {
 	_, _ = w.Write([]byte("User-agent: *\nAllow: /\n"))
 }
 
-func (s *Server) gatherPublicSnapshot(ctx context.Context, r *http.Request) (db.CatalogPublicStats, []web.PublicIndexItem, int, int) {
+func (s *Server) gatherPublicSnapshot(ctx context.Context, r *http.Request) (db.CatalogPublicStats, []web.PublicIndexItem, web.PublicClusterStatus) {
 	var stats db.CatalogPublicStats
 	if sp, ok := s.catalog.(interface {
 		PublicStats(context.Context) (db.CatalogPublicStats, error)
@@ -466,40 +469,345 @@ func (s *Server) gatherPublicSnapshot(ctx context.Context, r *http.Request) (db.
 		}
 	}
 
-	healthyBots := 0
-	if s.adminPool != nil {
-		for _, snap := range s.adminPool.Snapshots() {
-			if snap.Healthy {
-				healthyBots++
-			}
-		}
+	return stats, items, s.buildPublicClusterStatus(time.Now().UTC())
+}
+
+func (s *Server) buildPublicClusterStatus(now time.Time) web.PublicClusterStatus {
+	ready, statusTxt, _, _, _ := s.buildPublicBrandingAndBot(nil)
+	maint := s.cfg.IsMaintenanceMode()
+	uptime := now.Sub(s.startedAt)
+	if uptime < 0 {
+		uptime = 0
 	}
-	clusterNodes := 1
+	uptimeSec := int64(uptime.Seconds())
+	uptimeHuman := formatUptimeHuman(uptime)
+
+	mainTotal, mainReady, _ := s.collectBotHealthSummary()
+	mainActive := s.activeStreams.Load()
+	mainCapPct := computeCapacityPct(mainActive, s.cfg.GetMaxConcurrentStreams(), 0)
+
+	mainStatus, mainStatusLabel := "online", "Online"
+	if maint {
+		mainStatus, mainStatusLabel = "maintenance", "Maintenance"
+	} else if !ready {
+		mainStatus, mainStatusLabel = "starting", "Starting"
+	}
+
+	nodesOut := make([]web.PublicNodeSummary, 0, 8)
+	nodesOut = append(nodesOut, web.PublicNodeSummary{
+		ID:            "coordinator",
+		Name:          "Main Coordinator",
+		Tier:          "coordinator",
+		TierLabel:     "Main Server",
+		Status:        mainStatus,
+		StatusLabel:   mainStatusLabel,
+		Healthy:       ready && !maint,
+		BotsReady:     mainReady,
+		BotsTotal:     mainTotal,
+		ActiveStreams: mainActive,
+		CapacityPct:   mainCapPct,
+		LoadState:     classifyPublicLoadState(mainStatus, mainCapPct),
+	})
+
+	onlineNodes := 0
+	if ready {
+		onlineNodes++
+	}
+	standbyNodes := 0
+	offlineNodes := 0
+	remoteOnline := 0
+	remoteTotal := 0
+	healthyBots := mainReady
+	totalBots := mainTotal
+
 	if s.nodes != nil {
+		tierCounts := map[string]int{}
 		for _, rn := range s.nodes.Statuses() {
-			if rn.Healthy {
-				clusterNodes++
-				healthyBots += rn.BotWorkers
+			remoteTotal++
+			tierKey, idPrefix, namePrefix, tierLabel := classifyPublicNodeTier(rn.Tier)
+			tierCounts[tierKey]++
+			idx := tierCounts[tierKey]
+
+			bReady, bTotal := rn.BotReady, rn.BotTotal
+			if bTotal == 0 {
+				bTotal = rn.BotWorkers
+				bReady = rn.BotWorkers
 			}
+			totalBots += bTotal
+
+			var status, stLabel string
+			var capPct int
+			if rn.Healthy {
+				status = "online"
+				stLabel = "Online"
+				onlineNodes++
+				remoteOnline++
+				healthyBots += bReady
+				capPct = computeCapacityPct(rn.ActiveStreams, rn.MaxConcurrentStreams, rn.LoadScore)
+			} else if tierKey == state.NodeTierStandby && rn.Error == "" {
+				status = "standby"
+				stLabel = "Warm Standby"
+				standbyNodes++
+			} else {
+				status = "offline"
+				stLabel = "Offline"
+				offlineNodes++
+			}
+
+			nodesOut = append(nodesOut, web.PublicNodeSummary{
+				ID:            fmt.Sprintf("%s-%d", idPrefix, idx),
+				Name:          fmt.Sprintf("%s #%d", namePrefix, idx),
+				Tier:          tierKey,
+				TierLabel:     tierLabel,
+				Status:        status,
+				StatusLabel:   stLabel,
+				Healthy:       rn.Healthy,
+				BotsReady:     bReady,
+				BotsTotal:     bTotal,
+				ActiveStreams: rn.ActiveStreams,
+				CapacityPct:   capPct,
+				LoadState:     classifyPublicLoadState(status, capPct),
+				ElasticState:  rn.ElasticState,
+			})
 		}
 	}
-	return stats, items, healthyBots, clusterNodes
+
+	return web.PublicClusterStatus{
+		GeneratedAt: now.UTC().Format(time.RFC3339),
+		MainServer: web.PublicMainServerStatus{
+			Status:          mainStatus,
+			Label:           statusTxt,
+			Ready:           ready,
+			MaintenanceMode: maint,
+			UptimeSec:       uptimeSec,
+			UptimeHuman:     uptimeHuman,
+			RoutingMode:     s.cfg.GetWorkerRoutingMode(),
+			ActiveStreams:   mainActive,
+			BotsReady:       mainReady,
+			BotsTotal:       mainTotal,
+		},
+		Summary: web.PublicClusterCounts{
+			Online:       onlineNodes,
+			Running:      onlineNodes,
+			Total:        1 + remoteTotal,
+			RemoteOnline: remoteOnline,
+			RemoteTotal:  remoteTotal,
+			Standby:      standbyNodes,
+			Offline:      offlineNodes,
+			HealthyBots:  healthyBots,
+			TotalBots:    totalBots,
+		},
+		Nodes: nodesOut,
+	}
+}
+
+func classifyPublicNodeTier(rawTier string) (tierKey, idPrefix, namePrefix, tierLabel string) {
+	switch rawTier {
+	case state.NodeTierStreamApp:
+		return state.NodeTierStreamApp, "tier1", "Tier-1 Stream", "Tier-1 App"
+	case state.NodeTierStandby:
+		return state.NodeTierStandby, "tier3", "Tier-3 Standby", "Tier-3 Standby"
+	default:
+		return state.NodeTierHybrid, "tier2", "Tier-2 Hybrid", "Tier-2 Hybrid"
+	}
+}
+
+func computeCapacityPct(active int64, maxConc int, loadScore float64) int {
+	pct := 0
+	if maxConc > 0 {
+		pct = int((active * 100) / int64(maxConc))
+	} else if loadScore > 0 {
+		pct = int(loadScore + 0.5)
+	}
+	if pct < 0 {
+		return 0
+	}
+	if pct > 100 {
+		return 100
+	}
+	return pct
+}
+
+func classifyPublicLoadState(status string, capPct int) string {
+	switch status {
+	case "standby", "offline", "maintenance", "starting":
+		return status
+	default:
+		if capPct >= 80 {
+			return "busy"
+		}
+		if capPct >= 50 {
+			return "moderate"
+		}
+		return "optimal"
+	}
+}
+
+func formatUptimeHuman(d time.Duration) string {
+	mins := int64(d.Minutes())
+	if mins < 1 {
+		return "just started"
+	}
+	hours := mins / 60
+	if hours < 1 {
+		return fmt.Sprintf("%dm", mins)
+	}
+	days := hours / 24
+	if days < 1 {
+		remM := mins % 60
+		if remM == 0 {
+			return fmt.Sprintf("%dh", hours)
+		}
+		return fmt.Sprintf("%dh %dm", hours, remM)
+	}
+	remH := hours % 24
+	if remH == 0 {
+		return fmt.Sprintf("%dd", days)
+	}
+	return fmt.Sprintf("%dd %dh", days, remH)
+}
+
+func (s *Server) handlePublicStatus(w http.ResponseWriter, _ *http.Request) {
+	status := s.buildPublicClusterStatus(time.Now().UTC())
+	w.Header().Set("Cache-Control", "public, max-age=15")
+	writeJSON(w, http.StatusOK, status)
+}
+
+func (s *Server) handlePublicStatusBadge(w http.ResponseWriter, r *http.Request) {
+	metric := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("metric")))
+	status := s.buildPublicClusterStatus(time.Now().UTC())
+	w.Header().Set("Cache-Control", "public, max-age=30")
+	writeJSON(w, http.StatusOK, buildShieldsBadgePayload(status, metric))
+}
+
+func buildShieldsBadgePayload(st web.PublicClusterStatus, metric string) map[string]any {
+	label := "Running Nodes"
+	msg := ""
+	color := "brightgreen"
+
+	switch metric {
+	case "server", "main":
+		label = "Main Server"
+		switch st.MainServer.Status {
+		case "maintenance":
+			msg = "Maintenance Mode"
+			color = "orange"
+		case "starting":
+			msg = "Starting"
+			color = "yellow"
+		default:
+			if up := strings.TrimSpace(st.MainServer.UptimeHuman); up != "" && up != "just started" {
+				msg = "Online • Up " + up
+			} else {
+				msg = "Online"
+			}
+			color = "brightgreen"
+		}
+	case "workers", "bots":
+		label = "Cluster Workers"
+		switch {
+		case st.Summary.HealthyBots == 0:
+			msg = "0 Bots Ready"
+			color = "red"
+		case st.Summary.TotalBots > st.Summary.HealthyBots:
+			msg = fmt.Sprintf("%d/%d Bots Ready", st.Summary.HealthyBots, st.Summary.TotalBots)
+			color = "yellow"
+		default:
+			msg = fmt.Sprintf("%d Bots Online", st.Summary.HealthyBots)
+			color = "blue"
+		}
+	case "tier1":
+		label, msg, color = summarizeTierBadge(st.Nodes, state.NodeTierStreamApp, "Tier-1 App Nodes", false)
+	case "tier2":
+		label, msg, color = summarizeTierBadge(st.Nodes, state.NodeTierHybrid, "Tier-2 Hybrid Nodes", false)
+	case "tier3":
+		label, msg, color = summarizeTierBadge(st.Nodes, state.NodeTierStandby, "Tier-3 Cold Standby", true)
+	default:
+		label = "Running Nodes"
+		total := max(1, st.Summary.Total)
+		msg = fmt.Sprintf("%d/%d Online", st.Summary.Online, total)
+		if st.Summary.Standby > 0 {
+			msg += fmt.Sprintf(" • %d Standby", st.Summary.Standby)
+		}
+		if st.Summary.Offline > 0 {
+			msg += fmt.Sprintf(" • %d Offline", st.Summary.Offline)
+		}
+		switch {
+		case st.Summary.Online == 0:
+			color = "red"
+		case st.Summary.Offline > 0:
+			color = "yellow"
+		case st.MainServer.MaintenanceMode:
+			color = "orange"
+		default:
+			color = "brightgreen"
+		}
+	}
+
+	return map[string]any{
+		"schemaVersion": 1,
+		"label":         label,
+		"message":       msg,
+		"color":         color,
+		"cacheSeconds":  60,
+	}
+}
+
+func summarizeTierBadge(nodes []web.PublicNodeSummary, tier, label string, standbyMode bool) (string, string, string) {
+	total, online, standby, offline, botsReady := 0, 0, 0, 0, 0
+	for _, n := range nodes {
+		if n.Tier != tier {
+			continue
+		}
+		total++
+		botsReady += n.BotsReady
+		switch n.Status {
+		case "online":
+			online++
+		case "standby":
+			standby++
+		default:
+			offline++
+		}
+	}
+	if total == 0 {
+		return label, "Not Configured", "lightgrey"
+	}
+	if standbyMode {
+		switch {
+		case online > 0:
+			return label, fmt.Sprintf("%d Active • %d Standby (%d Bots)", online, standby, botsReady), "orange"
+		case standby > 0:
+			return label, fmt.Sprintf("%d/%d Warm Standby", standby, total), "blue"
+		default:
+			return label, fmt.Sprintf("%d/%d Offline", offline, total), "red"
+		}
+	}
+	msg := fmt.Sprintf("%d/%d Online (%d Bots)", online, total, botsReady)
+	color := "brightgreen"
+	if online == 0 {
+		color = "red"
+	} else if offline > 0 {
+		color = "yellow"
+	}
+	return label, msg, color
 }
 
 func (s *Server) handlePublicUpdates(w http.ResponseWriter, r *http.Request) {
-	stats, items, healthyBots, clusterNodes := s.gatherPublicSnapshot(r.Context(), r)
+	stats, items, clusterStatus := s.gatherPublicSnapshot(r.Context(), r)
 	if items == nil {
 		items = []web.PublicIndexItem{}
 	}
 	w.Header().Set("Cache-Control", "public, max-age=15")
 	writeJSON(w, http.StatusOK, map[string]any{
-		"movies":        stats.Movies,
-		"series":        stats.Series,
-		"total_titles":  stats.TotalTitles,
-		"indexed_files": stats.IndexedFiles,
-		"healthy_bots":  healthyBots,
-		"cluster_nodes": clusterNodes,
-		"updates":       items,
+		"movies":         stats.Movies,
+		"series":         stats.Series,
+		"total_titles":   stats.TotalTitles,
+		"indexed_files":  stats.IndexedFiles,
+		"healthy_bots":   clusterStatus.Summary.HealthyBots,
+		"cluster_nodes":  clusterStatus.Summary.Online,
+		"cluster_status": clusterStatus,
+		"updates":        items,
 	})
 }
 

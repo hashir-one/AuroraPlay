@@ -369,10 +369,12 @@ func (s *Server) handleDownloadsPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ready, statusTxt, origin, botUser, tgURL := s.buildPublicBrandingAndBot(r)
+	clusterStatus := s.buildPublicClusterStatus(time.Now().UTC())
+	statusWithNodes := fmt.Sprintf("%s • %d/%d Nodes", statusTxt, clusterStatus.Summary.Online, max(1, clusterStatus.Summary.Total))
 	dl := s.resolvePublicClientDownloads()
 	pageHTML := web.RenderDownloadsHTML(web.DownloadsViewData{
 		BrandName:             s.cfg.GetBrandName(),
-		StatusText:            statusTxt,
+		StatusText:            statusWithNodes,
 		IsOnline:              ready,
 		MaintenanceMode:       s.cfg.IsMaintenanceMode(),
 		ServerOrigin:          origin,

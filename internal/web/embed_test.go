@@ -432,3 +432,61 @@ func TestBrandIconAssetsAndUnifiedPrismBranding(t *testing.T) {
 		}
 	}
 }
+
+func TestRenderHomeHTMLClusterStatusCardsAndNoPlaceholderLeak(t *testing.T) {
+	status := &PublicClusterStatus{
+		MainServer: PublicMainServerStatus{
+			Status:      "online",
+			Label:       `Cluster <script>Online`,
+			Ready:       true,
+			UptimeHuman: "2d 5h",
+		},
+		Summary: PublicClusterCounts{
+			Online:      2,
+			Running:     2,
+			Total:       3,
+			Standby:     1,
+			HealthyBots: 6,
+			TotalBots:   6,
+		},
+		Nodes: []PublicNodeSummary{
+			{ID: "coordinator", Name: "Main Coordinator", Tier: "coordinator", TierLabel: "Main Server", Status: "online", StatusLabel: "Online", Healthy: true, BotsReady: 1, BotsTotal: 1, CapacityPct: 10, LoadState: "optimal"},
+			{ID: "tier1-1", Name: "Tier-1 Stream #1", Tier: "stream_app", TierLabel: "Tier-1 App", Status: "online", StatusLabel: "Online", Healthy: true, BotsReady: 5, BotsTotal: 5, CapacityPct: 24, LoadState: "optimal"},
+			{ID: "tier3-1", Name: "Tier-3 Standby #1", Tier: "standby", TierLabel: "Tier-3 Standby", Status: "standby", StatusLabel: "Warm Standby", Healthy: false, BotsReady: 0, BotsTotal: 0, LoadState: "standby"},
+		},
+	}
+
+	rendered := RenderHomeHTML(HomeViewData{
+		BrandName:     "AuroraPlay",
+		StatusText:    "Cluster Online",
+		IsOnline:      true,
+		HealthyBots:   6,
+		ClusterNodes:  2,
+		ClusterStatus: status,
+		Year:          "2026",
+	})
+
+	for _, want := range []string{
+		`id="clusterNodeGrid"`,
+		`id="spotNodesLink"`,
+		`2/3 Nodes Online • 1 Standby`,
+		`Up 2d 5h`,
+		`Main Coordinator`,
+		`Tier-1 Stream #1`,
+		`Tier-3 Standby #1`,
+		`Warm Standby`,
+		`5/5 bots`,
+	} {
+		if !strings.Contains(rendered, want) {
+			t.Fatalf("expected %q in rendered home HTML", want)
+		}
+	}
+	if strings.Contains(rendered, `<script>Online`) {
+		t.Fatalf("unescaped cluster label leaked into HTML")
+	}
+	for _, placeholder := range []string{"__STAT_ONLINE_NODES__", "__STAT_TOTAL_NODES__", "__INITIAL_CLUSTER_NODES_HTML__", "__JS_INITIAL_CLUSTER_STATUS__"} {
+		if strings.Contains(rendered, placeholder) {
+			t.Fatalf("unreplaced home cluster placeholder %s", placeholder)
+		}
+	}
+}

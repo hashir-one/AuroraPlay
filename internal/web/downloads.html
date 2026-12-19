@@ -138,6 +138,7 @@
     .icon-btn svg { width: 16px; height: 16px; }
     .pulse-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); box-shadow: 0 0 8px var(--ok); }
     .pulse-dot.warn { background: var(--warn); box-shadow: 0 0 8px var(--warn); }
+    .pulse-dot.offline { background: #ef4444; box-shadow: 0 0 8px rgba(239, 68, 68, 0.7); }
 
     .hero-head { padding: 38px 0 24px; }
     .kicker {
@@ -309,10 +310,10 @@
         </nav>
 
         <div class="top-right">
-          <span class="glass-pill hide-sm">
-            <span class="pulse-dot __STATUS_DOT_CLASS__"></span>
-            <span>__STATUS_TEXT__</span>
-          </span>
+          <a href="/#system" class="glass-pill hide-sm" title="View Live Cluster Status">
+            <span class="pulse-dot __STATUS_DOT_CLASS__" id="dlStatusDot"></span>
+            <span id="dlStatusText">__STATUS_TEXT__</span>
+          </a>
           <button type="button" class="icon-btn" id="themeToggleBtn" aria-label="Toggle Light/Dark theme" title="Switch Smoked Obsidian / Frosted Pearl Glass">
             <svg id="themeIcon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
           </button>
@@ -425,7 +426,7 @@
 
     <footer>
       <div class="container foot-inner">
-        <span>&copy; __YEAR__ __BRAND__ — Official Client Releases</span>
+        <span>&copy; __YEAR__ __BRAND__ &mdash; Built by <a href="https://hxdev.in" target="_blank" rel="noopener" style="color:var(--gold-bright);font-weight:650;">hxdev.in</a></span>
         <span>SHA-256 verified installers &bull; <span class="code-inline">/download/auroraplay-setup.exe</span> &bull; <span class="code-inline">/download/auroraplay.apk</span></span>
       </div>
     </footer>
@@ -480,6 +481,14 @@
       bindCopy('copyServerBtn', __JS_SERVER_ORIGIN__, 'Copied: ' + __JS_SERVER_ORIGIN__);
       bindCopy('copyShaBtn', __JS_APK_SHA256__, 'Copied Android APK SHA-256 checksum');
       bindCopy('copyWinShaBtn', __JS_DESKTOP_SHA256__, 'Copied Windows Desktop SHA-256 checksum');
+
+      fetch('/api/public/status').then((r) => (r.ok ? r.json() : null)).then((st) => {
+        if (!st || !st.main_server || !st.summary) return;
+        const txt = document.getElementById('dlStatusText');
+        const dot = document.getElementById('dlStatusDot');
+        if (txt) txt.textContent = `${st.main_server.label || 'Online'} • ${st.summary.online}/${Math.max(1, st.summary.total)} Nodes`;
+        if (dot) dot.className = st.main_server.status === 'maintenance' ? 'pulse-dot warn' : (st.main_server.status === 'starting' ? 'pulse-dot offline' : 'pulse-dot');
+      }).catch(() => {});
     })();
   </script>
 </body>

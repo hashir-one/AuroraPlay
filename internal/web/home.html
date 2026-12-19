@@ -334,6 +334,18 @@
       box-shadow: 0 0 0 0 rgba(245, 158, 11, 0.65);
     }
 
+    .pulse-dot.standby {
+      background: #38bdf8;
+      box-shadow: 0 0 0 0 rgba(56, 189, 248, 0.55);
+      animation: none;
+    }
+
+    .pulse-dot.offline {
+      background: #ef4444;
+      box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.55);
+      animation: none;
+    }
+
     @keyframes livePulse {
       0% {
         box-shadow: 0 0 0 0 rgba(34, 197, 94, 0.65);
@@ -1226,6 +1238,51 @@
       text-overflow: ellipsis;
     }
 
+    .cluster-foot-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+      padding: 11px 15px;
+      border-top: 1px solid var(--border-soft);
+      background: rgba(255, 255, 255, 0.16);
+      font-size: 0.76rem;
+      color: var(--text-soft);
+    }
+
+    [data-theme="dark"] .cluster-foot-bar {
+      background: rgba(0, 0, 0, 0.24);
+    }
+
+    .cluster-foot-main {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .cluster-uptime-chip {
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: var(--glass);
+      border: 1px solid var(--border-soft);
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 0.69rem;
+      color: var(--muted);
+    }
+
+    .cluster-foot-nodes {
+      font-weight: 700;
+      color: var(--gold-bright);
+      white-space: nowrap;
+      transition: opacity 0.16s ease;
+    }
+
+    .cluster-foot-nodes:hover {
+      opacity: 0.82;
+    }
+
     /* Live Index Updates Showcase */
     .updates-sec {
       padding: 18px 0 34px;
@@ -1654,6 +1711,139 @@
       font-size: 0.85rem;
       color: var(--muted);
       line-height: 1.56;
+    }
+
+    .cluster-status-panel {
+      margin-top: 16px;
+      padding: 20px 22px;
+    }
+
+    .cluster-panel-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 14px;
+      margin-bottom: 16px;
+    }
+
+    .cluster-summary-pills {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    .cluster-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      padding: 6px 11px;
+      border-radius: 999px;
+      background: var(--glass);
+      border: 1px solid var(--border);
+      font-size: 0.77rem;
+      font-weight: 650;
+      color: var(--text-soft);
+    }
+
+    .cluster-pill strong {
+      color: var(--gold-bright);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .cluster-pill-sub {
+      color: var(--muted);
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 0.71rem;
+    }
+
+    .cluster-node-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 10px;
+    }
+
+    .cluster-node-card {
+      padding: 12px 14px;
+      border-radius: 13px;
+      background: var(--glass);
+      border: 1px solid var(--border-soft);
+      transition: border-color 0.18s ease, transform 0.18s ease;
+    }
+
+    .cluster-node-card:hover {
+      border-color: var(--border-gold);
+      transform: translateY(-1px);
+    }
+
+    .cluster-node-card.is-offline {
+      border-color: rgba(239, 68, 68, 0.34);
+    }
+
+    .cluster-node-card.is-standby {
+      border-color: rgba(56, 189, 248, 0.30);
+    }
+
+    .cluster-node-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 6px;
+    }
+
+    .cluster-node-name {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 0.86rem;
+      font-weight: 740;
+      color: var(--text);
+      min-width: 0;
+    }
+
+    .cluster-tier-pill {
+      padding: 2px 7px;
+      border-radius: 999px;
+      font-size: 0.68rem;
+      font-weight: 700;
+      letter-spacing: 0.03em;
+      color: var(--muted);
+      background: var(--glass-strong);
+      border: 1px solid var(--border-soft);
+      white-space: nowrap;
+    }
+
+    .cluster-node-meta {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 6px 10px;
+      font-size: 0.74rem;
+      color: var(--muted);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .cluster-state-txt {
+      font-weight: 700;
+      color: var(--ok);
+    }
+
+    .cluster-state-txt.standby {
+      color: #0284c7;
+    }
+
+    [data-theme="dark"] .cluster-state-txt.standby {
+      color: #38bdf8;
+    }
+
+    .cluster-state-txt.warn {
+      color: var(--warn);
+    }
+
+    .cluster-state-txt.offline {
+      color: #ef4444;
     }
 
     .code-inline {
@@ -2374,15 +2564,16 @@
         <nav class="top-nav" aria-label="Primary">
           <a href="#search-box">Search Library</a>
           <a href="#updates">Latest Index</a>
+          <a href="#system">Node Status</a>
           <a href="#bot-guide">Telegram Bot</a>
           <a href="/downloads">Downloads</a>
           <a href="/music/">Aurora Music</a>
         </nav>
         <div class="top-right">
-          <span class="glass-pill hide-sm">
-            <span class="pulse-dot __STATUS_DOT_CLASS__"></span>
-            <span id="hdrStatusText">__STATUS_TEXT__</span>
-          </span>
+          <a href="#system" class="glass-pill hide-sm" title="View Main Server &amp; Running Nodes Health">
+            <span class="pulse-dot __STATUS_DOT_CLASS__" id="hdrStatusDot"></span>
+            <span id="hdrStatusText">__STATUS_TEXT__ &bull; __STAT_ONLINE_NODES__/__STAT_TOTAL_NODES__ Nodes</span>
+          </a>
           <button type="button" class="glass-pill icon-toggle" id="themeToggleBtn"
             title="Switch Smoked Obsidian / Frosted Pearl Glass" aria-label="Toggle Glass Theme">
             <svg id="themeIcon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -2401,8 +2592,8 @@
         <div class="hero-grid">
           <div class="hero-left">
             <div class="kicker-line hero-kicker">
-              <span class="pulse-dot __STATUS_DOT_CLASS__"></span>
-              <span>__BRAND__ CLUSTER &bull; __STAT_BOTS__ ACTIVE WORKERS</span>
+              <span class="pulse-dot __STATUS_DOT_CLASS__" id="heroKickerDot"></span>
+              <span>__BRAND__ CLUSTER &bull; <span id="heroKickerLive">__STAT_STATUS_SHORT__ &bull; __STAT_ONLINE_NODES__/__STAT_TOTAL_NODES__ NODES &bull; __STAT_BOTS__ WORKERS</span></span>
             </div>
             <h1 class="hero-title">Private Streaming, <span class="hero-accent">Zero Compromise.</span></h1>
             <p class="hero-desc hero-copy">
@@ -2472,6 +2663,14 @@
                   <div class="tele-val gold" data-count="__STAT_BOTS__">__STAT_BOTS__</div>
                   <div class="tele-lbl">Cluster Workers</div>
                 </div>
+              </div>
+              <div class="cluster-foot-bar">
+                <span class="cluster-foot-main">
+                  <span class="pulse-dot __STATUS_DOT_CLASS__" id="spotMainDot"></span>
+                  <span>Main Server: <strong id="spotMainStatus">__STATUS_TEXT__</strong></span>
+                  <span class="cluster-uptime-chip" id="spotMainUptime">__MAIN_UPTIME_LABEL__</span>
+                </span>
+                <a href="#system" class="cluster-foot-nodes" id="spotNodesLink">__CLUSTER_NODES_BADGE_TEXT__ &rarr;</a>
               </div>
             </div>
           </div>
@@ -2556,7 +2755,7 @@
           </div>
           <div class="spec-col">
             <div class="spec-kicker">02 // Delivery Cluster</div>
-            <h3>__STAT_BOTS__ Workers &bull; __STAT_NODES__ Nodes</h3>
+            <h3>__STAT_BOTS__ Workers &bull; <span id="specClusterCount">__STAT_ONLINE_NODES__/__STAT_TOTAL_NODES__ Nodes Online</span></h3>
             <p>Parallel MTProto HTTP byte-range prefetching with automatic 307 worker offloading and zero-upload APK
               caching directly through Telegram.</p>
           </div>
@@ -2569,12 +2768,37 @@
               to your library.</p>
           </div>
         </div>
+        <div class="glass-panel cluster-status-panel" aria-live="polite">
+          <div class="cluster-panel-head">
+            <div>
+              <div class="spec-kicker">Live Server &amp; Node Fleet</div>
+              <h3 style="margin:0;font-size:1.08rem;">Main Server &amp; Running Nodes</h3>
+            </div>
+            <div class="cluster-summary-pills">
+              <span class="cluster-pill">
+                <span class="pulse-dot __STATUS_DOT_CLASS__" id="panelMainDot"></span>
+                <span id="panelMainLabel">Main: __STATUS_TEXT__</span>
+                <span class="cluster-pill-sub" id="panelMainUptime">__MAIN_UPTIME_LABEL__</span>
+              </span>
+              <span class="cluster-pill"><strong id="panelNodesRatio">__STAT_ONLINE_NODES__/__STAT_TOTAL_NODES__</strong> Running Nodes</span>
+              <span class="cluster-pill"><strong id="panelStandbyCount">__STAT_STANDBY_NODES__</strong> Standby</span>
+              <span class="cluster-pill"><strong id="panelBotsCount">__STAT_BOTS__</strong> Bots Ready</span>
+              <button type="button" class="filter-pill refresh-btn" id="refreshClusterBtn" title="Refresh live server and node status" aria-label="Refresh cluster status">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+                  <polyline points="23 4 23 10 17 10" />
+                  <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10" />
+                </svg>
+              </button>
+            </div>
+          </div>
+          <div class="cluster-node-grid" id="clusterNodeGrid">__INITIAL_CLUSTER_NODES_HTML__</div>
+        </div>
       </section>
     </main>
 
     <footer>
       <div class="container footer-inner">
-        <span>&copy; __YEAR__ __BRAND__ — Private Media Streaming System</span>
+        <span>&copy; __YEAR__ __BRAND__ &mdash; Built by <a href="https://hxdev.in" target="_blank" rel="noopener" style="color:var(--gold-bright);font-weight:650;text-decoration:none;">hxdev.in</a></span>
         <span>Telegram Bot: Search by name &bull; Send files to auto-add &bull; <span
             class="code-inline">/app</span></span>
       </div>
@@ -3056,6 +3280,140 @@
         });
       });
 
+      const initialClusterStatus = __JS_INITIAL_CLUSTER_STATUS__;
+      const refreshClusterBtn = document.getElementById('refreshClusterBtn');
+
+      function dotClassForNodeStatus(stName) {
+        if (stName === 'standby') return 'standby';
+        if (stName === 'maintenance') return 'warn';
+        if (stName === 'offline' || stName === 'starting') return 'offline';
+        return '';
+      }
+
+      function applyClusterStatus(st) {
+        if (!st || !st.main_server || !st.summary) return;
+        const ms = st.main_server;
+        const sum = st.summary;
+        const online = Number(sum.online || 0);
+        const total = Math.max(1, Number(sum.total || 1));
+        const standby = Number(sum.standby || 0);
+        const offline = Number(sum.offline || 0);
+        const bots = Number(sum.healthy_bots || 0);
+        const mainDotCls = dotClassForNodeStatus(ms.status || 'online');
+        const dotFull = mainDotCls ? 'pulse-dot ' + mainDotCls : 'pulse-dot';
+        const mainLbl = ms.label || 'Cluster Online';
+        const upTxt = ms.uptime_human ? ('Up ' + ms.uptime_human) : 'Live';
+
+        let nodeSummary = `${online}/${total} Nodes Online`;
+        if (standby > 0 && offline > 0) nodeSummary += ` • ${standby} Standby • ${offline} Offline`;
+        else if (standby > 0) nodeSummary += ` • ${standby} Standby`;
+        else if (offline > 0) nodeSummary += ` • ${offline} Offline`;
+
+        const hdrDot = document.getElementById('hdrStatusDot');
+        const hdrTxt = document.getElementById('hdrStatusText');
+        if (hdrDot) hdrDot.className = dotFull;
+        if (hdrTxt) hdrTxt.textContent = `${mainLbl} • ${online}/${total} Nodes`;
+
+        const hkDot = document.getElementById('heroKickerDot');
+        const hkLive = document.getElementById('heroKickerLive');
+        if (hkDot) hkDot.className = dotFull;
+        if (hkLive) hkLive.textContent = `${String(ms.status || 'online').toUpperCase()} • ${online}/${total} NODES • ${bots} WORKERS`;
+
+        const smDot = document.getElementById('spotMainDot');
+        const smSt = document.getElementById('spotMainStatus');
+        const smUp = document.getElementById('spotMainUptime');
+        const snLink = document.getElementById('spotNodesLink');
+        if (smDot) smDot.className = dotFull;
+        if (smSt) smSt.textContent = mainLbl;
+        if (smUp) smUp.textContent = upTxt;
+        if (snLink) snLink.textContent = `${nodeSummary} →`;
+
+        const specCount = document.getElementById('specClusterCount');
+        const pmDot = document.getElementById('panelMainDot');
+        const pmLbl = document.getElementById('panelMainLabel');
+        const pmUp = document.getElementById('panelMainUptime');
+        const pnRatio = document.getElementById('panelNodesRatio');
+        const psCnt = document.getElementById('panelStandbyCount');
+        const pbCnt = document.getElementById('panelBotsCount');
+        if (specCount) specCount.textContent = `${online}/${total} Nodes Online`;
+        if (pmDot) pmDot.className = dotFull;
+        if (pmLbl) pmLbl.textContent = `Main: ${mainLbl}`;
+        if (pmUp) pmUp.textContent = upTxt;
+        if (pnRatio) pnRatio.textContent = `${online}/${total}`;
+        if (psCnt) psCnt.textContent = String(standby);
+        if (pbCnt) pbCnt.textContent = String(bots);
+
+        const grid = document.getElementById('clusterNodeGrid');
+        if (grid && Array.isArray(st.nodes)) {
+          grid.replaceChildren();
+          st.nodes.forEach((n) => {
+            const stName = n.status || 'online';
+            const clsSuffix = dotClassForNodeStatus(stName);
+            const card = document.createElement('div');
+            card.className = `cluster-node-card is-${stName}`;
+            if (n.id) card.setAttribute('data-node-id', n.id);
+
+            const top = document.createElement('div');
+            top.className = 'cluster-node-top';
+            const nameWrap = document.createElement('span');
+            nameWrap.className = 'cluster-node-name';
+            const dot = document.createElement('span');
+            dot.className = clsSuffix ? `pulse-dot ${clsSuffix}` : 'pulse-dot';
+            const nameSpan = document.createElement('span');
+            nameSpan.textContent = n.name || 'Node';
+            nameWrap.append(dot, nameSpan);
+
+            const tierPill = document.createElement('span');
+            tierPill.className = 'cluster-tier-pill';
+            tierPill.textContent = n.tier_label || 'Cluster';
+            top.append(nameWrap, tierPill);
+
+            const meta = document.createElement('div');
+            meta.className = 'cluster-node-meta';
+            const stateSpan = document.createElement('span');
+            stateSpan.className = clsSuffix ? `cluster-state-txt ${clsSuffix}` : 'cluster-state-txt';
+            stateSpan.textContent = n.status_label || 'Online';
+
+            const botsSpan = document.createElement('span');
+            const bReady = Number(n.bots_ready || 0);
+            const bTotal = Number(n.bots_total || 0);
+            botsSpan.textContent = (stName === 'standby' && bTotal === 0) ? '0 standby bots' : `${bReady}/${bTotal} bots`;
+
+            const loadSpan = document.createElement('span');
+            const ls = String(n.load_state || 'optimal');
+            const lsLabel = ls.charAt(0).toUpperCase() + ls.slice(1);
+            if (stName === 'online') loadSpan.textContent = `${lsLabel} • ${Number(n.capacity_pct || 0)}% load`;
+            else if (stName === 'standby') loadSpan.textContent = 'Burst ready';
+            else if (stName === 'offline') loadSpan.textContent = 'Unreachable';
+            else if (stName === 'maintenance') loadSpan.textContent = 'Traffic paused';
+            else loadSpan.textContent = lsLabel;
+
+            meta.append(stateSpan, botsSpan, loadSpan);
+            card.append(top, meta);
+            grid.appendChild(card);
+          });
+        }
+      }
+
+      async function fetchClusterStatus(manual) {
+        if (refreshClusterBtn && manual) refreshClusterBtn.classList.add('spinning');
+        try {
+          const res = await fetch('/api/public/status');
+          if (!res.ok) return;
+          const st = await res.json();
+          applyClusterStatus(st);
+          const cells = document.querySelectorAll('.tele-val');
+          if (cells.length >= 4 && st.summary && typeof st.summary.healthy_bots === 'number') {
+            cells[3].textContent = Number(st.summary.healthy_bots).toLocaleString();
+          }
+        } catch (_) {
+        } finally {
+          if (refreshClusterBtn && manual) setTimeout(() => refreshClusterBtn.classList.remove('spinning'), 350);
+        }
+      }
+
+      if (refreshClusterBtn) refreshClusterBtn.addEventListener('click', () => fetchClusterStatus(true));
+
       async function fetchLiveUpdates(manual) {
         if (refreshBtn && manual) refreshBtn.classList.add('spinning');
         try {
@@ -3078,6 +3436,7 @@
             cells[2].textContent = Number(d.indexed_files).toLocaleString();
             cells[3].textContent = Number(d.healthy_bots).toLocaleString();
           }
+          if (d.cluster_status) applyClusterStatus(d.cluster_status);
         } catch (_) {
         } finally {
           if (refreshBtn && manual) setTimeout(() => refreshBtn.classList.remove('spinning'), 350);
@@ -3085,6 +3444,7 @@
       }
 
       if (refreshBtn) refreshBtn.addEventListener('click', () => fetchLiveUpdates(true));
+      if (initialClusterStatus) applyClusterStatus(initialClusterStatus);
 
       // Glossy Cursor Specular Highlight & Desktop 3D Parallax on Glass Panels
       const canHover = window.matchMedia && window.matchMedia('(hover: hover) and (pointer: fine)').matches;
@@ -3236,7 +3596,13 @@
         searchInput.value = initQ;
         runCatalogSearch(initQ, false);
       }
-      setInterval(() => { if (!activeSearchQuery) fetchLiveUpdates(false); }, 30000);
+      setInterval(() => {
+        if (!activeSearchQuery) {
+          fetchLiveUpdates(false);
+        } else {
+          fetchClusterStatus(false);
+        }
+      }, 30000);
     })();
   </script>
 </body>

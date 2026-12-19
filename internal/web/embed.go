@@ -246,6 +246,58 @@ type TitleViewData struct {
 	Year               string
 }
 
+// PublicMainServerStatus holds non-sensitive health and uptime telemetry for the Main Coordinator.
+type PublicMainServerStatus struct {
+	Status          string `json:"status"`
+	Label           string `json:"label"`
+	Ready           bool   `json:"ready"`
+	MaintenanceMode bool   `json:"maintenance_mode"`
+	UptimeSec       int64  `json:"uptime_sec"`
+	UptimeHuman     string `json:"uptime_human,omitempty"`
+	RoutingMode     string `json:"routing_mode,omitempty"`
+	ActiveStreams   int64  `json:"active_streams"`
+	BotsReady       int    `json:"bots_ready"`
+	BotsTotal       int    `json:"bots_total"`
+}
+
+// PublicNodeSummary describes one anonymized coordinator or worker node without leaking hostnames or IPs.
+type PublicNodeSummary struct {
+	ID            string `json:"id"`
+	Name          string `json:"name"`
+	Tier          string `json:"tier"`
+	TierLabel     string `json:"tier_label"`
+	Status        string `json:"status"`
+	StatusLabel   string `json:"status_label"`
+	Healthy       bool   `json:"healthy"`
+	BotsReady     int    `json:"bots_ready"`
+	BotsTotal     int    `json:"bots_total"`
+	ActiveStreams int64  `json:"active_streams"`
+	CapacityPct   int    `json:"capacity_pct"`
+	LoadState     string `json:"load_state"`
+	ElasticState  string `json:"elastic_state,omitempty"`
+}
+
+// PublicClusterCounts summarizes aggregate running, standby, offline, and bot worker counts.
+type PublicClusterCounts struct {
+	Online       int `json:"online"`
+	Running      int `json:"running"`
+	Total        int `json:"total"`
+	RemoteOnline int `json:"remote_online"`
+	RemoteTotal  int `json:"remote_total"`
+	Standby      int `json:"standby"`
+	Offline      int `json:"offline"`
+	HealthyBots  int `json:"healthy_bots"`
+	TotalBots    int `json:"total_bots"`
+}
+
+// PublicClusterStatus provides sanitized live infrastructure telemetry for public status endpoints and web views.
+type PublicClusterStatus struct {
+	GeneratedAt string                 `json:"generated_at"`
+	MainServer  PublicMainServerStatus `json:"main_server"`
+	Summary     PublicClusterCounts    `json:"summary"`
+	Nodes       []PublicNodeSummary    `json:"nodes"`
+}
+
 // HomeViewData holds sanitized values rendered into GET / on AuroraPlay.
 type HomeViewData struct {
 	BrandName           string
@@ -273,6 +325,7 @@ type HomeViewData struct {
 	RawFiles            int64
 	HealthyBots         int
 	ClusterNodes        int
+	ClusterStatus       *PublicClusterStatus
 	Year                string
 	Updates             []PublicIndexItem
 }
@@ -324,6 +377,26 @@ func RenderHomeHTML(d HomeViewData) string {
 	if nodes < 1 {
 		nodes = 1
 	}
+	clusterStatus := resolveEffectiveClusterStatus(d, safeStatus, bots, nodes)
+	if clusterStatus.Summary.HealthyBots > 0 || d.ClusterStatus != nil {
+		bots = clusterStatus.Summary.HealthyBots
+	}
+	onlineNodes := clusterStatus.Summary.Online
+	totalNodes := clusterStatus.Summary.Total
+	standbyNodes := clusterStatus.Summary.Standby
+	offlineNodes := clusterStatus.Summary.Offline
+	nodeSummaryText := formatClusterNodeSummary(clusterStatus.Summary)
+	mainUptimeLabel := strings.TrimSpace(clusterStatus.MainServer.UptimeHuman)
+	if mainUptimeLabel == "" {
+		mainUptimeLabel = "Live"
+	} else {
+		mainUptimeLabel = "Up " + mainUptimeLabel
+	}
+	shortMainStatus := strings.ToUpper(strings.TrimSpace(clusterStatus.MainServer.Status))
+	if shortMainStatus == "" {
+		shortMainStatus = "ONLINE"
+	}
+	clusterCardsHTML := renderClusterNodesHTML(clusterStatus.Nodes)
 
 	dlSmallIcon := `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>`
 	tgIcon := `<svg viewBox="0 0 24 24" fill="currentColor"><path d="M21.94 3.46a1.1 1.1 0 0 0-1.15-.16L2.46 10.67a1.08 1.08 0 0 0 .06 2.02l4.7 1.56 1.8 5.75a1.05 1.05 0 0 0 1.76.43l2.63-2.6 4.74 3.5a1.1 1.1 0 0 0 1.73-.66l2.6-16.1a1.1 1.1 0 0 0-.54-1.11zM9.2 13.73l8.67-5.58-6.98 6.64-.31 3.1-1.38-4.16z"/></svg>`
@@ -463,12 +536,16 @@ func RenderHomeHTML(d HomeViewData) string {
 		updatesSlice = []PublicIndexItem{}
 	}
 	jsUpdates, _ := json.Marshal(updatesSlice)
+	jsClusterStatus, _ := json.Marshal(clusterStatus)
 
 	replacer := strings.NewReplacer(
 		"__TITLE_BRAND__", safeBrand,
 		"__BRAND__", safeBrand,
 		"__STATUS_DOT_CLASS__", dotClass,
 		"__STATUS_TEXT__", safeStatus,
+		"__STAT_STATUS_SHORT__", html.EscapeString(shortMainStatus),
+		"__MAIN_UPTIME_LABEL__", html.EscapeString(mainUptimeLabel),
+		"__CLUSTER_NODES_BADGE_TEXT__", html.EscapeString(nodeSummaryText),
 		"__HEADER_DL_BTN__", headerDLBtn,
 		"__HERO_CTAS_HTML__", heroAppsBtn+heroTGBtn,
 		"__HERO_APPS_CHIP__", heroAppsChip,
@@ -486,14 +563,171 @@ func RenderHomeHTML(d HomeViewData) string {
 		"__RAW_SERIES__", fmt.Sprintf("%d", d.RawSeries),
 		"__RAW_FILES__", fmt.Sprintf("%d", d.RawFiles),
 		"__STAT_BOTS__", strconvItoa(bots),
-		"__STAT_NODES__", strconvItoa(nodes),
+		"__STAT_NODES__", strconvItoa(onlineNodes),
+		"__STAT_ONLINE_NODES__", strconvItoa(onlineNodes),
+		"__STAT_TOTAL_NODES__", strconvItoa(totalNodes),
+		"__STAT_STANDBY_NODES__", strconvItoa(standbyNodes),
+		"__STAT_OFFLINE_NODES__", strconvItoa(offlineNodes),
+		"__INITIAL_CLUSTER_NODES_HTML__", clusterCardsHTML,
 		"__INITIAL_UPDATES_CARDS__", cardsSB.String(),
 		"__INITIAL_FEED_ROWS__", rowsSB.String(),
 		"__YEAR__", year,
 		"__JS_SERVER_ORIGIN__", string(jsOrigin),
 		"__JS_INITIAL_UPDATES__", string(jsUpdates),
+		"__JS_INITIAL_CLUSTER_STATUS__", string(jsClusterStatus),
 	)
 	return replacer.Replace(homeTemplateHTML)
+}
+
+func resolveEffectiveClusterStatus(d HomeViewData, safeStatus string, bots, nodes int) PublicClusterStatus {
+	if d.ClusterStatus != nil {
+		st := *d.ClusterStatus
+		if st.Summary.Total < len(st.Nodes) {
+			st.Summary.Total = len(st.Nodes)
+		}
+		if st.Summary.Total < 1 {
+			st.Summary.Total = 1
+		}
+		if st.MainServer.Label == "" {
+			st.MainServer.Label = safeStatus
+		}
+		if st.MainServer.Status == "" {
+			st.MainServer.Status = "online"
+		}
+		if st.Nodes == nil {
+			st.Nodes = []PublicNodeSummary{}
+		}
+		return st
+	}
+	mainStatus := "online"
+	mainLabel := "Online"
+	if d.MaintenanceMode {
+		mainStatus = "maintenance"
+		mainLabel = "Maintenance"
+	} else if !d.IsOnline {
+		mainStatus = "starting"
+		mainLabel = "Starting"
+	}
+	nodeList := make([]PublicNodeSummary, 0, nodes)
+	nodeList = append(nodeList, PublicNodeSummary{
+		ID:          "coordinator",
+		Name:        "Main Coordinator",
+		Tier:        "coordinator",
+		TierLabel:   "Main Server",
+		Status:      mainStatus,
+		StatusLabel: mainLabel,
+		Healthy:     d.IsOnline && !d.MaintenanceMode,
+		LoadState:   mainStatus,
+	})
+	for i := 1; i < nodes; i++ {
+		nodeList = append(nodeList, PublicNodeSummary{
+			ID:          fmt.Sprintf("worker-%d", i),
+			Name:        fmt.Sprintf("Delivery Node #%d", i),
+			Tier:        "hybrid",
+			TierLabel:   "Worker Node",
+			Status:      "online",
+			StatusLabel: "Online",
+			Healthy:     true,
+			LoadState:   "optimal",
+		})
+	}
+	online := 0
+	if d.IsOnline {
+		online = nodes
+	} else if nodes > 1 {
+		online = nodes - 1
+	}
+	return PublicClusterStatus{
+		MainServer: PublicMainServerStatus{
+			Status:          mainStatus,
+			Label:           safeStatus,
+			Ready:           d.IsOnline,
+			MaintenanceMode: d.MaintenanceMode,
+			BotsReady:       bots,
+			BotsTotal:       bots,
+		},
+		Summary: PublicClusterCounts{
+			Online:       online,
+			Running:      online,
+			Total:        nodes,
+			RemoteOnline: max(0, nodes-1),
+			RemoteTotal:  max(0, nodes-1),
+			HealthyBots:  bots,
+			TotalBots:    bots,
+		},
+		Nodes: nodeList,
+	}
+}
+
+func formatClusterNodeSummary(c PublicClusterCounts) string {
+	base := fmt.Sprintf("%d/%d Nodes Online", c.Online, max(1, c.Total))
+	if c.Standby > 0 && c.Offline > 0 {
+		return fmt.Sprintf("%s • %d Standby • %d Offline", base, c.Standby, c.Offline)
+	}
+	if c.Standby > 0 {
+		return fmt.Sprintf("%s • %d Standby", base, c.Standby)
+	}
+	if c.Offline > 0 {
+		return fmt.Sprintf("%s • %d Offline", base, c.Offline)
+	}
+	return base
+}
+
+func clusterDotClassForStatus(status string) string {
+	switch status {
+	case "standby":
+		return "standby"
+	case "maintenance":
+		return "warn"
+	case "offline", "starting":
+		return "offline"
+	default:
+		return ""
+	}
+}
+
+func renderClusterNodesHTML(nodes []PublicNodeSummary) string {
+	if len(nodes) == 0 {
+		return `<div class="cluster-node-card is-online"><div class="cluster-node-top"><span class="cluster-node-name"><span class="pulse-dot"></span><span>Main Coordinator</span></span><span class="cluster-tier-pill">Main Server</span></div><div class="cluster-node-meta"><span class="cluster-state-txt">Online</span><span>Cluster synced</span></div></div>`
+	}
+	var sb strings.Builder
+	for _, n := range nodes {
+		dotCls := clusterDotClassForStatus(n.Status)
+		dotClassAttr := "pulse-dot"
+		if dotCls != "" {
+			dotClassAttr += " " + dotCls
+		}
+		cardCls := "cluster-node-card is-" + html.EscapeString(n.Status)
+		stateCls := "cluster-state-txt"
+		if dotCls != "" {
+			stateCls += " " + dotCls
+		}
+		botsText := fmt.Sprintf("%d/%d bots", n.BotsReady, n.BotsTotal)
+		if n.Status == "standby" && n.BotsTotal == 0 {
+			botsText = "0 standby bots"
+		}
+		detailText := html.EscapeString(strings.ToUpper(n.LoadState[:min(1, len(n.LoadState))]) + n.LoadState[min(1, len(n.LoadState)):])
+		if n.Status == "online" {
+			detailText = fmt.Sprintf("%s • %d%% load", detailText, n.CapacityPct)
+		} else if n.Status == "standby" {
+			detailText = "Burst ready"
+		} else if n.Status == "offline" {
+			detailText = "Unreachable"
+		}
+		fmt.Fprintf(&sb,
+			`<div class="%s" data-node-id="%s"><div class="cluster-node-top"><span class="cluster-node-name"><span class="%s"></span><span>%s</span></span><span class="cluster-tier-pill">%s</span></div><div class="cluster-node-meta"><span class="%s">%s</span><span>%s</span><span>%s</span></div></div>`,
+			cardCls,
+			html.EscapeString(n.ID),
+			dotClassAttr,
+			html.EscapeString(n.Name),
+			html.EscapeString(n.TierLabel),
+			stateCls,
+			html.EscapeString(n.StatusLabel),
+			html.EscapeString(botsText),
+			html.EscapeString(detailText),
+		)
+	}
+	return sb.String()
 }
 
 func compactQualityBadge(label string) string {
