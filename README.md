@@ -31,14 +31,22 @@
 
 Real-time infrastructure status is published from **[play.hxdev.in/#system](https://play.hxdev.in/#system)** via sanitized public endpoints (`/api/public/status` and `/api/public/status-badge`) with all internal node hostnames, IPs, and coordinator admin paths anonymized:
 
-| Component | Live Status | What It Tracks |
-| :--- | :--- | :--- |
-| **Main Coordinator Server** | [![Main Server](https://img.shields.io/endpoint?url=https%3A%2F%2Fplay.hxdev.in%2Fapi%2Fpublic%2Fstatus-badge%3Fmetric%3Dserver)](https://play.hxdev.in/#system) | Control plane health (`Online` / `Maintenance` / `Starting`), uptime & cluster router ([play.hxdev.in](https://play.hxdev.in)) |
-| **Total Running Nodes** | [![Running Nodes](https://img.shields.io/endpoint?url=https%3A%2F%2Fplay.hxdev.in%2Fapi%2Fpublic%2Fstatus-badge%3Fmetric%3Dnodes)](https://play.hxdev.in/#system) | Live running vs standby & offline nodes across Coordinator + Tier 1–3 |
-| **Active Worker Bots** | [![Cluster Workers](https://img.shields.io/endpoint?url=https%3A%2F%2Fplay.hxdev.in%2Fapi%2Fpublic%2Fstatus-badge%3Fmetric%3Dworkers)](https://play.hxdev.in/#system) | Combined healthy MTProto bots pooled across active nodes |
-| **Tier-1 Dedicated App Nodes** | [![Tier-1 App Nodes](https://img.shields.io/endpoint?url=https%3A%2F%2Fplay.hxdev.in%2Fapi%2Fpublic%2Fstatus-badge%3Fmetric%3Dtier1)](https://play.hxdev.in/#system) | `STREAM_APP_ONLY=true` primary Android & Desktop playback nodes |
-| **Tier-2 Hybrid Workers** | [![Tier-2 Hybrid Nodes](https://img.shields.io/endpoint?url=https%3A%2F%2Fplay.hxdev.in%2Fapi%2Fpublic%2Fstatus-badge%3Fmetric%3Dtier2)](https://play.hxdev.in/#system) | Web `/watch`, `/dl/` download & idle app-overflow worker nodes |
-| **Tier-3 Cold Standby** | [![Tier-3 Cold Standby](https://img.shields.io/endpoint?url=https%3A%2F%2Fplay.hxdev.in%2Fapi%2Fpublic%2Fstatus-badge%3Fmetric%3Dtier3)](https://play.hxdev.in/#system) | Auto-warmed spillover burst containers (`MIN_ANCHOR_BOTS=0`) |
+[![Main Server](https://img.shields.io/endpoint?url=https%3A%2F%2Fplay.hxdev.in%2Fapi%2Fpublic%2Fstatus-badge%3Fmetric%3Dserver)](https://play.hxdev.in/#system)
+[![Running Nodes](https://img.shields.io/endpoint?url=https%3A%2F%2Fplay.hxdev.in%2Fapi%2Fpublic%2Fstatus-badge%3Fmetric%3Dnodes)](https://play.hxdev.in/#system)
+[![Cluster Workers](https://img.shields.io/endpoint?url=https%3A%2F%2Fplay.hxdev.in%2Fapi%2Fpublic%2Fstatus-badge%3Fmetric%3Dworkers)](https://play.hxdev.in/#system)
+<br/>
+[![Tier-1 App Nodes](https://img.shields.io/endpoint?url=https%3A%2F%2Fplay.hxdev.in%2Fapi%2Fpublic%2Fstatus-badge%3Fmetric%3Dtier1)](https://play.hxdev.in/#system)
+[![Tier-2 Hybrid Nodes](https://img.shields.io/endpoint?url=https%3A%2F%2Fplay.hxdev.in%2Fapi%2Fpublic%2Fstatus-badge%3Fmetric%3Dtier2)](https://play.hxdev.in/#system)
+[![Tier-3 Cold Standby](https://img.shields.io/endpoint?url=https%3A%2F%2Fplay.hxdev.in%2Fapi%2Fpublic%2Fstatus-badge%3Fmetric%3Dtier3)](https://play.hxdev.in/#system)
+
+| Component | What It Tracks |
+| :--- | :--- |
+| **Main Coordinator Server** | Control plane health (`Online` / `Maintenance` / `Starting`), uptime & cluster router ([play.hxdev.in](https://play.hxdev.in)) |
+| **Total Running Nodes** | Live running vs standby & offline nodes across Coordinator + Tier 1–3 |
+| **Active Worker Bots** | Combined healthy MTProto bots pooled across active nodes |
+| **Tier-1 Dedicated App Nodes** | `STREAM_APP_ONLY=true` primary Android & Desktop playback nodes |
+| **Tier-2 Hybrid Workers** | Web `/watch`, `/dl/` download & idle app-overflow worker nodes |
+| **Tier-3 Cold Standby** | Auto-warmed spillover burst containers (`MIN_ANCHOR_BOTS=0`) |
 
 > [!TIP]
 > View per-node anonymized status cards (`Main Coordinator`, `Tier-1 Stream #N`, `Tier-2 Hybrid #N`, `Tier-3 Standby #N`), running counts, and Main Server uptime live on **[play.hxdev.in/#system](https://play.hxdev.in/#system)** or inspect the JSON feed at **[`GET /api/public/status`](https://play.hxdev.in/api/public/status)**.
