@@ -9,7 +9,7 @@ import (
 // Semantic release version for primary server and HTTP workers.
 // Overridable at link time with -ldflags "-X tg-dirl/internal/version.Version=...".
 var (
-	Version   = "2.3.1-beta"
+	Version   = "2.3.2"
 	Commit    = ""
 	BuildTime = ""
 )
