@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -75,6 +76,16 @@ type VPSProvisionerClient interface {
 	DecommissionNode(ctx context.Context, node db.ClusterVPSNode, creds provisioner.SSHCredentials) (string, error)
 }
 
+// VPSProvisionerWithOptions optionally extends VPSProvisionerClient with staged soak and commit checks.
+type VPSProvisionerWithOptions interface {
+	UpgradeNodeWithOptions(ctx context.Context, node db.ClusterVPSNode, creds provisioner.SSHCredentials, opts provisioner.UpgradeOptions) (provisioner.HealthzPayload, string, bool, error)
+}
+
+// OwnerDeployAlerter optionally delivers CD status summaries directly to bot owners on Telegram.
+type OwnerDeployAlerter interface {
+	SendOwnerDeployAlert(ctx context.Context, title, body string) error
+}
+
 // AttachOnboarding wires PostgreSQL fleet storage, Telegram promoter, and SSH VPS provisioner onto Server.
 func (s *Server) AttachOnboarding(store OnboardingStore, promoter PromoterClient, prov VPSProvisionerClient) {
 	if s == nil {
@@ -112,6 +123,7 @@ func (s *Server) registerOnboardingRoutes(adminMux *http.ServeMux) {
 	adminMux.HandleFunc("POST /api/vps-fleet/nodes/{host}/restart", s.requireAdmin(s.handleVPSFleetRestartOne))
 	adminMux.HandleFunc("GET /api/vps-fleet/nodes/{host}/logs", s.requireAdmin(s.handleVPSFleetLogsOne))
 	adminMux.HandleFunc("DELETE /api/vps-fleet/nodes/{host}", s.requireAdmin(s.handleVPSFleetDeleteOne))
+	adminMux.HandleFunc("POST /api/cd/notify", s.requireAdmin(s.handleAdminCDNotify))
 }
 
 func newOnboardingJobID() string {
@@ -1673,26 +1685,127 @@ func (s *Server) handleVPSFleetUpdateNode(w http.ResponseWriter, r *http.Request
 	writeJSON(w, http.StatusOK, map[string]any{"node": saved.View()})
 }
 
+type fleetUpgradeRequest struct {
+	Stage            string `json:"stage"`
+	CanaryCount      int    `json:"canary_count"`
+	ExpectedCommit   string `json:"expected_commit"`
+	SoakSec          int    `json:"soak_sec"`
+	VerifyTLS        bool   `json:"verify_tls"`
+	SkipIfSameCommit bool   `json:"skip_if_same_commit"`
+	SkipErrored      bool   `json:"skip_errored"`
+	CircuitBreaker   *bool  `json:"circuit_breaker"`
+}
+
+func decodeOptionalJSON(r *http.Request, dst any) error {
+	if r == nil || r.Body == nil {
+		return nil
+	}
+	err := json.NewDecoder(http.MaxBytesReader(nil, r.Body, 16384)).Decode(dst)
+	if errors.Is(err, io.EOF) {
+		return nil
+	}
+	return err
+}
+
+func selectFleetUpgradeTargets(nodes []db.ClusterVPSNode, stage string, canaryCount int, skipErrored bool) ([]db.ClusterVPSNode, []string) {
+	var tier2Ready, tier1Ready, errored []db.ClusterVPSNode
+	for _, n := range nodes {
+		if !hasSavedSSHCreds(n) || strings.TrimSpace(n.SSHHost) == "" {
+			continue
+		}
+		switch {
+		case strings.EqualFold(strings.TrimSpace(n.Status), "error"):
+			errored = append(errored, n)
+		case strings.EqualFold(strings.TrimSpace(n.Role), "stream_app"):
+			tier1Ready = append(tier1Ready, n)
+		default:
+			tier2Ready = append(tier2Ready, n)
+		}
+	}
+	sortByURL := func(s []db.ClusterVPSNode) {
+		sort.Slice(s, func(i, j int) bool { return s[i].NodeURL < s[j].NodeURL })
+	}
+	sortByURL(tier2Ready)
+	sortByURL(tier1Ready)
+	sortByURL(errored)
+
+	var skippedErrored []string
+	if skipErrored {
+		for _, n := range errored {
+			skippedErrored = append(skippedErrored, n.NodeURL)
+		}
+	}
+
+	healthyOrdered := append([]db.ClusterVPSNode(nil), tier2Ready...)
+	healthyOrdered = append(healthyOrdered, tier1Ready...)
+
+	switch strings.ToLower(strings.TrimSpace(stage)) {
+	case "canary":
+		if canaryCount <= 0 {
+			canaryCount = 1
+		}
+		if canaryCount > len(healthyOrdered) {
+			canaryCount = len(healthyOrdered)
+		}
+		return healthyOrdered[:canaryCount], skippedErrored
+	case "rest":
+		if skipErrored {
+			return healthyOrdered, skippedErrored
+		}
+		return append(healthyOrdered, errored...), nil
+	default:
+		if skipErrored {
+			return healthyOrdered, skippedErrored
+		}
+		return append(healthyOrdered, errored...), nil
+	}
+}
+
+func (s *Server) upgradeSingleFleetNode(ctx context.Context, node db.ClusterVPSNode, creds provisioner.SSHCredentials, opts provisioner.UpgradeOptions) (provisioner.HealthzPayload, string, bool, error) {
+	if optProv, ok := s.provisioner.(VPSProvisionerWithOptions); ok {
+		return optProv.UpgradeNodeWithOptions(ctx, node, creds, opts)
+	}
+	hz, svcName, err := s.provisioner.UpgradeNodeWithCreds(ctx, node, creds)
+	return hz, svcName, false, err
+}
+
 func (s *Server) handleVPSFleetUpgradeAll(w http.ResponseWriter, r *http.Request) {
 	if !s.requireOnboardingDeps(w) || s.provisioner == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "fleet provisioner unavailable"})
 		return
 	}
+	var req fleetUpgradeRequest
+	if err := decodeOptionalJSON(r, &req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid fleet upgrade payload"})
+		return
+	}
+	stage := strings.ToLower(strings.TrimSpace(req.Stage))
+	if stage == "" {
+		stage = "all"
+	}
+	circuitBreaker := true
+	if req.CircuitBreaker != nil {
+		circuitBreaker = *req.CircuitBreaker
+	}
+	if req.SoakSec <= 0 && stage == "canary" {
+		req.SoakSec = 10
+	}
+	skipSame := req.SkipIfSameCommit || (stage == "rest" && strings.TrimSpace(req.ExpectedCommit) != "")
+
 	nodes, err := s.onboardStore.ListClusterVPSNodes(r.Context())
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
-	sort.Slice(nodes, func(i, j int) bool { return nodes[i].NodeURL < nodes[j].NodeURL })
+	targets, skippedErrored := selectFleetUpgradeTargets(nodes, stage, req.CanaryCount, req.SkipErrored)
+	if len(targets) == 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "no fleet nodes with saved SSH credentials to upgrade (link SSH first)"})
+		return
+	}
 
-	var targets []db.ClusterVPSNode
-	var steps []db.OnboardingStep
 	now := time.Now().UTC()
-	for _, n := range nodes {
-		if !hasSavedSSHCreds(n) || strings.TrimSpace(n.SSHHost) == "" {
-			continue
-		}
-		targets = append(targets, n)
+	steps := make([]db.OnboardingStep, 0, len(targets))
+	for _, n := range targets {
 		steps = append(steps, db.OnboardingStep{
 			Key:       n.NodeURL,
 			Label:     "Upgrade " + n.NodeURL,
@@ -1700,12 +1813,14 @@ func (s *Server) handleVPSFleetUpgradeAll(w http.ResponseWriter, r *http.Request
 			UpdatedAt: now,
 		})
 	}
-	if len(targets) == 0 {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "no fleet nodes with saved SSH credentials to upgrade (link SSH first)"})
-		return
-	}
 
-	payloadBytes, _ := json.Marshal(map[string]any{"node_count": len(targets), "job_type": "upgrade_all"})
+	payloadBytes, _ := json.Marshal(map[string]any{
+		"node_count":             len(targets),
+		"job_type":               "upgrade_all",
+		"stage":                  stage,
+		"expected_commit":        strings.TrimSpace(req.ExpectedCommit),
+		"skipped_errored_nodes":  skippedErrored,
+	})
 	job := db.OnboardingJob{
 		JobID:       newOnboardingJobID(),
 		JobType:     "upgrade_all",
@@ -1718,18 +1833,33 @@ func (s *Server) handleVPSFleetUpgradeAll(w http.ResponseWriter, r *http.Request
 		return
 	}
 
+	opts := provisioner.UpgradeOptions{
+		ExpectedCommit:   strings.TrimSpace(req.ExpectedCommit),
+		SoakDuration:     time.Duration(req.SoakSec) * time.Second,
+		VerifyPublicTLS:  req.VerifyTLS,
+		SkipIfSameCommit: skipSame,
+	}
 	jobCopy := job
 	jobCopy.Steps = append([]db.OnboardingStep(nil), job.Steps...)
 	jobCopy.PayloadJSON = append(json.RawMessage(nil), job.PayloadJSON...)
 
-	go func(j db.OnboardingJob, list []db.ClusterVPSNode) {
+	go func(j db.OnboardingJob, list []db.ClusterVPSNode, upOpts provisioner.UpgradeOptions, useCB bool) {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
 		defer cancel()
 		failures := 0
+		tripped := false
 		for i, node := range list {
+			if tripped {
+				j.Steps[i].Status = "skipped"
+				j.Steps[i].Message = "Circuit breaker opened after earlier node failure/rollback"
+				j.Steps[i].UpdatedAt = time.Now().UTC()
+				_ = s.onboardStore.UpdateOnboardingJob(ctx, j)
+				continue
+			}
+
 			j.Steps[i].Status = "running"
 			j.Steps[i].Message = "Downloading GitHub Release latest & verifying SHA256..."
-			j.Steps[i].Tail = appendBoundedLogTail(j.Steps[i].Tail, time.Now().UTC().Format("15:04:05")+"  [ssh] Downloading "+node.NodeURL+" release & backing up binary...", 40, 4096)
+			j.Steps[i].Tail = appendBoundedLogTail(j.Steps[i].Tail, time.Now().UTC().Format("15:04:05")+"  [ssh] Checking "+node.NodeURL+" release & backing up binary...", 40, 4096)
 			j.Steps[i].UpdatedAt = time.Now().UTC()
 			_ = s.onboardStore.UpdateOnboardingJob(ctx, j)
 
@@ -1741,10 +1871,13 @@ func (s *Server) handleVPSFleetUpgradeAll(w http.ResponseWriter, r *http.Request
 				j.Steps[i].Tail = appendBoundedLogTail(j.Steps[i].Tail, time.Now().UTC().Format("15:04:05")+"  [err] "+dErr.Error(), 40, 4096)
 				j.Steps[i].UpdatedAt = time.Now().UTC()
 				_ = s.onboardStore.UpdateOnboardingJob(ctx, j)
+				if useCB && !strings.EqualFold(node.Status, "error") {
+					tripped = true
+				}
 				continue
 			}
 
-			hz, svcName, uErr := s.provisioner.UpgradeNodeWithCreds(ctx, node, creds)
+			hz, svcName, skippedSame, uErr := s.upgradeSingleFleetNode(ctx, node, creds, upOpts)
 			creds = provisioner.SSHCredentials{}
 			if uErr != nil {
 				failures++
@@ -1752,21 +1885,33 @@ func (s *Server) handleVPSFleetUpgradeAll(w http.ResponseWriter, r *http.Request
 				j.Steps[i].Status = "failed"
 				j.Steps[i].Message = uErr.Error()
 				j.Steps[i].Tail = appendBoundedLogTail(j.Steps[i].Tail, time.Now().UTC().Format("15:04:05")+"  [err] "+uErr.Error(), 40, 4096)
+				if useCB && !strings.EqualFold(node.Status, "error") {
+					tripped = true
+				}
 			} else {
 				if svcName != "" && svcName != node.ServiceName {
 					node.ServiceName = svcName
 				}
 				_ = s.onboardStore.UpdateClusterVPSNodeStatus(ctx, node.NodeURL, "ready", hz.Commit, hz.Version, "")
 				j.Steps[i].Status = "done"
-				j.Steps[i].Message = fmt.Sprintf("Upgraded %s -> v%s (%s)", svcName, hz.Version, hz.Commit)
-				j.Steps[i].Tail = appendBoundedLogTail(j.Steps[i].Tail, fmt.Sprintf("%s  [ok] %s restarted & verified v%s (%s)", time.Now().UTC().Format("15:04:05"), svcName, hz.Version, hz.Commit), 40, 4096)
+				if skippedSame {
+					j.Steps[i].Message = fmt.Sprintf("Already up-to-date on %s (%s)", svcName, hz.Commit)
+					j.Steps[i].Tail = appendBoundedLogTail(j.Steps[i].Tail, fmt.Sprintf("%s  [skip] %s already healthy on commit %s", time.Now().UTC().Format("15:04:05"), svcName, hz.Commit), 40, 4096)
+				} else {
+					j.Steps[i].Message = fmt.Sprintf("Upgraded %s -> v%s (%s)", svcName, hz.Version, hz.Commit)
+					j.Steps[i].Tail = appendBoundedLogTail(j.Steps[i].Tail, fmt.Sprintf("%s  [ok] %s restarted & verified v%s (%s)", time.Now().UTC().Format("15:04:05"), svcName, hz.Version, hz.Commit), 40, 4096)
+				}
 			}
 			j.Steps[i].UpdatedAt = time.Now().UTC()
 			_ = s.onboardStore.UpdateOnboardingJob(ctx, j)
 		}
 		if failures > 0 {
 			j.Status = "failed"
-			j.LastError = fmt.Sprintf("%d node(s) failed rolling upgrade", failures)
+			if tripped {
+				j.LastError = fmt.Sprintf("%d node(s) failed rolling upgrade (circuit breaker opened)", failures)
+			} else {
+				j.LastError = fmt.Sprintf("%d node(s) failed rolling upgrade", failures)
+			}
 		} else {
 			j.Status = "completed"
 			j.LastError = ""
@@ -1777,14 +1922,22 @@ func (s *Server) handleVPSFleetUpgradeAll(w http.ResponseWriter, r *http.Request
 			_ = s.nodes.ProbeAll(pCtx)
 			cancelProbe()
 		}
-	}(jobCopy, targets)
+	}(jobCopy, targets, opts, circuitBreaker)
 
-	writeJSON(w, http.StatusAccepted, map[string]any{"job": job})
+	writeJSON(w, http.StatusAccepted, map[string]any{
+		"job":                   job,
+		"skipped_errored_nodes": skippedErrored,
+	})
 }
 
 func (s *Server) handleVPSFleetUpgradeOne(w http.ResponseWriter, r *http.Request) {
 	if !s.requireOnboardingDeps(w) || s.provisioner == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "fleet provisioner unavailable"})
+		return
+	}
+	var req fleetUpgradeRequest
+	if err := decodeOptionalJSON(r, &req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid upgrade options JSON"})
 		return
 	}
 	node, creds, err := s.resolveFleetNodeByHostWithCreds(r.Context(), r.PathValue("host"))
@@ -1800,7 +1953,13 @@ func (s *Server) handleVPSFleetUpgradeOne(w http.ResponseWriter, r *http.Request
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "node has no saved SSH credentials"})
 		return
 	}
-	hz, svcName, uErr := s.provisioner.UpgradeNodeWithCreds(r.Context(), *node, creds)
+	opts := provisioner.UpgradeOptions{
+		ExpectedCommit:   strings.TrimSpace(req.ExpectedCommit),
+		SoakDuration:     time.Duration(req.SoakSec) * time.Second,
+		VerifyPublicTLS:  req.VerifyTLS,
+		SkipIfSameCommit: req.SkipIfSameCommit,
+	}
+	hz, svcName, skipped, uErr := s.upgradeSingleFleetNode(r.Context(), *node, creds, opts)
 	if uErr != nil {
 		_ = s.onboardStore.UpdateClusterVPSNodeStatus(r.Context(), node.NodeURL, "error", "", "", uErr.Error())
 		writeJSON(w, http.StatusBadGateway, map[string]any{"error": uErr.Error()})
@@ -1819,7 +1978,30 @@ func (s *Server) handleVPSFleetUpgradeOne(w http.ResponseWriter, r *http.Request
 			_ = s.nodes.ProbeAll(pCtx)
 		}()
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"node": node.View(), "health": hz})
+	writeJSON(w, http.StatusOK, map[string]any{"node": node.View(), "health": hz, "skipped": skipped})
+}
+
+func (s *Server) handleAdminCDNotify(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Title string `json:"title"`
+		Body  string `json:"body"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16384)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid notification JSON"})
+		return
+	}
+	alerter, ok := s.apkPubFn.(OwnerDeployAlerter)
+	if !ok || alerter == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "telegram deploy alerter unavailable"})
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+	defer cancel()
+	if err := alerter.SendOwnerDeployAlert(ctx, req.Title, req.Body); err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"sent": true})
 }
 
 func (s *Server) handleVPSFleetRestartOne(w http.ResponseWriter, r *http.Request) {

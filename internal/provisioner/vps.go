@@ -28,7 +28,7 @@ import (
 
 const (
 	// DefaultGitHubRepo is the repository hosting AuroraPlay release assets.
-	DefaultGitHubRepo = "hashir-one/tg-dirl"
+	DefaultGitHubRepo = "hashir-one/AuroraPlay"
 	defaultSSHTimeout = 15 * time.Second
 	maxSwapMiB        = 3072
 )
@@ -157,11 +157,26 @@ type VPSPreflightReport struct {
 
 // HealthzPayload mirrors the subset of /healthz verified during health gating and upgrades.
 type HealthzPayload struct {
-	Status  string `json:"status"`
-	Version string `json:"version"`
-	Commit  string `json:"commit"`
-	Mode    string `json:"mode"`
-	NodeID  string `json:"node_id"`
+	Status       string  `json:"status"`
+	Ready        *bool   `json:"ready,omitempty"`
+	Standby      bool    `json:"standby,omitempty"`
+	Version      string  `json:"version"`
+	Commit       string  `json:"commit"`
+	Mode         string  `json:"mode"`
+	NodeID       string  `json:"node_id"`
+	BotReady     int     `json:"bot_ready,omitempty"`
+	UptimeSec    int64   `json:"uptime_sec,omitempty"`
+	ErrorRate1m  float64 `json:"error_rate_1m,omitempty"`
+	FloodWaits1m int     `json:"flood_waits_1m,omitempty"`
+}
+
+// UpgradeOptions controls health-gated rolling upgrades, commit checks, and post-boot soak verification.
+type UpgradeOptions struct {
+	ExpectedCommit   string
+	SoakDuration     time.Duration
+	SkipIfSameCommit bool
+	VerifyPublicTLS  bool
+	HealthWaitMax    time.Duration
 }
 
 // ProvisionOutcome captures final version/commit/architecture discovered on the provisioned VPS.
@@ -1268,14 +1283,25 @@ echo "[ok] Caddy reverse proxy running cleanly"
 }
 
 func (p *Provisioner) waitLocalHealthz(ctx context.Context, cli *ssh.Client, needSudo bool, pass string) (HealthzPayload, error) {
-	deadline := time.Now().Add(15 * time.Second)
+	return p.waitLocalHealthzWithTimeout(ctx, cli, needSudo, pass, 15*time.Second, "")
+}
+
+func (p *Provisioner) waitLocalHealthzWithTimeout(ctx context.Context, cli *ssh.Client, needSudo bool, pass string, timeout time.Duration, expectedCommit string) (HealthzPayload, error) {
+	if timeout <= 0 {
+		timeout = 15 * time.Second
+	}
+	deadline := time.Now().Add(timeout)
 	var lastErr error
 	for time.Now().Before(deadline) {
-		out, err := runSSHCommand(ctx, cli, needSudo, pass, "curl -fsS --max-time 3 http://127.0.0.1:8080/healthz")
+		hz, err := probeLocalHealthzOnce(ctx, cli, needSudo, pass)
 		if err == nil {
-			var hz HealthzPayload
-			if jErr := json.Unmarshal([]byte(strings.TrimSpace(out)), &hz); jErr == nil && hz.Status != "" {
-				return hz, nil
+			if isHealthzReadyForCD(hz) {
+				if expectedCommit == "" || commitMatches(hz.Commit, expectedCommit) {
+					return hz, nil
+				}
+				lastErr = fmt.Errorf("commit mismatch on /healthz: got %q, want %q", hz.Commit, expectedCommit)
+			} else {
+				lastErr = fmt.Errorf("worker not ready yet (status=%q)", hz.Status)
 			}
 		} else {
 			lastErr = err
@@ -1290,6 +1316,44 @@ func (p *Provisioner) waitLocalHealthz(ctx context.Context, cli *ssh.Client, nee
 		lastErr = errors.New("timeout waiting for 127.0.0.1:8080/healthz")
 	}
 	return HealthzPayload{}, lastErr
+}
+
+func probeLocalHealthzOnce(ctx context.Context, cli *ssh.Client, needSudo bool, pass string) (HealthzPayload, error) {
+	out, err := runSSHCommand(ctx, cli, needSudo, pass, "curl -fsS --max-time 3 http://127.0.0.1:8080/healthz")
+	if err != nil {
+		return HealthzPayload{}, err
+	}
+	var hz HealthzPayload
+	if jErr := json.Unmarshal([]byte(strings.TrimSpace(out)), &hz); jErr != nil || strings.TrimSpace(hz.Status) == "" {
+		if jErr == nil {
+			jErr = errors.New("empty /healthz status")
+		}
+		return HealthzPayload{}, jErr
+	}
+	return hz, nil
+}
+
+func isHealthzReadyForCD(hz HealthzPayload) bool {
+	st := strings.ToLower(strings.TrimSpace(hz.Status))
+	if st == "standby" {
+		return true
+	}
+	if st != "ok" {
+		return false
+	}
+	if hz.Ready != nil && !*hz.Ready {
+		return false
+	}
+	return true
+}
+
+func commitMatches(got, want string) bool {
+	g := strings.ToLower(strings.TrimSpace(got))
+	w := strings.ToLower(strings.TrimSpace(want))
+	if g == "" || w == "" {
+		return false
+	}
+	return g == w || strings.HasPrefix(g, w) || strings.HasPrefix(w, g)
 }
 
 // VerifyPublicHealthz checks https://<domain>/healthz using Go's UA so firewall/TLS readiness is verified end-to-end.
@@ -1346,41 +1410,100 @@ func (p *Provisioner) UpgradeNodeFromGitHub(ctx context.Context, node db.Cluster
 
 // UpgradeNodeWithCreds upgrades a fleet VPS using password or private-key SSH credentials.
 func (p *Provisioner) UpgradeNodeWithCreds(ctx context.Context, node db.ClusterVPSNode, creds SSHCredentials) (HealthzPayload, string, error) {
+	hz, svcName, _, err := p.UpgradeNodeWithOptions(ctx, node, creds, UpgradeOptions{})
+	return hz, svcName, err
+}
+
+// UpgradeNodeWithOptions upgrades a fleet VPS with optional expected-commit verification,
+// idempotent skip, post-boot soak stability verification, public HTTPS TLS probe, and automatic .bak rollback.
+// The bool return indicates whether the node was skipped because it was already running ExpectedCommit.
+func (p *Provisioner) UpgradeNodeWithOptions(ctx context.Context, node db.ClusterVPSNode, creds SSHCredentials, opts UpgradeOptions) (HealthzPayload, string, bool, error) {
 	cli, _, err := p.connectSSHWithCreds(ctx, node.SSHHost, node.SSHPort, node.SSHUser, creds)
 	if err != nil {
-		return HealthzPayload{}, "", err
+		return HealthzPayload{}, "", false, err
 	}
 	defer cli.Close()
 
 	uidOut, _ := runSSHCommand(ctx, cli, false, "", "id -u")
 	needSudo := strings.TrimSpace(uidOut) != "0"
 
-	arch, _, err := detectRemoteHostInfo(ctx, cli, needSudo, creds.Password)
-	if err != nil {
-		return HealthzPayload{}, "", err
-	}
 	svcName := strings.TrimSpace(node.ServiceName)
 	if svcName == "" {
 		svcName = detectRemoteServiceName(ctx, cli, needSudo, creds.Password, node.Role)
 	}
+
+	if opts.SkipIfSameCommit && strings.TrimSpace(opts.ExpectedCommit) != "" {
+		if preHZ, pErr := probeLocalHealthzOnce(ctx, cli, needSudo, creds.Password); pErr == nil &&
+			isHealthzReadyForCD(preHZ) && commitMatches(preHZ.Commit, opts.ExpectedCommit) {
+			return preHZ, svcName, true, nil
+		}
+	}
+
+	arch, _, err := detectRemoteHostInfo(ctx, cli, needSudo, creds.Password)
+	if err != nil {
+		return HealthzPayload{}, svcName, false, err
+	}
 	method, err := p.installBinaryRemote(ctx, cli, needSudo, creds.Password, arch, svcName, nil)
 	if err != nil {
-		return HealthzPayload{}, "", err
+		return HealthzPayload{}, svcName, false, err
 	}
 	if _, rErr := runSSHCommand(ctx, cli, needSudo, creds.Password, fmt.Sprintf("systemctl restart %s", shellQuote(svcName))); rErr != nil {
-		return HealthzPayload{}, "", rErr
+		return HealthzPayload{}, svcName, false, rErr
 	}
-	hz, hErr := p.waitLocalHealthz(ctx, cli, needSudo, creds.Password)
-	if hErr != nil {
+
+	rollbackRemote := func(cause error) (HealthzPayload, string, bool, error) {
 		rollbackCmd := fmt.Sprintf("if [ -f /usr/local/bin/tg-dirl.bak ]; then mv -f /usr/local/bin/tg-dirl.bak /usr/local/bin/tg-dirl && systemctl restart %s; fi", shellQuote(svcName))
 		_, rbErr := runSSHCommand(ctx, cli, needSudo, creds.Password, rollbackCmd)
 		if rbErr == nil {
-			return HealthzPayload{}, method, fmt.Errorf("post-upgrade healthz failed (%w); automatically rolled back to .bak binary", hErr)
+			_, _ = p.waitLocalHealthzWithTimeout(ctx, cli, needSudo, creds.Password, 25*time.Second, "")
+			return HealthzPayload{}, svcName, false, fmt.Errorf("post-upgrade check failed (%w); automatically rolled back to .bak binary", cause)
 		}
-		return HealthzPayload{}, method, fmt.Errorf("post-upgrade healthz failed (%w); rollback attempted (%v)", hErr, rbErr)
+		return HealthzPayload{}, method, false, fmt.Errorf("post-upgrade check failed (%w); rollback attempted (%v)", cause, rbErr)
 	}
+
+	healthWait := opts.HealthWaitMax
+	if healthWait <= 0 && strings.TrimSpace(opts.ExpectedCommit) != "" {
+		healthWait = 45 * time.Second
+	}
+	hz, hErr := p.waitLocalHealthzWithTimeout(ctx, cli, needSudo, creds.Password, healthWait, opts.ExpectedCommit)
+	if hErr != nil {
+		return rollbackRemote(hErr)
+	}
+
+	if opts.SoakDuration > 0 {
+		select {
+		case <-ctx.Done():
+			return rollbackRemote(ctx.Err())
+		case <-time.After(opts.SoakDuration):
+		}
+		soakHZ, sErr := probeLocalHealthzOnce(ctx, cli, needSudo, creds.Password)
+		if sErr != nil {
+			return rollbackRemote(fmt.Errorf("soak probe failed: %w", sErr))
+		}
+		if !isHealthzReadyForCD(soakHZ) {
+			return rollbackRemote(fmt.Errorf("soak readiness dropped (status=%q)", soakHZ.Status))
+		}
+		if opts.ExpectedCommit != "" && !commitMatches(soakHZ.Commit, opts.ExpectedCommit) {
+			return rollbackRemote(fmt.Errorf("soak commit mismatch: %q vs %q", soakHZ.Commit, opts.ExpectedCommit))
+		}
+		if soakHZ.UptimeSec > 0 && hz.UptimeSec > 0 && soakHZ.UptimeSec < hz.UptimeSec {
+			return rollbackRemote(fmt.Errorf("process crash-loop detected during soak (uptime reset %ds -> %ds)", hz.UptimeSec, soakHZ.UptimeSec))
+		}
+		hz = soakHZ
+	}
+
+	if opts.VerifyPublicTLS && strings.TrimSpace(node.NodeURL) != "" {
+		pubHZ, pubErr := p.VerifyPublicHealthz(ctx, node.NodeURL)
+		if pubErr != nil {
+			return rollbackRemote(fmt.Errorf("public HTTPS probe failed: %w", pubErr))
+		}
+		if opts.ExpectedCommit != "" && pubHZ.Commit != "" && !commitMatches(pubHZ.Commit, opts.ExpectedCommit) {
+			return rollbackRemote(fmt.Errorf("public HTTPS commit mismatch: %q vs %q", pubHZ.Commit, opts.ExpectedCommit))
+		}
+	}
+
 	_, _ = runSSHCommand(ctx, cli, needSudo, creds.Password, "rm -f /usr/local/bin/tg-dirl.bak")
-	return hz, svcName, nil
+	return hz, svcName, false, nil
 }
 
 // RestartNodeService restarts the AuroraPlay systemd unit on node and waits for local /healthz.

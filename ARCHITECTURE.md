@@ -54,7 +54,7 @@
 | Workflow | Trigger | What It Verifies / Publishes |
 | :--- | :--- | :--- |
 | [.github/workflows/ci.yml](.github/workflows/ci.yml) | Push (`main`, `feat/**`, `fix/**`), PR -> `main`, `workflow_dispatch` | Path-filtered fast CI: runs **`go-verify`** (`go mod verify`, `go vet ./...`, `go test -race -v ./...`, Linux `amd64`/`arm64` builds) only when Go/Docker files change, and **`android-verify`** (`./gradlew testDebugUnitTest assembleDebug`) only when `android/**` changes. |
-| [.github/workflows/release-worker.yml](.github/workflows/release-worker.yml) | Push to `main` (`cmd/**`, `internal/**`, `go.mod`, `go.sum`), `workflow_dispatch` | **Gated release:** runs `go vet ./...` + `go test -race ./...` first; only if tests pass builds static `tg-dirl-linux-amd64`, `tg-dirl-linux-arm64`, and `SHA256SUMS.txt` and publishes to GitHub Release `latest`. |
+| [.github/workflows/release-worker.yml](.github/workflows/release-worker.yml) | Push to `main` (`cmd/**`, `internal/**`, `deploy/scripts/**`, `go.mod`, `go.sum`), `workflow_dispatch` | **Staged CI/CD:** `go vet` + `go test -race` -> builds static `tg-dirl-linux-amd64`/`arm64` + `SHA256SUMS.txt` (`latest`) & GHCR container image -> runs **Stage 1 Canary (`1–2` workers)** -> **Stage 2 Main + `play.hxdev.in` gate** -> **Stage 3 Fleet & Standby hooks** on the locked `aurora-prod` VPS runner. |
 | [.github/workflows/release-android.yml](.github/workflows/release-android.yml) | Tag `app-v*`, `workflow_dispatch` | Runs `./gradlew testDebugUnitTest`, signs APK cleanly when `ANDROID_KEYSTORE_B64` & `ANDROID_KEYSTORE_PROPERTIES` GitHub Secrets are configured (or packages unsigned APK artifact safely otherwise), computes `.sha256.txt`, and publishes to GitHub Release `app-v*`. |
 
 ---

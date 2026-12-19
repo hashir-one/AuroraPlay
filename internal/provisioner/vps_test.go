@@ -166,6 +166,7 @@ type mockSSHServer struct {
 	mu           sync.Mutex
 	commands     []string
 	usersChecked []string
+	healthzFn    func() string
 }
 
 func startMockSSHServer(t *testing.T, wantUser, wantPass string) *mockSSHServer {
@@ -254,7 +255,14 @@ func startMockSSHServer(t *testing.T, wantUser, wantPass string) *mockSSHServer 
 							case strings.Contains(payload.Command, "systemctl list-unit-files"):
 								out = "tg-dirl.service\n"
 							case strings.Contains(payload.Command, "127.0.0.1:8080/healthz"):
-								out = `{"status":"ok","version":"2.3.1","commit":"cafe123","mode":"worker","node_id":"node7"}`
+								ms.mu.Lock()
+								fn := ms.healthzFn
+								ms.mu.Unlock()
+								if fn != nil {
+									out = fn()
+								} else {
+									out = `{"status":"ok","version":"2.3.1","commit":"cafe123","mode":"worker","node_id":"node7"}`
+								}
 							case strings.Contains(payload.Command, "journalctl"):
 								out = "AuroraPlay worker started\n"
 							default:
@@ -459,4 +467,69 @@ type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) {
 	return f(r)
+}
+
+func TestUpgradeNodeWithOptionsCommitSkipAndSoakRollback(t *testing.T) {
+	ms := startMockSSHServer(t, "root", "9990")
+	defer ms.closeFn()
+	host, portStr, _ := net.SplitHostPort(ms.addr)
+	var port int
+	_, _ = fmt.Sscanf(portStr, "%d", &port)
+
+	binData := []byte("ELF-FAKE-CANARY")
+	sum := sha256.Sum256(binData)
+	sumLine := fmt.Sprintf("%s  tg-dirl-linux-amd64\n", hex.EncodeToString(sum[:]))
+	ghSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/SHA256SUMS.txt"):
+			_, _ = w.Write([]byte(sumLine))
+		case strings.HasSuffix(r.URL.Path, "/tg-dirl-linux-amd64"):
+			_, _ = w.Write(binData)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer ghSrv.Close()
+
+	p := NewProvisioner(nil, DefaultGitHubRepo)
+	p.SetTestHooks(nil, ghSrv.URL, "", nil, time.Second)
+	node := db.ClusterVPSNode{NodeURL: "https://node4.hxdev.in", SSHHost: host, SSHPort: port, SSHUser: "root", Role: "hybrid"}
+
+	// 1. SkipIfSameCommit returns skipped=true without restarting systemd.
+	hzSkip, svc, skipped, err := p.UpgradeNodeWithOptions(context.Background(), node, SSHCredentials{Password: "9990"}, UpgradeOptions{
+		ExpectedCommit:   "cafe123",
+		SkipIfSameCommit: true,
+	})
+	if err != nil || !skipped || svc != "tg-dirl.service" || hzSkip.Commit != "cafe123" {
+		t.Fatalf("expected SkipIfSameCommit skip, got hz=%+v svc=%q skipped=%v err=%v", hzSkip, svc, skipped, err)
+	}
+
+	// 2. Crash-loop during soak (uptime drops from 15s -> 1s) triggers automatic .bak rollback!
+	var probes int
+	ms.mu.Lock()
+	ms.healthzFn = func() string {
+		probes++
+		if probes == 1 {
+			return `{"status":"ok","ready":true,"version":"2.3.1","commit":"newbeef","uptime_sec":15,"mode":"worker"}`
+		}
+		if probes == 2 {
+			return `{"status":"ok","ready":true,"version":"2.3.1","commit":"newbeef","uptime_sec":1,"mode":"worker"}`
+		}
+		return `{"status":"ok","ready":true,"version":"2.3.0","commit":"oldcafe","uptime_sec":4,"mode":"worker"}`
+	}
+	ms.mu.Unlock()
+
+	_, _, skipped2, uErr := p.UpgradeNodeWithOptions(context.Background(), node, SSHCredentials{Password: "9990"}, UpgradeOptions{
+		ExpectedCommit: "newbeef",
+		SoakDuration:   15 * time.Millisecond,
+	})
+	if skipped2 || uErr == nil || !strings.Contains(uErr.Error(), "automatically rolled back to .bak binary") {
+		t.Fatalf("expected soak crash-loop auto-rollback error, got skipped=%v err=%v", skipped2, uErr)
+	}
+	ms.mu.Lock()
+	joined := strings.Join(ms.commands, "\n")
+	ms.mu.Unlock()
+	if !strings.Contains(joined, "mv -f /usr/local/bin/tg-dirl.bak /usr/local/bin/tg-dirl") {
+		t.Fatalf("expected rollback mv command to execute on soak crash-loop; cmds:\n%s", joined)
+	}
 }

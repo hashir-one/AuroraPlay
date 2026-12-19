@@ -704,3 +704,66 @@ func (h *Handler) AnnounceAPKRelease(_ context.Context, rel config.AppReleaseInf
 		zap.Bool("broadcast_users", broadcastUsers),
 	)
 }
+
+// SendOwnerDeployAlert sends a concise CD deployment/rollback status alert to configured OWNER_IDS via MTProto.
+func (h *Handler) SendOwnerDeployAlert(ctx context.Context, title, body string) error {
+	if h == nil || h.pool == nil || h.db == nil {
+		return errors.New("telegram owner alert unavailable")
+	}
+	primary := h.pool.Primary()
+	if primary == nil || primary.API == nil {
+		return errors.New("primary telegram bot not connected")
+	}
+	rawTargets, err := h.db.ListBroadcastTargets(ctx)
+	if err != nil {
+		return fmt.Errorf("load telegram targets: %w", err)
+	}
+	targets := selectReleaseAnnounceTargets(h.cfg, rawTargets, true, false)
+	if len(targets) == 0 {
+		return errors.New("no known owner Telegram peers (send /start to bot once as owner)")
+	}
+
+	safeTitle := strings.TrimSpace(title)
+	if safeTitle == "" {
+		safeTitle = "AuroraPlay CD Notification"
+	}
+	safeBody := strings.TrimSpace(body)
+	if len(safeBody) > 3200 {
+		safeBody = safeBody[:3200] + "\n... (truncated)"
+	}
+
+	var opts []styling.StyledTextOption
+	opts = append(opts, styling.Bold(safeTitle))
+	if safeBody != "" {
+		opts = append(opts, styling.Plain("\n"), styling.Blockquote(safeBody, false))
+	}
+
+	var lastErr error
+	sent := 0
+	for _, target := range targets {
+		peer := &tg.InputPeerUser{UserID: target.UserID, AccessHash: target.AccessHash}
+		for attempt := 0; attempt < 2; attempt++ {
+			sCtx, sCancel := context.WithTimeout(ctx, 15*time.Second)
+			_, sErr := message.NewSender(primary.API).To(peer).NoWebpage().StyledText(sCtx, opts...)
+			sCancel()
+			if sErr == nil {
+				sent++
+				break
+			}
+			if d, isWait := tgerr.AsFloodWait(sErr); isWait && attempt == 0 && d <= 10*time.Second {
+				select {
+				case <-ctx.Done():
+					return ctx.Err()
+				case <-time.After(d + time.Second):
+					continue
+				}
+			}
+			lastErr = sErr
+			break
+		}
+	}
+	if sent == 0 && lastErr != nil {
+		return lastErr
+	}
+	return nil
+}

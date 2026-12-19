@@ -399,6 +399,8 @@ type fakeVPSProvisioner struct {
 	mu              sync.Mutex
 	firewallBlocked bool
 	decommissioned  []string
+	failOnURL       string
+	upgradedCalls   []string
 }
 
 func (p *fakeVPSProvisioner) PreflightDomain(_ context.Context, rawURL string) (provisioner.PreflightResult, error) {
@@ -462,6 +464,49 @@ func (p *fakeVPSProvisioner) UpgradeNodeWithCreds(_ context.Context, node db.Clu
 		svc = "tg-dirl.service"
 	}
 	return provisioner.HealthzPayload{Status: "ok", Version: "2.3.2", Commit: "f00dbab"}, svc, nil
+}
+
+func (p *fakeVPSProvisioner) UpgradeNodeWithOptions(_ context.Context, node db.ClusterVPSNode, _ provisioner.SSHCredentials, opts provisioner.UpgradeOptions) (provisioner.HealthzPayload, string, bool, error) {
+	svc := node.ServiceName
+	if svc == "" {
+		svc = "tg-dirl.service"
+	}
+	p.mu.Lock()
+	p.upgradedCalls = append(p.upgradedCalls, node.NodeURL)
+	failURL := p.failOnURL
+	p.mu.Unlock()
+
+	if opts.SkipIfSameCommit && opts.ExpectedCommit != "" && node.InstalledCommit == opts.ExpectedCommit {
+		return provisioner.HealthzPayload{Status: "ok", Version: "2.3.2", Commit: opts.ExpectedCommit}, svc, true, nil
+	}
+	if failURL != "" && node.NodeURL == failURL {
+		return provisioner.HealthzPayload{}, svc, false, fmt.Errorf("soak crash-loop rolled back to .bak")
+	}
+	commit := opts.ExpectedCommit
+	if commit == "" {
+		commit = "f00dbab"
+	}
+	return provisioner.HealthzPayload{Status: "ok", Version: "2.3.2", Commit: commit}, svc, false, nil
+}
+
+type fakeCDDeployAlerter struct {
+	mu    sync.Mutex
+	title string
+	body  string
+	calls int
+}
+
+func (f *fakeCDDeployAlerter) PublishAPKFromDisk(_ context.Context, _, _, _ string, _ int64) (int, error) {
+	return 1, nil
+}
+
+func (f *fakeCDDeployAlerter) SendOwnerDeployAlert(_ context.Context, title, body string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.title = title
+	f.body = body
+	f.calls++
+	return nil
 }
 
 func (p *fakeVPSProvisioner) RestartNodeService(ctx context.Context, node db.ClusterVPSNode, pass string) (provisioner.HealthzPayload, string, error) {
@@ -931,5 +976,123 @@ func TestFleetMergeEditAndDeleteWithBotDrainAndDecommission(t *testing.T) {
 		if u == "https://node4.hxdev.in" {
 			t.Fatalf("expected node4 removed from HybridWorkerNodes")
 		}
+	}
+}
+
+func TestStagedFleetCanaryCircuitBreakerAndCDNotify(t *testing.T) {
+	srv, ts, store, _, prov, sessTok := setupOnboardingTestServer(t)
+	defer ts.Close()
+
+	encPass, encErr := tgcrypto.EncryptSecretAESGCM(srv.cfg.SecretKey, "sshpass")
+	if encErr != nil {
+		t.Fatal(encErr)
+	}
+	// Seed Tier-2 (node4, node5, node6), Tier-1 (node7), and pre-errored (node3).
+	for _, n := range []db.ClusterVPSNode{
+		{NodeURL: "https://node3.hxdev.in", SSHHost: "1.1.1.3", SSHPort: 22, SSHUser: "root", EncryptedSSHPass: encPass, Role: "stream_app", Status: "error", InstalledCommit: "old984d"},
+		{NodeURL: "https://node4.hxdev.in", SSHHost: "1.1.1.4", SSHPort: 22, SSHUser: "root", EncryptedSSHPass: encPass, Role: "hybrid", Status: "ready", InstalledCommit: "old9da2"},
+		{NodeURL: "https://node5.hxdev.in", SSHHost: "1.1.1.5", SSHPort: 22, SSHUser: "root", EncryptedSSHPass: encPass, Role: "hybrid", Status: "ready", InstalledCommit: "old9da2"},
+		{NodeURL: "https://node6.hxdev.in", SSHHost: "1.1.1.6", SSHPort: 22, SSHUser: "root", EncryptedSSHPass: encPass, Role: "hybrid", Status: "ready", InstalledCommit: "old9da2"},
+		{NodeURL: "https://node7.hxdev.in", SSHHost: "1.1.1.7", SSHPort: 22, SSHUser: "root", EncryptedSSHPass: encPass, Role: "stream_app", Status: "ready", InstalledCommit: "old9da2"},
+	} {
+		if err := store.UpsertClusterVPSNode(context.Background(), n); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Stage 1 Canary (count=1): must upgrade ONLY node4 (first Tier-2 Hybrid node).
+	code, cRes := doAdminJSON(t, ts, sessTok, http.MethodPost, "/api/vps-fleet/upgrade-all", map[string]any{
+		"stage":           "canary",
+		"canary_count":    1,
+		"expected_commit": "abc1234",
+		"soak_sec":        0,
+		"skip_errored":    true,
+	})
+	if code != http.StatusAccepted {
+		t.Fatalf("canary upgrade-all failed: %d %+v", code, cRes)
+	}
+	cJobID := cRes["job"].(map[string]any)["job_id"].(string)
+	deadline := time.Now().Add(4 * time.Second)
+	var cJob map[string]any
+	for time.Now().Before(deadline) {
+		_, jRes := doAdminJSON(t, ts, sessTok, http.MethodGet, "/api/onboarding/jobs/"+cJobID, nil)
+		cJob = jRes["job"].(map[string]any)
+		if cJob["status"] == "completed" || cJob["status"] == "failed" {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if cJob["status"] != "completed" {
+		t.Fatalf("expected canary job completed, got %+v", cJob)
+	}
+	prov.mu.Lock()
+	if len(prov.upgradedCalls) != 1 || prov.upgradedCalls[0] != "https://node4.hxdev.in" {
+		prov.mu.Unlock()
+		t.Fatalf("expected Stage 1 Canary to target only node4, got %v", prov.upgradedCalls)
+	}
+	prov.upgradedCalls = nil
+	prov.failOnURL = "https://node5.hxdev.in" // Simulate failure on node5 during Stage 3 rest!
+	prov.mu.Unlock()
+
+	// Stage 3 Rest: node4 skips (same commit), node5 fails & trips Circuit Breaker -> node6 & node7 skipped!
+	code, rRes := doAdminJSON(t, ts, sessTok, http.MethodPost, "/api/vps-fleet/upgrade-all", map[string]any{
+		"stage":           "rest",
+		"expected_commit": "abc1234",
+		"soak_sec":        0,
+		"skip_errored":    true,
+	})
+	if code != http.StatusAccepted {
+		t.Fatalf("rest upgrade-all failed: %d %+v", code, rRes)
+	}
+	rJobID := rRes["job"].(map[string]any)["job_id"].(string)
+	var rJob map[string]any
+	deadline = time.Now().Add(4 * time.Second)
+	for time.Now().Before(deadline) {
+		_, jRes := doAdminJSON(t, ts, sessTok, http.MethodGet, "/api/onboarding/jobs/"+rJobID, nil)
+		rJob = jRes["job"].(map[string]any)
+		if rJob["status"] == "completed" || rJob["status"] == "failed" {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if rJob["status"] != "failed" || !strings.Contains(rJob["last_error"].(string), "circuit breaker opened") {
+		t.Fatalf("expected rest job circuit breaker failure, got %+v", rJob)
+	}
+	prov.mu.Lock()
+	callsAfterCB := append([]string(nil), prov.upgradedCalls...)
+	prov.mu.Unlock()
+	for _, u := range callsAfterCB {
+		if u == "https://node6.hxdev.in" || u == "https://node7.hxdev.in" || u == "https://node3.hxdev.in" {
+			t.Fatalf("circuit breaker or skip_errored violated; unexpected call to %s (calls=%v)", u, callsAfterCB)
+		}
+	}
+
+	// Verify /api/cd/notify fails gracefully with 503 if no alerter, and succeeds cleanly when attached.
+	nCode, _ := doAdminJSON(t, ts, sessTok, http.MethodPost, "/api/cd/notify", map[string]any{
+		"title": "CD Test",
+		"body":  "Deployed",
+	})
+	if nCode != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 without alerter, got %d", nCode)
+	}
+}
+
+func TestAdminCDNotifyHandler(t *testing.T) {
+	srv, ts, _, _, _, sessTok := setupOnboardingTestServer(t)
+	defer ts.Close()
+	alerter := &fakeCDDeployAlerter{}
+	srv.AttachAPKPublisher(alerter)
+
+	code, res := doAdminJSON(t, ts, sessTok, http.MethodPost, "/api/cd/notify", map[string]any{
+		"title": "Stage 1 Passed",
+		"body":  "Canary node4 verified",
+	})
+	if code != http.StatusOK || res["sent"] != true {
+		t.Fatalf("expected 200 sent=true, got %d %+v", code, res)
+	}
+	alerter.mu.Lock()
+	defer alerter.mu.Unlock()
+	if alerter.calls != 1 || alerter.title != "Stage 1 Passed" || alerter.body != "Canary node4 verified" {
+		t.Fatalf("unexpected alerter invocation: %+v", alerter)
 	}
 }

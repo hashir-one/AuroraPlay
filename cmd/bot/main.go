@@ -38,6 +38,16 @@ func main() {
 	adminSSO := flag.Bool("admin-sso", false, "mint a dynamic single-use Admin SSO link and exit")
 	ssoTTL := flag.Duration("sso-ttl", 5*time.Minute, "lifetime for dynamic --admin-sso link")
 	ssoURL := flag.String("sso-url", "", "optional target base URL override for --admin-sso")
+	upgradeFleet := flag.Bool("upgrade-fleet", false, "trigger staged rolling VPS fleet upgrade via local admin SSO and exit")
+	upgradeStage := flag.String("stage", "all", "fleet upgrade stage: all, canary, or rest")
+	canaryCount := flag.Int("canary-count", 1, "number of canary worker nodes for --stage canary")
+	expectedCommit := flag.String("expected-commit", "", "expected git short commit SHA on upgraded nodes")
+	soakDur := flag.Duration("soak", 10*time.Second, "post-boot stability soak wait for upgraded nodes")
+	fleetTimeout := flag.Duration("fleet-timeout", 15*time.Minute, "overall timeout for staged fleet upgrade")
+	fleetStrict := flag.Bool("fleet-strict", false, "fail if no eligible nodes or if previously errored nodes cannot upgrade")
+	cdNotify := flag.Bool("cd-notify", false, "send a Telegram DM alert to configured OWNER_IDS via local admin API")
+	cdTitle := flag.String("cd-title", "AuroraPlay CD Update", "notification title for --cd-notify")
+	cdBody := flag.String("cd-body", "", "notification body for --cd-notify")
 	envPath := flag.String("env", ".env", "optional path to .env file")
 	flag.Parse()
 
@@ -51,6 +61,30 @@ func main() {
 		}
 		return
 	}
+	if *upgradeFleet {
+		err := runUpgradeFleetCLI(context.Background(), fleetUpgradeCLIOptions{
+			EnvPath:        *envPath,
+			BaseURL:        *ssoURL,
+			Stage:          *upgradeStage,
+			CanaryCount:    *canaryCount,
+			ExpectedCommit: *expectedCommit,
+			Soak:           *soakDur,
+			Timeout:        *fleetTimeout,
+			FleetStrict:    *fleetStrict,
+		})
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "upgrade-fleet error: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
+	if *cdNotify {
+		if err := runCDNotifyCLI(context.Background(), *envPath, *ssoURL, *cdTitle, *cdBody); err != nil {
+			fmt.Fprintf(os.Stderr, "cd-notify error: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
 
 	if err := runServer(*envPath); err != nil {
 		fmt.Fprintf(os.Stderr, "fatal: %v\n", err)
@@ -59,28 +93,9 @@ func main() {
 }
 
 func runAdminSSO(envPath string, ttl time.Duration, overrideURL string) error {
-	if envPath == ".env" {
-		if _, stErr := os.Stat(envPath); errors.Is(stErr, os.ErrNotExist) {
-			const systemdEnv = "/etc/tg-dirl/tg-dirl.env"
-			if _, sysErr := os.Stat(systemdEnv); sysErr == nil {
-				envPath = systemdEnv
-			}
-		}
-	}
-	cfg, err := config.Load(envPath)
+	cfg, err := loadLocalAdminConfig(envPath)
 	if err != nil {
 		return err
-	}
-	if cfg.DatabaseURL != "" {
-		dbCtx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
-		if pgStore, dbErr := db.Open(dbCtx, cfg.DatabaseURL, zap.NewNop()); dbErr == nil {
-			_ = cfg.AttachSettingsBackend(dbCtx, pgStore)
-			pgStore.Close()
-		}
-		cancel()
-	}
-	if len(cfg.SecretKey) == 0 {
-		return errors.New("SECRET_KEY is not configured or persisted yet; start server once first")
 	}
 	if ttl <= 0 {
 		ttl = 5 * time.Minute

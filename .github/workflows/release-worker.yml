@@ -1,4 +1,4 @@
-name: Release Worker Binaries
+name: Release Worker & Staged CD
 
 on:
   push:
@@ -9,19 +9,51 @@ on:
       - 'internal/**'
       - 'go.mod'
       - 'go.sum'
+      - 'deploy/scripts/**'
       - '.github/workflows/release-worker.yml'
   workflow_dispatch:
+    inputs:
+      canary_count:
+        description: 'Stage 1 Canary worker count before Main & fleet'
+        required: false
+        default: '1'
+        type: choice
+        options:
+          - '1'
+          - '2'
+      upgrade_fleet:
+        description: 'Roll remaining Tier-1/Tier-2/Tier-3 fleet after Main passes'
+        required: false
+        default: true
+        type: boolean
+      force_main:
+        description: 'Force reinstall Main binary even if SHA-256 matches'
+        required: false
+        default: false
+        type: boolean
+      fleet_strict:
+        description: 'Fail if any node (including previously errored nodes) fails upgrade'
+        required: false
+        default: false
+        type: boolean
+      rollback_last_good:
+        description: 'EMERGENCY ROLLBACK: Restore Main .last-good N-1 binary cleanly'
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: write
+  packages: write
 
 concurrency:
   group: release-worker-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   verify:
     name: Gate (Go Vet + Race Tests)
+    if: inputs.rollback_last_good != true
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -47,11 +79,21 @@ jobs:
   build-and-publish:
     name: Build Linux amd64 & arm64 Release Binaries
     needs: verify
+    if: inputs.rollback_last_good != true
     runs-on: ubuntu-latest
+    outputs:
+      short_sha: ${{ steps.meta.outputs.short_sha }}
+      build_time: ${{ steps.meta.outputs.build_time }}
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Compute release metadata
+        id: meta
+        run: |
+          echo "short_sha=${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+          echo "build_time=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
 
       - name: Set up Go from go.mod
         uses: actions/setup-go@v5
@@ -62,8 +104,8 @@ jobs:
       - name: Build static Linux amd64 & arm64 binaries
         run: |
           mkdir -p dist
-          BUILD_TIME="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-          SHORT_SHA="${GITHUB_SHA::7}"
+          BUILD_TIME="${{ steps.meta.outputs.build_time }}"
+          SHORT_SHA="${{ steps.meta.outputs.short_sha }}"
           LDFLAGS="-s -w -X tg-dirl/internal/version.Commit=${SHORT_SHA} -X tg-dirl/internal/version.BuildTime=${BUILD_TIME}"
 
           CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="${LDFLAGS}" -o dist/tg-dirl-linux-amd64 ./cmd/bot
@@ -77,8 +119,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          SHORT_SHA="${GITHUB_SHA::7}"
-          BUILD_TIME="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          SHORT_SHA="${{ steps.meta.outputs.short_sha }}"
+          BUILD_TIME="${{ steps.meta.outputs.build_time }}"
           NOTES="AuroraPlay static Linux binaries for commit \`${SHORT_SHA}\` built at ${BUILD_TIME}."
 
           git config user.name "github-actions[bot]"
@@ -97,3 +139,205 @@ jobs:
               --title "AuroraPlay Latest (${SHORT_SHA})" \
               --notes "${NOTES}"
           fi
+
+  publish-container:
+    name: Build & Push Standby Container (GHCR)
+    needs: verify
+    if: github.repository == 'hashir-one/AuroraPlay' && inputs.rollback_last_good != true
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build & push GHCR image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: |
+            ghcr.io/hashir-one/auroraplay:latest
+            ghcr.io/hashir-one/auroraplay:sha-${{ github.sha }}
+          build-args: |
+            GIT_COMMIT=${{ github.sha }}
+            BUILD_TIME=${{ github.event.head_commit.timestamp || '' }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  rollback-coordinator:
+    name: Emergency Rollback Main (.last-good)
+    if: |
+      inputs.rollback_last_good == true &&
+      github.event_name == 'workflow_dispatch' &&
+      github.repository == 'hashir-one/AuroraPlay'
+    runs-on: [self-hosted, linux, aurora-prod]
+    environment: aurora-prod
+    timeout-minutes: 5
+    steps:
+      - name: Restore .last-good binary on Main Coordinator
+        run: sudo /usr/local/bin/aurora-cd-dispatch rollback-main
+
+      - name: Verify live play.hxdev.in status after rollback
+        run: |
+          for i in 1 2 3 4 5; do
+            if BODY="$(curl -fsS --max-time 5 https://play.hxdev.in/api/public/status)" && echo "$BODY" | grep -q '"ready":true'; then
+              echo "Public rollback status OK: $BODY"
+              exit 0
+            fi
+            sleep 3
+          done
+          echo "Public /api/public/status failed after rollback" >&2
+          exit 1
+
+      - name: Notify Telegram owners
+        if: always()
+        run: |
+          sudo /usr/local/bin/aurora-cd-dispatch notify \
+            --title "AuroraPlay Emergency Rollback (${{ job.status }})" \
+            --body "Manual emergency rollback executed via GitHub Actions run #${{ github.run_number }} (${{ job.status }})."
+
+  stage1-canary:
+    name: Stage 1 — Canary Worker (1-2 Nodes + Soak)
+    needs: [build-and-publish]
+    if: |
+      needs.build-and-publish.result == 'success' &&
+      inputs.rollback_last_good != true &&
+      github.repository == 'hashir-one/AuroraPlay' &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+      vars.AURORA_AUTO_DEPLOY != 'false'
+    runs-on: [self-hosted, linux, aurora-prod]
+    environment: aurora-prod
+    timeout-minutes: 10
+    steps:
+      - name: Deploy & Soak-Verify Canary Worker(s)
+        run: |
+          SHORT_SHA="${{ needs.build-and-publish.outputs.short_sha }}"
+          COUNT="${{ inputs.canary_count || '1' }}"
+          STRICT_ARGS=()
+          if [ "${{ inputs.fleet_strict }}" = "true" ]; then
+            STRICT_ARGS+=(--fleet-strict)
+          fi
+          sudo /usr/local/bin/aurora-cd-dispatch deploy-stage1 \
+            --commit "$SHORT_SHA" \
+            --canary-count "$COUNT" \
+            --soak 10 \
+            "${STRICT_ARGS[@]}"
+
+      - name: Alert Telegram owners if Stage 1 Canary halted CD
+        if: failure()
+        run: |
+          SHORT_SHA="${{ needs.build-and-publish.outputs.short_sha }}"
+          sudo /usr/local/bin/aurora-cd-dispatch notify \
+            --title "AuroraPlay CD Halted: Stage 1 Canary Failed (${SHORT_SHA})" \
+            --body "Canary worker verification failed and rolled back safely. Main Coordinator and remaining fleet remain untouched on N-1. Run #${{ github.run_number }}"
+
+  stage2-main:
+    name: Stage 2 — Main Coordinator + Public Edge Gate
+    needs: [build-and-publish, stage1-canary]
+    if: |
+      needs.build-and-publish.result == 'success' &&
+      needs.stage1-canary.result == 'success' &&
+      inputs.rollback_last_good != true &&
+      github.repository == 'hashir-one/AuroraPlay' &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+      vars.AURORA_AUTO_DEPLOY != 'false'
+    runs-on: [self-hosted, linux, aurora-prod]
+    environment: aurora-prod
+    timeout-minutes: 8
+    steps:
+      - name: Deploy Main Coordinator (45s Ready + 8s Soak + Auto-Rollback)
+        run: |
+          SHORT_SHA="${{ needs.build-and-publish.outputs.short_sha }}"
+          EXTRA=()
+          if [ "${{ inputs.force_main }}" = "true" ]; then
+            EXTRA+=(--force)
+          fi
+          sudo /usr/local/bin/aurora-cd-dispatch deploy-main --commit "$SHORT_SHA" "${EXTRA[@]}"
+
+      - name: Verify Public Edge Endpoints (play.hxdev.in)
+        run: |
+          for i in 1 2 3 4 5; do
+            STATUS_JSON="$(curl -fsS --max-time 6 https://play.hxdev.in/api/public/status || true)"
+            BADGE_JSON="$(curl -fsS --max-time 6 'https://play.hxdev.in/api/public/status-badge?metric=server' || true)"
+            HOME_CODE="$(curl -s -o /dev/null -w '%{http_code}' --max-time 6 https://play.hxdev.in/ || true)"
+            MUSIC_CODE="$(curl -s -o /dev/null -w '%{http_code}' --max-time 6 https://play.hxdev.in/music/ || true)"
+            if echo "$STATUS_JSON" | grep -q '"ready":true' && echo "$BADGE_JSON" | grep -q '"Online' && [ "$HOME_CODE" = "200" ] && [ "$MUSIC_CODE" = "200" ]; then
+              echo "Public Edge Gate PASSED (home=${HOME_CODE}, music=${MUSIC_CODE}): $STATUS_JSON"
+              exit 0
+            fi
+            sleep 3
+          done
+          echo "Public Edge Gate FAILED on play.hxdev.in" >&2
+          exit 1
+
+      - name: Alert Telegram owners if Stage 2 Main failed
+        if: failure()
+        run: |
+          SHORT_SHA="${{ needs.build-and-publish.outputs.short_sha }}"
+          sudo /usr/local/bin/aurora-cd-dispatch notify \
+            --title "AuroraPlay CD Rolled Back: Stage 2 Main Failed (${SHORT_SHA})" \
+            --body "Main Coordinator startup/soak or public edge gate failed; auto-rollback ran and Stage 3 fleet rollout was halted. Run #${{ github.run_number }}"
+
+  stage3-fleet:
+    name: Stage 3 — Remaining Fleet Rollout & Report
+    needs: [build-and-publish, stage1-canary, stage2-main]
+    if: |
+      needs.build-and-publish.result == 'success' &&
+      needs.stage2-main.result == 'success' &&
+      inputs.rollback_last_good != true &&
+      github.repository == 'hashir-one/AuroraPlay' &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+      vars.AURORA_AUTO_DEPLOY != 'false'
+    runs-on: [self-hosted, linux, aurora-prod]
+    environment: aurora-prod
+    timeout-minutes: 15
+    steps:
+      - name: Rollout Remaining Tier-2 -> Tier-1 Fleet & Standby Hooks
+        if: inputs.upgrade_fleet != false
+        run: |
+          SHORT_SHA="${{ needs.build-and-publish.outputs.short_sha }}"
+          COUNT="${{ inputs.canary_count || '1' }}"
+          STRICT_ARGS=()
+          if [ "${{ inputs.fleet_strict }}" = "true" ]; then
+            STRICT_ARGS+=(--fleet-strict)
+          fi
+          sudo /usr/local/bin/aurora-cd-dispatch deploy-rest \
+            --commit "$SHORT_SHA" \
+            --canary-count "$COUNT" \
+            "${STRICT_ARGS[@]}"
+
+      - name: Write CD Step Summary & Send Telegram Owner Report
+        if: always()
+        run: |
+          SHORT_SHA="${{ needs.build-and-publish.outputs.short_sha }}"
+          STATUS_JSON="$(curl -fsS --max-time 6 https://play.hxdev.in/api/public/status || echo '{}')"
+          {
+            echo "### AuroraPlay Staged CD Summary (\`${SHORT_SHA}\`)"
+            echo ""
+            echo "| Stage | Status |"
+            echo "| :--- | :--- |"
+            echo "| **Stage 1 Canary** | \`${{ needs.stage1-canary.result }}\` |"
+            echo "| **Stage 2 Main + Public Edge** | \`${{ needs.stage2-main.result }}\` |"
+            echo "| **Stage 3 Fleet + Standby** | \`${{ job.status }}\` |"
+            echo ""
+            echo "\`\`\`json"
+            echo "$STATUS_JSON"
+            echo "\`\`\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          TITLE="AuroraPlay CD Deployed (${SHORT_SHA})"
+          if [ "${{ job.status }}" != "success" ]; then
+            TITLE="AuroraPlay CD Stage 3 Warning/Failure (${SHORT_SHA})"
+          fi
+          sudo /usr/local/bin/aurora-cd-dispatch notify \
+            --title "$TITLE" \
+            --body "Commit ${SHORT_SHA} | Stage1=${{ needs.stage1-canary.result }} | Stage2=${{ needs.stage2-main.result }} | Stage3=${{ job.status }} | Run #${{ github.run_number }}" || true
