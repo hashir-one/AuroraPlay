@@ -8,7 +8,7 @@
 [![Running Nodes](https://img.shields.io/endpoint?url=https%3A%2F%2Fplay.hxdev.in%2Fapi%2Fpublic%2Fstatus-badge%3Fmetric%3Dnodes)](https://play.hxdev.in/#system)
 [![Cluster Workers](https://img.shields.io/endpoint?url=https%3A%2F%2Fplay.hxdev.in%2Fapi%2Fpublic%2Fstatus-badge%3Fmetric%3Dworkers)](https://play.hxdev.in/#system)
 
-**Quick Links:** [Live Sites](#live-sites) • [Cluster Status](#live-server--cluster-status) • [How It Works](#how-it-works) • [System Architecture](#system-architecture) • [Multi-Node Cluster](#multiple-node-delivery-cluster) • [Auto-Deploy & Provisioning](#automated-provisioning-cicd--rolling-auto-deploy) • [Clients (`v1.2.0`)](#client--platform-matrix) • [Setup & CLI](#quick-setup--development) • [Bot Commands](#bot-commands) • [ARCHITECTURE.md](ARCHITECTURE.md)
+**Quick Links:** [Live Sites](#live-sites) • [Cluster Status](#live-server--cluster-status) • [1-Line VPS Install](#1-1-line-fresh-ubuntu-vps-installer-web-gui-setup-wizard) • [How It Works](#how-it-works) • [System Architecture](#system-architecture) • [Multi-Node Cluster](#multiple-node-delivery-cluster) • [Auto-Deploy & Provisioning](#automated-provisioning-cicd--rolling-auto-deploy) • [Clients (`v1.2.0`)](#client--platform-matrix) • [Setup & CLI](#quick-setup--development) • [Bot Commands](#bot-commands) • [ARCHITECTURE.md](ARCHITECTURE.md)
 
 **AuroraPlay** (formerly **`tg-dirl`**) is a unified **All-In-One Streaming Studio** uniting **Movies, Series, Live TV, and Hi-Res Aurora Music** behind a single Go control plane, a shared account & multi-profile identity (`X-Profile-Id`), an elastic multi-node Telegram MTProto streaming cluster, and native clients for **Web, Windows Desktop (`v1.2.0`), Android (`v1.2.0`), and Telegram**.
 
@@ -60,7 +60,7 @@ Traditional bots dump media behind single-process relays or force users across s
 1. **Zero-Disk Telegram Chunk Pipeline:** Media stays inside private Telegram channels (`0–4 GB`). Go MTProto (`gotd/td`) workers fetch strictly `1 MiB` (`1,048,576`-byte) aligned slices via `upload.getFile`, enforce full **RFC 9110 `Range` (`206 Partial Content`) / `HEAD` / `ETag`**, prefetch a bounded sliding window (`STREAM_PREFETCH_CHUNKS`), stripe segments across healthy bots, and make **zero database queries while streaming bytes**.
 2. **One Account, Every Media Type:** Logging in once unlocks Movies & Series (`internal/catalog/` + TMDB), Live TV (`internal/iptv/` `iptv-org` channels), and Hi-Res Aurora Music (`internal/music/` + BaRT Taste Radio + 10-band DSP + 36-bar FFT spectrum visualizer), with per-profile watch progress, likes, playlists, PINs, and Kids mode (`X-Profile-Id`).
 3. **Intelligent Multi-Node Routing:** A Main Coordinator watches live push/pull load across **3 tiers of streaming workers**, routing Android/Desktop streams, Web `/watch` playback, and IDM/FDM `/dl/` downloads without saturating any single VPS or leaking Telegram internals.
-4. **Automated Everything:** Provisioning a brand-new VPS over SSH, scaling encrypted bot tokens across nodes, building CI releases on GitHub, rolling out binary updates across fleet nodes, and pushing client OTA updates to `/downloads` are built straight into the repo.
+4. **Automated Everything:** A **1-line Ubuntu bootstrapper + Web GUI Setup Wizard** brings up Main from scratch cleanly, while zero-touch SSH provisioning, encrypted central bot leasing, GitHub CI releases, rolling staged fleet deployments, and client `/downloads` OTA updates are built straight into the repo.
 
 ---
 
@@ -183,6 +183,7 @@ Powered cleanly by Pure Go (`internal/provisioner/vps.go` + [internal/server/onb
 - **Stage 1 Canary (`tg-dirl --upgrade-fleet --stage canary`):** Upgrades `1` (or `2`) healthy Tier-2 worker node first while Main & remaining workers stay untouched on `N-1`, validating `/healthz`, commit SHA, **`10s` anti-crash-loop soak**, HTTPS TLS, and Main cluster overview visibility. Failures restore `.bak` and trip the **Circuit Breaker**.
 - **Stage 2 Main Self-Updater ([deploy/scripts/update-main.sh](deploy/scripts/update-main.sh)):** Snapshots the healthy running binary to `.last-good`, swaps `latest`, checks local `/healthz` up to **`45s`** (commit + readiness), runs an **`8s` soak gate**, verifies `https://play.hxdev.in/api/public/status`, and **auto-rolls back to `.last-good`** on any fault.
 - **Stage 3 Rolling Fleet & Tier-3 Standby:** Sequentially upgrades remaining Tier-2 -> Tier-1 nodes one at a time with `.bak` rollback, triggers optional Koyeb standby hooks, posts results to GitHub Step Summary & Telegram `OWNER_IDS`, and supports manual **`rollback_last_good`** dispatch or `AURORA_AUTO_DEPLOY=false` pause.
+- **Official Upstream or Private Cloned Fork (`GITHUB_REPO` / `GITHUB_TOKEN`):** Select **Official Upstream (`hashir-one/AuroraPlay`)** or your own public/private cloned fork during Setup (or later in `/ops` Settings). Main's `aurora-update-main` and fleet upgrader support authenticated GitHub Releases API downloads cleanly while streaming verified binaries over SSH without placing PATs onto worker nodes.
 
 ### 4. Client Distribution Automation (`cmd/deploy`)
 [cmd/deploy](cmd/deploy) publishes signed client releases directly to Main's authenticated admin release upload endpoints using stealth `/sso/` auth (`SECRET_KEY`):
@@ -258,6 +259,15 @@ Optional installer flags (pass via `sudo bash -s -- ...`):
 - **Use a Cloned / Private Fork for Updates & CI/CD:** `--repo <owner/repo> --token <github_pat>` *(can also be chosen later in Web GUI Step 1)*
 - **Re-open Setup GUI Later:** `--reconfigure`
 - **Cleanly Remove Services:** `--uninstall`
+
+> [!IMPORTANT]
+> Before completing Step 3 & Step 4 in the Web Setup Wizard:
+> 1. Ensure **Inbound TCP ports `80` and `443`** are open in your cloud firewall / Security Group (so Caddy can issue automatic HTTPS certificates and serve `/healthz`).
+> 2. Promote your primary `BOT_TOKEN` to **Administrator** inside your private `LOG_CHANNEL` so live `getChatMember` preflight verification passes cleanly.
+
+Day-2 CLI helpers installed automatically on Ubuntu by `install.sh`:
+- `aurora-admin` — mints a fresh one-time `/sso/<token>` login URL for `/ops` from SSH.
+- `sudo aurora-update-main` — pulls & SHA-256 verifies `latest` updates from your configured `GITHUB_REPO` with `8s` soak check & `.last-good` rollback.
 
 Open the one-time `?token=...` URL printed in your terminal to complete the 4-step browser wizard:
 1. **Domain & Updates Repo:** Confirms your VPS Public IPv4, verifies your **Non-Proxied Grey-Cloud domain**, sets admin credentials, and lets you track **Official Upstream (`hashir-one/AuroraPlay`)** or your own **Private/Public Cloned Fork** for CI/CD updates.
