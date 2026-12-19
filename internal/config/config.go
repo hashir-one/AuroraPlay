@@ -38,6 +38,9 @@ type Config struct {
 	DatabaseURL     string
 	SessionDir      string
 	DataDir         string
+	// DefaultGitHubRepo hosts AuroraPlay binary & updater releases when GITHUB_REPO is unset.
+	GitHubRepo      string
+	GitHubToken     string
 	TGFilePoolSize  int
 	SecretKey       []byte
 	GeneratedSecret bool
@@ -209,6 +212,8 @@ func Load(envFile string) (*Config, error) {
 		DesktopURL:                 strings.TrimSpace(os.Getenv("DESKTOP_URL")),
 		DesktopFileName:            getEnvDefault("DESKTOP_FILENAME", "AuroraPlay-Setup.exe"),
 		DesktopReleaseNotes:        strings.TrimSpace(os.Getenv("DESKTOP_RELEASE_NOTES")),
+		GitHubRepo:                 normalizeGitHubRepoDefault(getEnvFirst("GITHUB_REPO", "AURORA_GITHUB_REPO")),
+		GitHubToken:                getEnvFirst("GITHUB_TOKEN", "GITHUB_PAT"),
 		TGFilePoolSize:             getEnvInt("TG_FILE_POOL_SIZE", 4),
 		StreamPrefetchChunks:       getEnvInt("STREAM_PREFETCH_CHUNKS", 4),
 		StreamStripeBots:           clampStripeBotsEnv(getEnvInt("STREAM_STRIPE_BOTS", 0)),
@@ -496,6 +501,56 @@ func clampInt(v, minV, maxV int) int {
 		return maxV
 	}
 	return v
+}
+
+// DefaultGitHubRepo is the upstream AuroraPlay repository slug.
+const DefaultGitHubRepo = "hashir-one/AuroraPlay"
+
+// NormalizeGitHubRepo validates an owner/repo slug (e.g. "hashir-one/AuroraPlay").
+func NormalizeGitHubRepo(raw string) (string, error) {
+	clean := strings.TrimSpace(raw)
+	clean = strings.TrimPrefix(clean, "https://github.com/")
+	clean = strings.TrimPrefix(clean, "http://github.com/")
+	clean = strings.TrimSuffix(clean, ".git")
+	clean = strings.Trim(clean, "/")
+	if clean == "" {
+		return DefaultGitHubRepo, nil
+	}
+	parts := strings.Split(clean, "/")
+	if len(parts) != 2 || !isSafeRepoSegment(parts[0]) || !isSafeRepoSegment(parts[1]) {
+		return "", fmt.Errorf("invalid GitHub repository slug %q (expected owner/repo)", raw)
+	}
+	return parts[0] + "/" + parts[1], nil
+}
+
+func isSafeRepoSegment(s string) bool {
+	if s == "" || len(s) > 100 || s == "." || s == ".." {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.') {
+			return false
+		}
+	}
+	return true
+}
+
+func normalizeGitHubRepoDefault(raw string) string {
+	norm, err := NormalizeGitHubRepo(raw)
+	if err != nil {
+		return DefaultGitHubRepo
+	}
+	return norm
+}
+
+func getEnvFirst(keys ...string) string {
+	for _, k := range keys {
+		if v := strings.TrimSpace(os.Getenv(k)); v != "" {
+			return v
+		}
+	}
+	return ""
 }
 
 func getEnvBool(key string, def bool) bool {

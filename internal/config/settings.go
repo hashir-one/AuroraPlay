@@ -94,6 +94,7 @@ type RuntimeSettings struct {
 	IPTVCustomM3UURL        string   `json:"iptv_custom_m3u_url"`
 	IPTVSyncIntervalHours   int      `json:"iptv_sync_interval_hours"`
 	IPTVIncludeUnlisted     bool     `json:"iptv_include_unlisted"`
+	GitHubRepo              string   `json:"github_repo,omitempty"`
 }
 
 // RuntimePatch updates any non-nil runtime field atomically.
@@ -157,6 +158,7 @@ type RuntimePatch struct {
 	IPTVCustomM3UURL        *string   `json:"iptv_custom_m3u_url,omitempty"`
 	IPTVSyncIntervalHours   *int      `json:"iptv_sync_interval_hours,omitempty"`
 	IPTVIncludeUnlisted     *bool     `json:"iptv_include_unlisted,omitempty"`
+	GitHubRepo              *string   `json:"github_repo,omitempty"`
 	AdminUser               *string   `json:"admin_user,omitempty"`
 	NewAdminPassword     *string   `json:"new_admin_password,omitempty"`
 }
@@ -185,6 +187,8 @@ type BootSummary struct {
 	AdminPasswordSource string `json:"admin_password_source"`
 	AdminPath           string `json:"admin_path"`
 	AdminStealth        bool   `json:"admin_stealth"`
+	GitHubRepo          string `json:"github_repo"`
+	GitHubTokenSet      bool   `json:"github_token_set"`
 }
 
 type persistedSettingsFile struct {
@@ -495,6 +499,11 @@ func (c *Config) applyRuntimeWithVersionLocked(rt *RuntimeSettings, version int)
 		c.DesktopSHA256 = strings.TrimSpace(rt.DesktopSHA256)
 		c.DesktopReleaseNotes = strings.TrimSpace(rt.DesktopReleaseNotes)
 	}
+	if repo := strings.TrimSpace(rt.GitHubRepo); repo != "" {
+		if norm, err := NormalizeGitHubRepo(repo); err == nil {
+			c.GitHubRepo = norm
+		}
+	}
 	return nil
 }
 
@@ -570,6 +579,7 @@ func (c *Config) snapshotRuntimeLocked() RuntimeSettings {
 		IPTVCustomM3UURL:        c.IPTVCustomM3UURL,
 		IPTVSyncIntervalHours:   c.effectiveIPTVSyncIntervalLocked(),
 		IPTVIncludeUnlisted:     c.IPTVIncludeUnlisted,
+		GitHubRepo:              c.effectiveGitHubRepoLocked(),
 	}
 }
 
@@ -981,6 +991,13 @@ func (c *Config) ApplyRuntimePatch(p RuntimePatch) (RuntimeSettings, error) {
 		return next, err
 	}
 
+	if p.GitHubRepo != nil {
+		norm, err := NormalizeGitHubRepo(*p.GitHubRepo)
+		if err != nil {
+			return next, err
+		}
+		next.GitHubRepo = norm
+	}
 	if p.AdminUser != nil {
 		u := strings.TrimSpace(*p.AdminUser)
 		if u == "" || len(u) > 64 {
@@ -1196,6 +1213,28 @@ func (c *Config) GetIPTVIncludeUnlisted() bool {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	return c.IPTVIncludeUnlisted
+}
+
+func (c *Config) effectiveGitHubRepoLocked() string {
+	norm, err := NormalizeGitHubRepo(c.GitHubRepo)
+	if err != nil || norm == "" {
+		return DefaultGitHubRepo
+	}
+	return norm
+}
+
+// GetGitHubRepo returns the configured owner/repo release & CD source slug.
+func (c *Config) GetGitHubRepo() string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.effectiveGitHubRepoLocked()
+}
+
+// GetGitHubToken returns the optional GitHub PAT for private forked repo updates.
+func (c *Config) GetGitHubToken() string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return strings.TrimSpace(c.GitHubToken)
 }
 
 // HashPassword hashes a plaintext password with a random 16-byte salt using SHA-256.
@@ -1801,6 +1840,8 @@ func (c *Config) GetBootSummary() BootSummary {
 		AdminPasswordSource: pwSrc,
 		AdminPath:           c.effectiveAdminPathLocked(),
 		AdminStealth:        c.AdminStealth,
+		GitHubRepo:          c.effectiveGitHubRepoLocked(),
+		GitHubTokenSet:      strings.TrimSpace(c.GitHubToken) != "",
 	}
 }
 
@@ -1853,6 +1894,7 @@ func (c *Config) RenderEnvExport() string {
 	fmt.Fprintf(&sb, "IPTV_INCLUDE_UNLISTED=%t\n", rt.IPTVIncludeUnlisted)
 	fmt.Fprintf(&sb, "ADMIN_PATH=%s\n", rt.AdminPath)
 	fmt.Fprintf(&sb, "ADMIN_STEALTH=%t\n", rt.AdminStealth)
+	fmt.Fprintf(&sb, "GITHUB_REPO=%s\n", rt.GitHubRepo)
 	if rt.AppVersion != "" {
 		fmt.Fprintf(&sb, "APP_VERSION=%s\n", rt.AppVersion)
 	}

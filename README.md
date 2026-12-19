@@ -222,25 +222,57 @@ AuroraPlay/
 │   ├── music/       # BaRT Taste Radio, LRC lyrics, DSP & React 19 SPA bundle
 │   ├── provisioner/ # Pure-Go SSH VPS provisioner, Caddy/systemd & rolling updater
 │   ├── server/      # HTTP Range server, /watch, /downloads, /ops, RPC & REST APIs
+│   ├── setup/       # Fresh VPS Web GUI Setup Wizard, DNS/GitHub/DB/Telegram preflight
 │   ├── state/       # HeartbeatPusher, KeepAlivePinger, 3-Tier NodePool & BotPoolController
 │   ├── stream/      # 1 MiB Telegram chunk fetcher, bounded prefetcher & LRU cache
 │   ├── tg/          # gotd MTProto pool, runtime bot assignment & promoter service
-│   └── web/         # Embedded home, downloads, title, watch, admin & humor HTML templates
+│   └── web/         # Embedded home, downloads, setup, watch, admin & humor HTML templates
 ├── desktop/         # Qt 6 / QML / C++20 AuroraPlay Desktop + WiX/NSIS build scripts
 ├── android/         # Kotlin / Jetpack Compose AuroraPlay Android app
-└── deploy/          # Docker, systemd units, Caddy/Nginx configs & update-main.sh
+└── deploy/          # Ubuntu install.sh, CD updater scripts, Docker, systemd & Caddy configs
 ```
 
 ---
 
 ## Quick Setup & Development
 
-### 1. Prerequisites
+### 1. 1-Line Fresh Ubuntu VPS Installer (Web GUI Setup Wizard)
+
+Deploy the Main Coordinator on a clean Ubuntu server without installing Go or editing config files manually. The bootstrapper validates OS & hardware minimums, auto-provisions `/swapfile`, installs Caddy + Day-2 tools (`aurora-update-main`, `aurora-admin`), and starts a tokenized **Web GUI Setup Wizard** on your VPS IP.
+
+#### VPS Requirements
+| Requirement | Minimum | Recommended | Auto-Handled |
+| :--- | :--- | :--- | :--- |
+| **OS** | **Ubuntu 22.04 LTS** or **24.04 LTS** (`amd64` / `arm64`) | Ubuntu 24.04 LTS | Enforced at startup |
+| **RAM** | **512 MiB** (`384 MiB` hard floor) | **1–2 GiB+** | `GOMEMLIMIT` auto-tuned (~75% RAM) |
+| **Swap** | Auto-created if `< 512 MiB` | **2 GiB** (`/swapfile`) | Auto-created (`vm.swappiness=10`) when disk allows |
+| **Free Disk (`/`)** | **1.0 GiB** free | **2.5 GiB+** (for swap + Local PostgreSQL) | Verified before install |
+| **Network & DNS** | **Public IPv4**, TCP ports **`80` & `443`** open, **Non-Proxied Domain** (`A` record -> VPS IP, Cloudflare Proxy OFF / Grey Cloud) | Dedicated subdomain on Grey Cloud | Verified live in Step 1 before issuing HTTPS |
+
+#### Run One Command on Your Fresh Ubuntu VPS
+```bash
+curl -fsSL https://raw.githubusercontent.com/hashir-one/AuroraPlay/main/deploy/scripts/install.sh | sudo bash
+```
+
+Optional installer flags (pass via `sudo bash -s -- ...`):
+- **Use a Cloned / Private Fork for Updates & CI/CD:** `--repo <owner/repo> --token <github_pat>` *(can also be chosen later in Web GUI Step 1)*
+- **Re-open Setup GUI Later:** `--reconfigure`
+- **Cleanly Remove Services:** `--uninstall`
+
+Open the one-time `?token=...` URL printed in your terminal to complete the 4-step browser wizard:
+1. **Domain & Updates Repo:** Confirms your VPS Public IPv4, verifies your **Non-Proxied Grey-Cloud domain**, sets admin credentials, and lets you track **Official Upstream (`hashir-one/AuroraPlay`)** or your own **Private/Public Cloned Fork** for CI/CD updates.
+2. **Database:** Auto-install Local PostgreSQL on the same Ubuntu VPS (`auroraplay`) or connect an external `DATABASE_URL` (with live schema test).
+3. **Telegram Core:** Enter `API_ID`, `API_HASH`, `BOT_TOKEN`, `LOG_CHANNEL`, and `OWNER_IDS` — verified live via Bot API `getMe` + `LOG_CHANNEL` Admin check.
+4. **Launch & Expand Cluster:** Atomically configures `.env`, Caddy Automatic HTTPS, and `tg-dirl.service`, then opens **`/ops/onboarding`** via one-time SSO so you can immediately scale worker VPS nodes and pooled bots.
+
+---
+
+### 2. Local Development Prerequisites
 - **Go 1.26+** ([go.mod](go.mod))
 - **Telegram Credentials:** `API_ID` & `API_HASH` from [my.telegram.org](https://my.telegram.org), primary `BOT_TOKEN` (plus optional `MULTI_TOKENS` via `@BotFather`), and a private Telegram **Broadcast Channel** (`LOG_CHANNEL`) with all bots promoted to **Administrators**.
 - **PostgreSQL (`DATABASE_URL`):** Recommended in production for multi-profile sync, catalog & Live TV state, Music history, Central Bot Pool leases, and VPS Fleet persistence (falls back to JSON/memory for local testing).
 
-### 2. Clone & Run Main Coordinator (`BOT_MODE=full`)
+### 3. Clone & Run Main Coordinator (`BOT_MODE=full`)
 ```bash
 git clone https://github.com/hashir-one/AuroraPlay.git
 cd AuroraPlay
@@ -249,7 +281,7 @@ cp .env.example .env
 go run ./cmd/bot
 ```
 
-### 3. Run Standalone Aurora Music Studio (Dev)
+### 4. Run Standalone Aurora Music Studio (Dev)
 ```bash
 # Optional: rebuild embedded React 19 + TypeScript SPA
 cd internal/music/web_src && npm ci && npm run build && cd ../../..
@@ -258,7 +290,7 @@ cd internal/music/web_src && npm ci && npm run build && cd ../../..
 go run ./cmd/music -addr 127.0.0.1:8095
 ```
 
-### 4. Deploy Worker Nodes (Zero-Touch SSH, Koyeb Docker, or Compose)
+### 5. Deploy Worker Nodes (Zero-Touch SSH, Koyeb Docker, or Compose)
 - **Automated VPS Worker (Recommended):** Switch your worker subdomain (e.g. `worker1.example.com`) to Cloudflare **DNS Only (Grey Cloud)**, open `/ops` -> **Onboarding / VPS Fleet**, enter the server SSH details + role (`hybrid`, `stream_app`, or `standby`), and AuroraPlay provisions Caddy, TLS, swap, systemd, and bots automatically.
 - **Koyeb 512 MB Standby Worker ([Dockerfile](Dockerfile)):** Set `BOT_MODE=worker`, `MIN_ANCHOR_BOTS=0` (or distinct `BOT_TOKEN`), identical `SECRET_KEY` & `LOG_CHANNEL`, `TG_FILE_POOL_SIZE=4`, `STREAM_PREFETCH_CHUNKS=2`, `MAX_INFLIGHT_CHUNKS_PER_WORKER=10`, `CHUNK_CACHE_MB=16`, and register the worker URL on Main (`KEEPALIVE_ENABLED=true`, `KEEPALIVE_INTERVAL_SEC=240`).
 - **Local Compose:**
@@ -266,7 +298,7 @@ go run ./cmd/music -addr 127.0.0.1:8095
   docker compose up -d --build
   ```
 
-### 5. Build Clients Locally & Publish to `/downloads`
+### 6. Build Clients Locally & Publish to `/downloads`
 ```powershell
 # Windows Desktop (Qt 6.8 MSVC + libmpv + WiX/NSIS -> dist/)
 powershell -ExecutionPolicy Bypass -File .\desktop\packaging\build-desktop.ps1 -Version "1.2.0"

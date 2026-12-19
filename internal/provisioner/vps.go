@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -195,14 +196,17 @@ type StepCallback func(stepKey, status, message string)
 
 // Provisioner executes pure-Go SSH provisioning, Caddy/systemd rendering, GitHub binary upgrades, and health gates.
 type Provisioner struct {
-	log           *zap.Logger
-	githubRepo    string
-	githubBaseURL string
-	selfExePath   string
-	lookupIPFn    func(host string) ([]net.IP, error)
-	httpClient    *http.Client
-	dialSSHClient func(ctx context.Context, addr, user, pass string) (*ssh.Client, error)
-	healthWaitMax time.Duration
+	log              *zap.Logger
+	mu               sync.RWMutex
+	githubRepo       string
+	githubToken      string
+	githubBaseURL    string
+	githubAPIBaseURL string
+	selfExePath      string
+	lookupIPFn       func(host string) ([]net.IP, error)
+	httpClient       *http.Client
+	dialSSHClient    func(ctx context.Context, addr, user, pass string) (*ssh.Client, error)
+	healthWaitMax    time.Duration
 }
 
 // NewProvisioner creates a production-ready VPSProvisioner.
@@ -215,13 +219,41 @@ func NewProvisioner(log *zap.Logger, githubRepo string) *Provisioner {
 		repo = DefaultGitHubRepo
 	}
 	return &Provisioner{
-		log:           log.Named("provisioner"),
-		githubRepo:    repo,
-		githubBaseURL: "https://github.com",
-		selfExePath:   "/proc/self/exe",
-		lookupIPFn:    net.LookupIP,
-		httpClient:    &http.Client{Timeout: 8 * time.Second},
-		healthWaitMax: 35 * time.Second,
+		log:              log.Named("provisioner"),
+		githubRepo:       repo,
+		githubBaseURL:    "https://github.com",
+		githubAPIBaseURL: "https://api.github.com",
+		selfExePath:      "/proc/self/exe",
+		lookupIPFn:       net.LookupIP,
+		httpClient:       &http.Client{Timeout: 8 * time.Second},
+		healthWaitMax:    35 * time.Second,
+	}
+}
+
+// SetGitHubRepo updates the owner/repo release source used for worker upgrades and installs.
+func (p *Provisioner) SetGitHubRepo(repo string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	r := strings.TrimSpace(repo)
+	if r == "" {
+		r = DefaultGitHubRepo
+	}
+	p.githubRepo = r
+}
+
+// SetGitHubToken sets an optional GitHub PAT for private forked repo release downloads.
+func (p *Provisioner) SetGitHubToken(token string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.githubToken = strings.TrimSpace(token)
+}
+
+// SetGitHubAPIBaseURL overrides https://api.github.com for offline testing.
+func (p *Provisioner) SetGitHubAPIBaseURL(baseURL string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if strings.TrimSpace(baseURL) != "" {
+		p.githubAPIBaseURL = strings.TrimRight(strings.TrimSpace(baseURL), "/")
 	}
 }
 
@@ -840,8 +872,44 @@ func (p *Provisioner) installBinaryRemote(
 	if arch != "amd64" && arch != "arm64" {
 		return "", fmt.Errorf("unsupported CPU architecture %q (expected amd64 or arm64)", arch)
 	}
+	p.mu.RLock()
+	repo := p.githubRepo
+	token := p.githubToken
+	baseURL := p.githubBaseURL
+	apiBaseURL := p.githubAPIBaseURL
+	p.mu.RUnlock()
+
 	assetName := "tg-dirl-linux-" + arch
-	releaseBase := strings.TrimRight(p.githubBaseURL, "/") + "/" + p.githubRepo + "/releases/download/latest"
+	if token != "" {
+		if onLine != nil {
+			onLine(fmt.Sprintf("[bin] Fetching private release %s (%s) via Main...", repo, assetName))
+		}
+		tmpFile, pErr := p.downloadPrivateReleaseAsset(ctx, apiBaseURL, repo, token, assetName)
+		if pErr == nil {
+			defer os.Remove(tmpFile)
+			f, oErr := os.Open(tmpFile)
+			if oErr == nil {
+				defer f.Close()
+				_, _ = runSSHCommandStream(ctx, cli, needSudo, pass, fmt.Sprintf("if [ -f /usr/local/bin/tg-dirl ]; then cp -f /usr/local/bin/tg-dirl /usr/local/bin/tg-dirl.bak 2>/dev/null || true; fi; systemctl stop %s 2>/dev/null || true", shellQuote(svcName)), onLine)
+				if uErr := uploadSSHData(ctx, cli, needSudo, pass, "/usr/local/bin/tg-dirl", "0755", f); uErr != nil {
+					return "", fmt.Errorf("stream private release binary: %w", uErr)
+				}
+				if onLine != nil {
+					onLine("[bin] Uploaded verified private release binary cleanly")
+				}
+				return "github_private_release", nil
+			}
+			pErr = oErr
+		}
+		if runtime.GOOS != "linux" || runtime.GOARCH != arch {
+			return "", fmt.Errorf("private GitHub release %s download failed: %w", repo, pErr)
+		}
+		if onLine != nil {
+			onLine(fmt.Sprintf("[bin] Private GitHub fetch failed (%v); falling back to Main binary...", pErr))
+		}
+	}
+
+	releaseBase := strings.TrimRight(baseURL, "/") + "/" + repo + "/releases/download/latest"
 	binURL := releaseBase + "/" + assetName
 	sumURL := releaseBase + "/SHA256SUMS.txt"
 
@@ -868,16 +936,18 @@ install -m 0755 "$tmpdir/%s" /usr/local/bin/tg-dirl
 echo "[bin] Installed /usr/local/bin/tg-dirl cleanly"
 `, shellQuote(sumURL), shellQuote(binURL), assetName, assetName, assetName, assetName, shellQuote(svcName), assetName)
 
-	if _, dlErr := runSSHCommandStream(ctx, cli, needSudo, pass, dlScript, onLine); dlErr == nil {
-		return "github_release", nil
-	} else if runtime.GOOS != "linux" || runtime.GOARCH != arch {
-		return "", fmt.Errorf("failed downloading %s from %s and local binary (%s/%s) cannot fallback: %w",
-			assetName, releaseBase, runtime.GOOS, runtime.GOARCH, dlErr)
+	if token == "" {
+		if _, dlErr := runSSHCommandStream(ctx, cli, needSudo, pass, dlScript, onLine); dlErr == nil {
+			return "github_release", nil
+		} else if runtime.GOOS != "linux" || runtime.GOARCH != arch {
+			return "", fmt.Errorf("failed downloading %s from %s and local binary (%s/%s) cannot fallback: %w",
+				assetName, releaseBase, runtime.GOOS, runtime.GOARCH, dlErr)
+		}
+		if onLine != nil {
+			onLine("[bin] GitHub download failed; streaming local Main binary fallback...")
+		}
 	}
 
-	if onLine != nil {
-		onLine("[bin] GitHub download failed; streaming local Main binary fallback...")
-	}
 	f, oErr := os.Open(p.selfExePath)
 	if oErr != nil {
 		return "", fmt.Errorf("github download failed and open self binary %s failed: %w", p.selfExePath, oErr)
@@ -892,6 +962,117 @@ echo "[bin] Installed /usr/local/bin/tg-dirl cleanly"
 		onLine("[bin] Uploaded self_binary fallback cleanly")
 	}
 	return "self_binary", nil
+}
+
+func (p *Provisioner) downloadPrivateReleaseAsset(ctx context.Context, apiBaseURL, repo, token, assetName string) (string, error) {
+	relURL := strings.TrimRight(apiBaseURL, "/") + "/repos/" + repo + "/releases/tags/latest"
+	reqCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, relURL, nil)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Accept", "application/vnd.github+json")
+	req.Header.Set("User-Agent", "AuroraPlay-Provisioner")
+	client := p.httpClient
+	if client == nil {
+		client = &http.Client{Timeout: 60 * time.Second}
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("github release API HTTP %d", resp.StatusCode)
+	}
+	var rel struct {
+		Assets []struct {
+			Name string `json:"name"`
+			URL  string `json:"url"`
+		} `json:"assets"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&rel); err != nil {
+		return "", err
+	}
+	var sumAPIURL, binAPIURL string
+	for _, a := range rel.Assets {
+		switch a.Name {
+		case "SHA256SUMS.txt":
+			sumAPIURL = a.URL
+		case assetName:
+			binAPIURL = a.URL
+		}
+	}
+	if sumAPIURL == "" || binAPIURL == "" {
+		return "", fmt.Errorf("missing release assets (%s / SHA256SUMS.txt) in %s@latest", assetName, repo)
+	}
+
+	dlClient := &http.Client{Timeout: 180 * time.Second}
+	if p.httpClient != nil && p.httpClient.Transport != nil {
+		dlClient.Transport = p.httpClient.Transport
+	}
+	fetchAsset := func(u string, dst io.Writer) error {
+		dCtx, dCancel := context.WithTimeout(ctx, 180*time.Second)
+		defer dCancel()
+		r, err := http.NewRequestWithContext(dCtx, http.MethodGet, u, nil)
+		if err != nil {
+			return err
+		}
+		r.Header.Set("Authorization", "Bearer "+token)
+		r.Header.Set("Accept", "application/octet-stream")
+		r.Header.Set("User-Agent", "AuroraPlay-Provisioner")
+		res, err := dlClient.Do(r)
+		if err != nil {
+			return err
+		}
+		defer res.Body.Close()
+		if res.StatusCode != http.StatusOK {
+			return fmt.Errorf("asset HTTP %d", res.StatusCode)
+		}
+		_, err = io.Copy(dst, res.Body)
+		return err
+	}
+
+	var sumBuf bytes.Buffer
+	if err := fetchAsset(sumAPIURL, &sumBuf); err != nil {
+		return "", fmt.Errorf("fetch SHA256SUMS.txt: %w", err)
+	}
+	wantSHA := parseSHA256ForAsset(sumBuf.String(), assetName)
+	if wantSHA == "" {
+		return "", fmt.Errorf("no checksum entry for %s in SHA256SUMS.txt", assetName)
+	}
+
+	tmp, err := os.CreateTemp("", "aurora-priv-bin-*")
+	if err != nil {
+		return "", err
+	}
+	tmpPath := tmp.Name()
+	h := sha256.New()
+	mw := io.MultiWriter(tmp, h)
+	if err := fetchAsset(binAPIURL, mw); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+		return "", fmt.Errorf("fetch %s: %w", assetName, err)
+	}
+	_ = tmp.Close()
+	gotSHA := hex.EncodeToString(h.Sum(nil))
+	if !strings.EqualFold(gotSHA, wantSHA) {
+		_ = os.Remove(tmpPath)
+		return "", fmt.Errorf("checksum mismatch for %s (got %s, want %s)", assetName, gotSHA, wantSHA)
+	}
+	return tmpPath, nil
+}
+
+func parseSHA256ForAsset(sums, assetName string) string {
+	for _, line := range strings.Split(sums, "\n") {
+		fields := strings.Fields(strings.TrimSpace(line))
+		if len(fields) >= 2 && strings.TrimPrefix(fields[1], "*") == assetName {
+			return strings.ToLower(fields[0])
+		}
+	}
+	return ""
 }
 
 func buildSystemPrepScript(maxSwapMiB int) string {

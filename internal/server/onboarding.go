@@ -1507,7 +1507,7 @@ func (s *Server) handleVPSFleetList(w http.ResponseWriter, r *http.Request) {
 	bi := version.Current()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"nodes":       views,
-		"github_repo": provisioner.DefaultGitHubRepo,
+		"github_repo": s.cfg.GetGitHubRepo(),
 		"primary": map[string]any{
 			"node_url":      s.cfg.GetBaseURL(),
 			"version":       bi.Version,

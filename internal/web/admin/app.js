@@ -228,6 +228,10 @@
     const p = (window.location.pathname || '').replace(/\/+$/, '');
     const base = ADMIN_BASE.replace(/\/+$/, '');
     if (!p || p === base) {
+      const hashSlug = String(window.location.hash || '').replace(/^#/, '').toLowerCase();
+      if (hashSlug && Object.prototype.hasOwnProperty.call(PAGES, hashSlug)) {
+        return hashSlug;
+      }
       return Object.prototype.hasOwnProperty.call(PAGES, INITIAL_PAGE) ? INITIAL_PAGE : 'overview';
     }
     const prefix = `${base}/`;
@@ -2116,6 +2120,7 @@
     if ($('sAdminStealth')) $('sAdminStealth').checked = !!rt.admin_stealth;
     if ($('sAdminUser')) $('sAdminUser').value = (d.boot && d.boot.admin_user) || 'admin';
     if ($('sAdminPass')) $('sAdminPass').value = '';
+    if ($('sGitHubRepo')) $('sGitHubRepo').value = rt.github_repo || (d.boot && d.boot.github_repo) || 'hashir-one/AuroraPlay';
 
     // Catalog Prefs & Live TV Prefs
     if ($('sTmdbKey')) $('sTmdbKey').value = rt.tmdb_api_key || '';
@@ -2166,6 +2171,7 @@
         ['Database Mode', b.database_mode || '-'],
         ['Session Dir / Data Dir', `${b.session_dir || '-'} | ${b.data_dir || '-'}`],
         ['Secret Mode', `${b.secret_mode || '-'} (${b.secret_fingerprint || '-'})`],
+        ['GitHub Updates', `${b.github_repo || 'hashir-one/AuroraPlay'}${b.github_token_set ? ' (private token configured)' : ' (public)'}`],
         ['Admin Auth', `${b.admin_user || '-'} (${b.admin_password_source || '-'}) • Path: ${b.admin_path || '-'}`],
       ].forEach(([k, v]) => {
         const tr = document.createElement('tr');
@@ -2277,6 +2283,7 @@
       maintenance_mode: !!$('sMaint')?.checked,
       admin_path: ($('sAdminPath')?.value || '').trim(),
       admin_stealth: !!$('sAdminStealth')?.checked,
+      github_repo: ($('sGitHubRepo')?.value || '').trim(),
     };
     const u = ($('sAdminUser')?.value || '').trim();
     if (u) patch.admin_user = u;

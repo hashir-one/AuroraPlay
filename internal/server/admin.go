@@ -187,7 +187,15 @@ func (s *Server) handleDynamicAdminSSO(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.setAdminCookieAt(w, r, s.cfg.GetAdminPath(), sessTok, int(adminSessionTTL.Seconds()))
-	http.Redirect(w, r, s.cfg.GetAdminPath(), http.StatusFound)
+	http.Redirect(w, r, s.adminRedirectTarget(r.URL.Query().Get("next")), http.StatusFound)
+}
+
+func (s *Server) adminRedirectTarget(rawNext string) string {
+	base := s.cfg.GetAdminPath()
+	if slug, ok := web.ResolveAdminPageSlug(rawNext); ok && slug != "" && slug != "overview" {
+		return base + "/" + slug
+	}
+	return base
 }
 
 func (s *Server) handleAdminSSO(w http.ResponseWriter, r *http.Request) {
@@ -222,7 +230,7 @@ func (s *Server) handleAdminSSO(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.setAdminCookieAt(w, r, s.cfg.GetAdminPath(), sessTok, int(adminSessionTTL.Seconds()))
-	http.Redirect(w, r, s.cfg.GetAdminPath(), http.StatusFound)
+	http.Redirect(w, r, s.adminRedirectTarget(r.URL.Query().Get("next")), http.StatusFound)
 }
 
 func (s *Server) handleAdminLogin(w http.ResponseWriter, r *http.Request) {
@@ -513,6 +521,9 @@ func (s *Server) syncRuntimeDeps(updated config.RuntimeSettings, immediate bool)
 	}
 	if s.botCtrl != nil {
 		s.botCtrl.Notify()
+	}
+	if rc, ok := s.provisioner.(interface{ SetGitHubRepo(string) }); ok {
+		rc.SetGitHubRepo(updated.GitHubRepo)
 	}
 	if immediate && updated.TMDBAPIKey != "" && s.catalog != nil {
 		if wake, ok := s.catalog.(interface{ TriggerTMDBEnricher() }); ok {

@@ -5,12 +5,20 @@ set -euo pipefail
 # with CDN retries, SHA256SUMS verification, healthy-only .last-good preservation,
 # 45s /healthz + commit match, 8s anti-crash-loop soak check, and automatic rollback.
 
-REPO="${GITHUB_REPO:-hashir-one/AuroraPlay}"
+REPO="${GITHUB_REPO:-}"
+TOKEN="${GITHUB_TOKEN:-${GITHUB_PAT:-}}"
 SERVICE_NAME="${SERVICE_NAME:-tg-dirl.service}"
 BIN_PATH="${BIN_PATH:-/usr/local/bin/tg-dirl}"
 BACKUP_PATH="${BIN_PATH}.bak"
 LAST_GOOD_PATH="${BIN_PATH}.last-good"
 PORT="${PORT:-8080}"
+ENV_FILE="${ENV_FILE:-/etc/tg-dirl/tg-dirl.env}"
+
+read_env_val() {
+  local key="$1"
+  [ -f "$ENV_FILE" ] || return 0
+  grep -E "^${key}=" "$ENV_FILE" 2>/dev/null | tail -n 1 | cut -d= -f2- | tr -d '[:space:]"'\''' || true
+}
 
 FORCE=""
 EXPECTED_COMMIT=""
@@ -79,11 +87,24 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 
-if [ -f /etc/tg-dirl/tg-dirl.env ]; then
-  PORT_FROM_ENV="$(grep -E '^PORT=' /etc/tg-dirl/tg-dirl.env | tail -n 1 | cut -d= -f2- | tr -d '[:space:]"'\''' || true)"
-  if [ -n "$PORT_FROM_ENV" ]; then
-    PORT="$PORT_FROM_ENV"
-  fi
+PORT_FROM_ENV="$(read_env_val PORT)"
+if [ -n "$PORT_FROM_ENV" ]; then
+  PORT="$PORT_FROM_ENV"
+fi
+if [ -z "$REPO" ]; then
+  REPO="$(read_env_val GITHUB_REPO)"
+fi
+if [ -z "$REPO" ]; then
+  REPO="$(read_env_val AURORA_GITHUB_REPO)"
+fi
+if [ -z "$REPO" ]; then
+  REPO="hashir-one/AuroraPlay"
+fi
+if [ -z "$TOKEN" ]; then
+  TOKEN="$(read_env_val GITHUB_TOKEN)"
+fi
+if [ -z "$TOKEN" ]; then
+  TOKEN="$(read_env_val GITHUB_PAT)"
 fi
 
 ARCH="$(uname -m)"
@@ -229,8 +250,16 @@ download_with_retry() {
   local url="$1"
   local dest="$2"
   local max_time="$3"
+  local accept_hdr="${4:-application/octet-stream}"
+  local hdrs=()
+  if [ -n "$TOKEN" ]; then
+    hdrs+=(-H "Authorization: Bearer ${TOKEN}")
+  fi
+  if [ -n "$accept_hdr" ]; then
+    hdrs+=(-H "Accept: ${accept_hdr}")
+  fi
   for attempt in 1 2 3; do
-    if curl -fsSL --connect-timeout 10 --max-time "$max_time" "$url" -o "$dest"; then
+    if curl -fsSL --connect-timeout 10 --max-time "$max_time" "${hdrs[@]}" "$url" -o "$dest"; then
       return 0
     fi
     if [ "$attempt" -lt 3 ]; then
@@ -242,8 +271,21 @@ download_with_retry() {
 }
 
 echo "[1/6] Fetching checksums & release asset (${ASSET}) from ${REPO}@latest..."
-download_with_retry "${BASE_URL}/SHA256SUMS.txt" "${TMPDIR}/SHA256SUMS.txt" 60
-download_with_retry "${BASE_URL}/${ASSET}" "${TMPDIR}/${ASSET}" 180
+if [ -n "$TOKEN" ]; then
+  API_URL="https://api.github.com/repos/${REPO}/releases/tags/latest"
+  download_with_retry "$API_URL" "${TMPDIR}/release.json" 45 "application/vnd.github+json"
+  SUM_API_URL="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(next((a["url"] for a in d.get("assets",[]) if a.get("name")=="SHA256SUMS.txt"), ""))' "${TMPDIR}/release.json")"
+  BIN_API_URL="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); n=sys.argv[2]; print(next((a["url"] for a in d.get("assets",[]) if a.get("name")==n), ""))' "${TMPDIR}/release.json" "$ASSET")"
+  if [ -z "$SUM_API_URL" ] || [ -z "$BIN_API_URL" ]; then
+    echo "Missing SHA256SUMS.txt or ${ASSET} in private release ${REPO}@latest" >&2
+    exit 1
+  fi
+  download_with_retry "$SUM_API_URL" "${TMPDIR}/SHA256SUMS.txt" 60 "application/octet-stream"
+  download_with_retry "$BIN_API_URL" "${TMPDIR}/${ASSET}" 180 "application/octet-stream"
+else
+  download_with_retry "${BASE_URL}/SHA256SUMS.txt" "${TMPDIR}/SHA256SUMS.txt" 60 ""
+  download_with_retry "${BASE_URL}/${ASSET}" "${TMPDIR}/${ASSET}" 180 ""
+fi
 
 echo "[2/6] Verifying SHA-256 checksum..."
 (cd "$TMPDIR" && grep -E "[[:space:]]${ASSET}\$" SHA256SUMS.txt | sha256sum -c -)

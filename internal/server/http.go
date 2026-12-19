@@ -961,6 +961,8 @@ func (s *Server) handleClusterHeartbeat(w http.ResponseWriter, r *http.Request) 
 func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
 	hb := s.BuildHeartbeatPayload()
 	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Access-Control-Allow-Origin", "*")
 	w.Header().Set("X-Aurora-Version", hb.VersionLabel)
 	statusText := "ok"
 	if !hb.Ready {

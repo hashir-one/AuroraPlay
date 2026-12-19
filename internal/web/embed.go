@@ -47,6 +47,9 @@ var downloadsTemplateHTML string
 //go:embed humor.html
 var humorTemplateHTML string
 
+//go:embed setup.html
+var setupTemplateHTML string
+
 //go:embed admin/layout.html
 var adminLayoutHTML string
 
@@ -119,6 +122,11 @@ func ResolveAdminPageSlug(subPath string) (string, bool) {
 // AdminHTML returns the embedded Admin Studio HTML bytes mounted at /ops.
 func AdminHTML() ([]byte, error) {
 	return AdminHTMLWithBase("/ops", "tg-dirl"), nil
+}
+
+// SetupHTML returns the embedded Obsidian & Gold Web Setup Wizard page.
+func SetupHTML() []byte {
+	return []byte(setupTemplateHTML)
 }
 
 // AdminHTMLWithBase returns the Admin Studio HTML rendered for the overview page with ADMIN_BASE and brand injected.

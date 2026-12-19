@@ -27,6 +27,7 @@ import (
 	"tg-dirl/internal/music"
 	"tg-dirl/internal/provisioner"
 	"tg-dirl/internal/server"
+	"tg-dirl/internal/setup"
 	"tg-dirl/internal/state"
 	"tg-dirl/internal/stream"
 	tginternal "tg-dirl/internal/tg"
@@ -48,6 +49,12 @@ func main() {
 	cdNotify := flag.Bool("cd-notify", false, "send a Telegram DM alert to configured OWNER_IDS via local admin API")
 	cdTitle := flag.String("cd-title", "AuroraPlay CD Update", "notification title for --cd-notify")
 	cdBody := flag.String("cd-body", "", "notification body for --cd-notify")
+	setupUI := flag.Bool("setup-ui", false, "launch embedded Obsidian & Gold Web Setup Wizard and exit")
+	setupListen := flag.String("setup-listen", "127.0.0.1:8080", "listen address for --setup-ui")
+	setupTokenFile := flag.String("setup-token-file", "/etc/tg-dirl/setup.token", "token file path for --setup-ui")
+	setupEnvOut := flag.String("setup-env-out", "/etc/tg-dirl/tg-dirl.env", "destination .env file written by --setup-ui")
+	setupDryRun := flag.Bool("setup-dry-run", false, "preview --setup-ui without mutating PostgreSQL, Caddy, or systemd")
+	setupPublicIP := flag.String("setup-public-ip", "", "optional public IPv4 override for --setup-ui")
 	envPath := flag.String("env", ".env", "optional path to .env file")
 	flag.Parse()
 
@@ -85,11 +92,46 @@ func main() {
 		}
 		return
 	}
+	if *setupUI {
+		if err := runSetupUI(setup.Options{
+			ListenAddr:       *setupListen,
+			TokenFilePath:    *setupTokenFile,
+			EnvOutPath:       *setupEnvOut,
+			DryRun:           *setupDryRun,
+			OverridePublicIP: strings.TrimSpace(*setupPublicIP),
+		}); err != nil {
+			fmt.Fprintf(os.Stderr, "setup-ui error: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
 
 	if err := runServer(*envPath); err != nil {
 		fmt.Fprintf(os.Stderr, "fatal: %v\n", err)
 		os.Exit(1)
 	}
+}
+
+func runSetupUI(opts setup.Options) error {
+	log, err := zap.NewProduction()
+	if err != nil {
+		log = zap.NewNop()
+	}
+	defer func() { _ = log.Sync() }()
+
+	srv, err := setup.NewServer(opts, log)
+	if err != nil {
+		return err
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	log.Info("AuroraPlay Web Setup Wizard listening",
+		zap.String("addr", opts.ListenAddr),
+		zap.Bool("dry_run", opts.DryRun),
+		zap.String("setup_url", fmt.Sprintf("http://%s/?token=%s", opts.ListenAddr, srv.Token())),
+	)
+	return srv.ListenAndServe(ctx)
 }
 
 func runAdminSSO(envPath string, ttl time.Duration, overrideURL string) error {
@@ -242,9 +284,10 @@ func runServer(envPath string) error {
 		}
 		if pgStore != nil {
 			promoterSvc := tginternal.NewPromoterService(cfg.APIID, cfg.APIHash, cfg.SecretKey, pgStore, log)
-			vpsProv := provisioner.NewProvisioner(log, provisioner.DefaultGitHubRepo)
+			vpsProv := provisioner.NewProvisioner(log, cfg.GetGitHubRepo())
+			vpsProv.SetGitHubToken(cfg.GetGitHubToken())
 			httpSrv.AttachOnboarding(pgStore, promoterSvc, vpsProv)
-			log.Info("Zero-Touch Onboarding & VPS Fleet Manager enabled")
+			log.Info("Zero-Touch Onboarding & VPS Fleet Manager enabled", zap.String("github_repo", cfg.GetGitHubRepo()))
 		}
 		nodePool.Start(ctx)
 		h := bot.NewHandler(cfg, log, pool, resolver, signer, httpSrv, st, nodePool, dispatcher)
