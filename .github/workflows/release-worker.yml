@@ -302,7 +302,7 @@ jobs:
     timeout-minutes: 15
     steps:
       - name: Rollout Remaining Tier-2 -> Tier-1 Fleet & Standby Hooks
-        if: inputs.upgrade_fleet != false
+        if: github.event_name != 'workflow_dispatch' || inputs.upgrade_fleet
         run: |
           SHORT_SHA="${{ needs.build-and-publish.outputs.short_sha }}"
           COUNT="${{ inputs.canary_count || '1' }}"
