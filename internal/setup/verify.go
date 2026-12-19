@@ -842,9 +842,11 @@ type RenderEnvParams struct {
 	AppAccessKey  string
 	SecretKeyHex  string
 	DatabaseURL   string
-	GitHubRepo    string
-	GitHubToken   string
-	APIID         int
+	GitHubRepo      string
+	GitHubToken     string
+	AutoUpdate      bool
+	AutoUpdateFleet bool
+	APIID           int
 	APIHash       string
 	BotToken      string
 	MultiTokens   []string
@@ -929,6 +931,9 @@ func RenderMainEnvFile(p RenderEnvParams) string {
 	if tok := cleanLine(p.GitHubToken); tok != "" {
 		fmt.Fprintf(&sb, "GITHUB_TOKEN=%s\n", tok)
 	}
+	fmt.Fprintf(&sb, "AUTO_UPDATE_ENABLED=%t\n", p.AutoUpdate)
+	fmt.Fprintf(&sb, "AUTO_UPDATE_FLEET=%t\n", p.AutoUpdateFleet)
+	sb.WriteString("AUTO_UPDATE_NOTIFY=true\n")
 	sb.WriteString("DATA_DIR=/opt/tg-dirl/data\n")
 	sb.WriteString("SESSION_DIR=/opt/tg-dirl/data/sessions\n")
 	sb.WriteString("ADMIN_PATH=/ops\n")

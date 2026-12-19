@@ -183,6 +183,7 @@ Powered cleanly by Pure Go (`internal/provisioner/vps.go` + [internal/server/onb
 - **Stage 1 Canary (`tg-dirl --upgrade-fleet --stage canary`):** Upgrades `1` (or `2`) healthy Tier-2 worker node first while Main & remaining workers stay untouched on `N-1`, validating `/healthz`, commit SHA, **`10s` anti-crash-loop soak**, HTTPS TLS, and Main cluster overview visibility. Failures restore `.bak` and trip the **Circuit Breaker**.
 - **Stage 2 Main Self-Updater ([deploy/scripts/update-main.sh](deploy/scripts/update-main.sh)):** Snapshots the healthy running binary to `.last-good`, swaps `latest`, checks local `/healthz` up to **`45s`** (commit + readiness), runs an **`8s` soak gate**, verifies `https://play.hxdev.in/api/public/status`, and **auto-rolls back to `.last-good`** on any fault.
 - **Stage 3 Rolling Fleet & Tier-3 Standby:** Sequentially upgrades remaining Tier-2 -> Tier-1 nodes one at a time with `.bak` rollback, triggers optional Koyeb standby hooks, posts results to GitHub Step Summary & Telegram `OWNER_IDS`, and supports manual **`rollback_last_good`** dispatch or `AURORA_AUTO_DEPLOY=false` pause.
+- **Autonomous Release Polling (`aurora-autoupdate.timer`, Default on Fresh VPS):** Standalone Main servers check `latest` `SHA256SUMS.txt` (~200 bytes) every `5m` via `aurora-update-main --poll` with zero external webhooks, runner registration, or CI SSH keys—downloading the binary ONLY when the SHA-256 hash differs, sharing `/run/aurora-update.lock` (`flock`), auto-skipping if `aurora-runner.service` is active, optionally rolling out to worker nodes (`AUTO_UPDATE_FLEET=true`), and auto-rolling back via `.last-good` on any failure.
 - **Official Upstream or Private Cloned Fork (`GITHUB_REPO` / `GITHUB_TOKEN`):** Select **Official Upstream (`hashir-one/AuroraPlay`)** or your own public/private cloned fork during Setup (or later in `/ops` Settings). Main's `aurora-update-main` and fleet upgrader support authenticated GitHub Releases API downloads cleanly while streaming verified binaries over SSH without placing PATs onto worker nodes.
 
 ### 4. Client Distribution Automation (`cmd/deploy`)
@@ -257,6 +258,7 @@ curl -fsSL https://raw.githubusercontent.com/hashir-one/AuroraPlay/main/deploy/s
 
 Optional installer flags (pass via `sudo bash -s -- ...`):
 - **Use a Cloned / Private Fork for Updates & CI/CD:** `--repo <owner/repo> --token <github_pat>` *(can also be chosen later in Web GUI Step 1)*
+- **Autonomous Polling Interval / Opt-Out:** `--poll-interval 5min` or `--no-auto-update` *(install timer on an existing VPS without re-running setup: `--install-poll`)*
 - **Re-open Setup GUI Later:** `--reconfigure`
 - **Cleanly Remove Services:** `--uninstall`
 
@@ -267,7 +269,7 @@ Optional installer flags (pass via `sudo bash -s -- ...`):
 
 Day-2 CLI helpers installed automatically on Ubuntu by `install.sh`:
 - `aurora-admin` — mints a fresh one-time `/sso/<token>` login URL for `/ops` from SSH.
-- `sudo aurora-update-main` — pulls & SHA-256 verifies `latest` updates from your configured `GITHUB_REPO` with `8s` soak check & `.last-good` rollback.
+- `sudo aurora-update-main` — pulls & SHA-256 verifies `latest` updates from your configured `GITHUB_REPO` with `8s` soak check & `.last-good` rollback (also runs automatically every `5m` via `aurora-autoupdate.timer` with `--poll`).
 
 Open the one-time `?token=...` URL printed in your terminal to complete the 4-step browser wizard:
 1. **Domain & Updates Repo:** Confirms your VPS Public IPv4, verifies your **Non-Proxied Grey-Cloud domain**, sets admin credentials, and lets you track **Official Upstream (`hashir-one/AuroraPlay`)** or your own **Private/Public Cloned Fork** for CI/CD updates.

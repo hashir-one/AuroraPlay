@@ -250,6 +250,23 @@
       </div>
       <div id="githubStatus" class="status-box hidden"></div>
 
+      <div style="display:grid;gap:8px;margin:10px 0 4px;">
+        <label style="display:flex;align-items:flex-start;gap:10px;cursor:pointer;font-size:13px;color:var(--text);">
+          <input id="chkAutoUpdate" type="checkbox" checked style="margin-top:3px;accent-color:var(--gold);width:16px;height:16px;">
+          <span>
+            <strong>Autonomous Release Polling (<code>aurora-autoupdate.timer</code>)</strong><br>
+            <span class="hint">Checks GitHub <code>latest</code> checksums every 5 min with zero external runners, webhooks, or CI keys — updates only on new builds with auto-rollback.</span>
+          </span>
+        </label>
+        <label style="display:flex;align-items:flex-start;gap:10px;cursor:pointer;font-size:13px;color:var(--text);">
+          <input id="chkAutoUpdateFleet" type="checkbox" style="margin-top:3px;accent-color:var(--gold);width:16px;height:16px;">
+          <span>
+            <strong>Also Auto-Rollout Updates to Connected Worker Nodes</strong><br>
+            <span class="hint">When checked, Main sequentially upgrades registered VPS workers cleanly after self-updating.</span>
+          </span>
+        </label>
+      </div>
+
       <hr style="border:0;border-top:1px solid var(--border);margin:16px 0;">
 
       <div class="grid-2">
@@ -652,6 +669,7 @@
           ['Server Public IPv4', $('fServerIP').value.trim() || '-'],
           ['Public HTTPS Domain', ($('fDomain').value.trim() || '-') + (state.domainOK ? ' (Grey Cloud Verified)' : ' (Unverified)')],
           ['Updates & CI/CD Repo', ghMode === 'custom' ? ($('fGitHubRepo').value.trim() || 'custom fork') : 'hashir-one/AuroraPlay (Official)'],
+          ['Auto-Update Polling', $('chkAutoUpdate')?.checked ? ($('chkAutoUpdateFleet')?.checked ? 'Every 5 min (Main + Worker Fleet)' : 'Every 5 min (Main Only • SHA Check)') : 'Disabled (Manual aurora-update-main)'],
           ['Database Mode', dbMode === 'local' ? 'Local PostgreSQL (Auto-Install)' : dbMode === 'remote' ? 'Remote PostgreSQL (DATABASE_URL)' : 'Local JSON Only'],
           ['Brand & Ops User', `${$('fBrand').value.trim() || 'AuroraPlay'} / ${$('fAdminUser').value.trim() || 'admin'}`],
           ['Telegram Log Channel', `${$('fLogChan').value.trim() || '-'} (API_ID ${$('fAPIID').value.trim() || '-'})`],
@@ -731,13 +749,14 @@
           `Admin Password:  ${$('fAdminPass').value.trim()}`,
           `One-Click SSO:   aurora-admin            (run on VPS SSH anytime)`,
           `Manual Update:   sudo aurora-update-main (tracks ${res.github_repo})`,
+          `Auto-Update:     ${res.auto_update ? (res.auto_update_fleet ? 'Every 5m poll (Main + Worker Fleet) via aurora-autoupdate.timer' : 'Every 5m poll (Main) via aurora-autoupdate.timer') : 'Disabled (run sudo aurora-update-main manually)'}`,
         ];
         if (res.github_custom) {
           lines.push('');
           lines.push(`# Fork CI/CD Setup (${res.github_repo}):`);
           lines.push('# 1. Enable GitHub Actions in your cloned repository');
           lines.push('# 2. Run "Release Worker & Staged CD" workflow once to publish `latest` binaries');
-          lines.push('# 3. Install self-hosted runner (aurora-runner) OR set DEPLOY_SSH_KEY for auto-CD');
+          lines.push('# 3. Autonomous polling (aurora-autoupdate.timer) auto-updates without external keys or webhooks');
         }
         $('day2Info').textContent = lines.join('\n');
       }
@@ -762,6 +781,8 @@
             github_mode: ghMode,
             github_repo: ghMode === 'custom' ? $('fGitHubRepo').value.trim() : 'hashir-one/AuroraPlay',
             github_token: ghMode === 'custom' ? $('fGitHubToken').value.trim() : '',
+            auto_update: !!$('chkAutoUpdate')?.checked,
+            auto_update_fleet: !!($('chkAutoUpdate')?.checked && $('chkAutoUpdateFleet')?.checked),
             db_mode: dbMode,
             database_url: dbMode === 'remote' ? $('fDBURL').value.trim() : '',
             api_id: parseInt($('fAPIID').value || '0', 10),
@@ -817,6 +838,13 @@
           $('githubStatus')?.classList.add('hidden');
           syncChoiceCards();
         });
+      });
+      $('chkAutoUpdate')?.addEventListener('change', () => {
+        const fleetChk = $('chkAutoUpdateFleet');
+        if (fleetChk) {
+          fleetChk.disabled = !$('chkAutoUpdate').checked;
+          if (!$('chkAutoUpdate').checked) fleetChk.checked = false;
+        }
       });
       document.querySelectorAll('input[name="dbMode"]').forEach((r) => {
         r.addEventListener('change', () => {

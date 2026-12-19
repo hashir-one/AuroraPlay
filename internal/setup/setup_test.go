@@ -368,8 +368,18 @@ func TestTelegramPreflightAndEndToEndApplyDryRun(t *testing.T) {
 	if err := json.Unmarshal(applyRec.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("decode apply response: %v", err)
 	}
-	if !resp.OK || !resp.GitHubCustom || resp.GitHubRepo != "myorg/AuroraFork" {
+	if !resp.OK || !resp.GitHubCustom || resp.GitHubRepo != "myorg/AuroraFork" || !resp.AutoUpdate || resp.AutoUpdateFleet {
 		t.Fatalf("unexpected apply response: %+v", resp)
+	}
+	rawEnvBytes, err := os.ReadFile(envOut)
+	if err != nil {
+		t.Fatalf("read generated env: %v", err)
+	}
+	rawEnv := string(rawEnvBytes)
+	for _, want := range []string{"AUTO_UPDATE_ENABLED=true", "AUTO_UPDATE_FLEET=false", "AUTO_UPDATE_NOTIFY=true"} {
+		if !strings.Contains(rawEnv, want) {
+			t.Fatalf("expected generated env to contain %q", want)
+		}
 	}
 	if !strings.HasPrefix(resp.SSOURL, "https://stream.example.com/sso/") || !strings.Contains(resp.SSOURL, "?next=onboarding") {
 		t.Fatalf("unexpected SSO URL: %q", resp.SSOURL)

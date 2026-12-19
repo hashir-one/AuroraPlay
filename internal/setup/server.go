@@ -37,9 +37,11 @@ type ApplyRequest struct {
 	AdminPassword string `json:"admin_password"`
 	AppAccessKey  string `json:"app_access_key"`
 
-	GitHubMode  string `json:"github_mode"`
-	GitHubRepo  string `json:"github_repo"`
-	GitHubToken string `json:"github_token"`
+	GitHubMode      string `json:"github_mode"`
+	GitHubRepo      string `json:"github_repo"`
+	GitHubToken     string `json:"github_token"`
+	AutoUpdate      *bool  `json:"auto_update"`
+	AutoUpdateFleet bool   `json:"auto_update_fleet"`
 
 	DBMode      string `json:"db_mode"`
 	DatabaseURL string `json:"database_url"`
@@ -60,9 +62,11 @@ type ApplyResponse struct {
 	BaseURL      string   `json:"base_url"`
 	HealthURL    string   `json:"health_url"`
 	SSOURL       string   `json:"sso_url"`
-	GitHubRepo   string   `json:"github_repo"`
-	GitHubCustom bool     `json:"github_custom"`
-	DBMode       string   `json:"db_mode"`
+	GitHubRepo      string   `json:"github_repo"`
+	GitHubCustom    bool     `json:"github_custom"`
+	AutoUpdate      bool     `json:"auto_update"`
+	AutoUpdateFleet bool     `json:"auto_update_fleet"`
+	DBMode          string   `json:"db_mode"`
 	EnvOutPath   string   `json:"env_out_path"`
 	Steps        []string `json:"steps"`
 	Message      string   `json:"message"`
@@ -470,26 +474,34 @@ func (s *Server) handleApply(w http.ResponseWriter, r *http.Request) {
 	if ghMode == "custom" {
 		ghToken = cleanLine(req.GitHubToken)
 	}
+	autoUpdate := true
+	if req.AutoUpdate != nil {
+		autoUpdate = *req.AutoUpdate
+	}
+	autoUpdateFleet := autoUpdate && req.AutoUpdateFleet
+
 	envContent := RenderMainEnvFile(RenderEnvParams{
-		ServerIP:      domRes.ServerIP,
-		Domain:        domRes.Domain,
-		Port:          port,
-		BrandName:     req.BrandName,
-		AdminUser:     adminUser,
-		AdminPassword: adminPass,
-		AppAccessKey:  req.AppAccessKey,
-		SecretKeyHex:  secretHex,
-		DatabaseURL:   dbURL,
-		GitHubRepo:    ghRes.Repo,
-		GitHubToken:   ghToken,
-		APIID:         req.APIID,
-		APIHash:       req.APIHash,
-		BotToken:      req.BotToken,
-		MultiTokens:   splitCleanTokens(req.MultiTokens, req.BotToken),
-		LogChannel:    req.LogChannel,
-		OwnerIDs:      owners,
-		TMDBAPIKey:    req.TMDBAPIKey,
-		RAMTotalMiB:   sys.RAMTotalMiB,
+		ServerIP:        domRes.ServerIP,
+		Domain:          domRes.Domain,
+		Port:            port,
+		BrandName:       req.BrandName,
+		AdminUser:       adminUser,
+		AdminPassword:   adminPass,
+		AppAccessKey:    req.AppAccessKey,
+		SecretKeyHex:    secretHex,
+		DatabaseURL:     dbURL,
+		GitHubRepo:      ghRes.Repo,
+		GitHubToken:     ghToken,
+		AutoUpdate:      autoUpdate,
+		AutoUpdateFleet: autoUpdateFleet,
+		APIID:           req.APIID,
+		APIHash:         req.APIHash,
+		BotToken:        req.BotToken,
+		MultiTokens:     splitCleanTokens(req.MultiTokens, req.BotToken),
+		LogChannel:      req.LogChannel,
+		OwnerIDs:        owners,
+		TMDBAPIKey:      req.TMDBAPIKey,
+		RAMTotalMiB:     sys.RAMTotalMiB,
 	})
 	caddyContent := provisioner.RenderCaddyfile(domRes.Domain, portNum)
 	unitContent := RenderMainSystemdUnit(s.opts.EnvOutPath, sys.RAMTotalMiB, dbMode == "local")
@@ -537,26 +549,28 @@ func (s *Server) handleApply(w http.ResponseWriter, r *http.Request) {
 		if s.opts.ScheduleCutover != nil {
 			s.opts.ScheduleCutover(1500 * time.Millisecond)
 		} else {
-			go s.runSystemdCutover(1500 * time.Millisecond)
+			go s.runSystemdCutover(1500*time.Millisecond, autoUpdate)
 		}
 	}
 
 	writeSetupJSON(w, http.StatusOK, ApplyResponse{
-		OK:           true,
-		DryRun:       s.opts.DryRun,
-		BaseURL:      baseURL,
-		HealthURL:    baseURL + "/healthz",
-		SSOURL:       ssoURL,
-		GitHubRepo:   ghRes.Repo,
-		GitHubCustom: ghMode == "custom",
-		DBMode:       dbMode,
+		OK:              true,
+		DryRun:          s.opts.DryRun,
+		BaseURL:         baseURL,
+		HealthURL:       baseURL + "/healthz",
+		SSOURL:          ssoURL,
+		GitHubRepo:      ghRes.Repo,
+		GitHubCustom:    ghMode == "custom",
+		AutoUpdate:      autoUpdate,
+		AutoUpdateFleet: autoUpdateFleet,
+		DBMode:          dbMode,
 		EnvOutPath:   s.opts.EnvOutPath,
 		Steps:        steps,
 		Message:      "Configuration saved cleanly! Starting Main Coordinator and provisioning TLS...",
 	})
 }
 
-func (s *Server) runSystemdCutover(delay time.Duration) {
+func (s *Server) runSystemdCutover(delay time.Duration, autoUpdate bool) {
 	time.Sleep(delay)
 
 	setupUnitPath := filepath.Join(s.opts.SystemdDir, "tg-dirl-setup.service")
@@ -568,8 +582,13 @@ systemctl disable tg-dirl-setup.service >/dev/null 2>&1 || true
 rm -f %s %s
 systemctl daemon-reload
 systemctl enable --now tg-dirl.service
+if [ %t = true ]; then
+  systemctl enable --now aurora-autoupdate.timer >/dev/null 2>&1 || true
+else
+  systemctl disable --now aurora-autoupdate.timer >/dev/null 2>&1 || true
+fi
 systemctl reload caddy 2>/dev/null || systemctl restart caddy
-`, shellSingleQuote(s.opts.TokenFilePath), shellSingleQuote(setupUnitPath))
+`, shellSingleQuote(s.opts.TokenFilePath), shellSingleQuote(setupUnitPath), autoUpdate)
 
 	scriptPath := "/tmp/aurora-setup-cutover.sh"
 	if err := writeFileAtomic(scriptPath, "0755", []byte(cutoverScript)); err != nil {
