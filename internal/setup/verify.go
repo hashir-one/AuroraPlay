@@ -707,7 +707,8 @@ func TestTelegram(ctx context.Context, opts Options, req TelegramTestRequest) Te
 		if !resolved[i].Valid {
 			continue
 		}
-		st, isAdm, mErr := botGetChatAdminStatus(ctx, opts.HTTPClient, opts.BotAPIBaseURL, primaryTok, logChan, resolved[i].BotID)
+		uid := numericBotUserID(resolved[i].Token, resolved[i].BotID)
+		st, isAdm, mErr := botGetChatAdminStatus(ctx, opts.HTTPClient, opts.BotAPIBaseURL, resolved[i].Token, logChan, uid)
 		if mErr != nil {
 			bots[i].Status = "unknown"
 			if i == 0 {
@@ -1282,4 +1283,11 @@ func firstNonEmpty(vals ...string) string {
 		}
 	}
 	return ""
+}
+
+func numericBotUserID(token, botID string) string {
+	if prefix, _, ok := strings.Cut(strings.TrimSpace(token), ":"); ok && prefix != "" {
+		return prefix
+	}
+	return strings.TrimPrefix(strings.TrimSpace(botID), "bot-")
 }

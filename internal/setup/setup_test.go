@@ -244,17 +244,33 @@ func TestTelegramPreflightAndEndToEndApplyDryRun(t *testing.T) {
 			})
 		case "/bot" + primaryTok + "/getChatMember":
 			uid := r.URL.Query().Get("user_id")
+			if uid != "111222333" && uid != "444555666" {
+				w.WriteHeader(http.StatusBadRequest)
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"ok":          false,
+					"description": "Bad Request: invalid user_id specified",
+				})
+				return
+			}
 			status := "administrator"
 			if uid == "444555666" {
 				status = "member"
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{
-				"ok": true,
+				"ok":     true,
 				"result": map[string]any{"status": status},
 			})
 		case "/bot" + memberTok + "/getChatMember":
+			if r.URL.Query().Get("user_id") != "444555666" {
+				w.WriteHeader(http.StatusBadRequest)
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"ok":          false,
+					"description": "Bad Request: invalid user_id specified",
+				})
+				return
+			}
 			_ = json.NewEncoder(w).Encode(map[string]any{
-				"ok": true,
+				"ok":     true,
 				"result": map[string]any{"status": "member"},
 			})
 		default:
