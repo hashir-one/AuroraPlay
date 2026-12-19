@@ -83,6 +83,9 @@ var adminPageFiles string
 //go:embed admin/pages/logs.html
 var adminPageLogs string
 
+//go:embed admin/pages/updates.html
+var adminPageUpdates string
+
 //go:embed admin/pages/settings.html
 var adminPageSettings string
 
@@ -100,6 +103,7 @@ var embeddedAdminPages = []embeddedAdminPage{
 	{slug: "releases", html: adminPageReleases},
 	{slug: "files", html: adminPageFiles},
 	{slug: "logs", html: adminPageLogs},
+	{slug: "updates", html: adminPageUpdates},
 	{slug: "settings", html: adminPageSettings},
 }
 
@@ -111,6 +115,9 @@ func ResolveAdminPageSlug(subPath string) (string, bool) {
 		return "overview", true
 	}
 	clean = strings.ToLower(clean)
+	if clean == "cd" {
+		return "updates", true
+	}
 	for _, p := range embeddedAdminPages {
 		if p.slug == clean {
 			return p.slug, true
@@ -134,11 +141,36 @@ func AdminHTMLWithBase(adminPath, brandName string) []byte {
 	return AdminHTMLPageWithBase("overview", adminPath, brandName)
 }
 
+var workerAdminPages = map[string]bool{
+	"overview": true,
+	"logs":     true,
+	"updates":  true,
+	"settings": true,
+}
+
+// IsWorkerAdminPage reports whether pageSlug should remain accessible inside a Worker node's scoped Ops UI.
+func IsWorkerAdminPage(pageSlug string) bool {
+	slug, ok := ResolveAdminPageSlug(pageSlug)
+	return ok && workerAdminPages[slug]
+}
+
 // AdminHTMLPageWithBase returns the Admin Studio HTML with the requested initial page slug active on first paint.
 func AdminHTMLPageWithBase(pageSlug, adminPath, brandName string) []byte {
+	return AdminHTMLPageWithMode(pageSlug, adminPath, brandName, "full")
+}
+
+// AdminHTMLPageWithMode returns the Admin Studio HTML scoped cleanly for either "full" Coordinator or "worker" node mode.
+func AdminHTMLPageWithMode(pageSlug, adminPath, brandName, nodeMode string) []byte {
 	resolvedSlug, ok := ResolveAdminPageSlug(pageSlug)
 	if !ok {
 		resolvedSlug = "overview"
+	}
+	mode := "full"
+	if strings.EqualFold(strings.TrimSpace(nodeMode), "worker") {
+		mode = "worker"
+		if !workerAdminPages[resolvedSlug] {
+			resolvedSlug = "overview"
+		}
 	}
 	trimmedBase := strings.TrimRight(strings.TrimSpace(adminPath), "/")
 	if trimmedBase == "" {
@@ -146,6 +178,7 @@ func AdminHTMLPageWithBase(pageSlug, adminPath, brandName string) []byte {
 	}
 	jsBase, _ := json.Marshal(trimmedBase)
 	jsPage, _ := json.Marshal(resolvedSlug)
+	jsMode, _ := json.Marshal(mode)
 	safeBrand := html.EscapeString(brandName)
 	if strings.TrimSpace(safeBrand) == "" {
 		safeBrand = "tg-dirl"
@@ -169,6 +202,7 @@ func AdminHTMLPageWithBase(pageSlug, adminPath, brandName string) []byte {
 	replacer := strings.NewReplacer(
 		"__JS_ADMIN_BASE__", string(jsBase),
 		"__JS_INITIAL_PAGE__", string(jsPage),
+		"__JS_NODE_MODE__", string(jsMode),
 		"__ADMIN_BASE__", safeBase,
 		"__ADMIN_BRAND__", safeBrand,
 		"__ADMIN_CSS__", adminCSS,

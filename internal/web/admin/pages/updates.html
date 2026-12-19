@@ -1,0 +1,115 @@
+<section id="page-updates" class="admin-page hidden">
+  <div class="kpi-grid">
+    <div class="kpi-card">
+      <div class="kpi-label"><span>Running Build</span><span class="badge mono" id="cdNodeRoleBadge">-</span></div>
+      <div class="kpi-val mono" id="cdKpiVer">-</div>
+      <div class="kpi-sub mono" id="cdKpiMeta">Commit -</div>
+    </div>
+    <div class="kpi-card">
+      <div class="kpi-label"><span>Upstream Release</span><span class="badge" id="cdUpstreamBadge">-</span></div>
+      <div class="kpi-val mono" id="cdKpiUpstream">-</div>
+      <div class="kpi-sub mono" id="cdKpiUpMeta">Checking latest...</div>
+    </div>
+    <div class="kpi-card" data-main-only="1">
+      <div class="kpi-label"><span>Auto-Update Policy</span><span class="badge" id="cdTimerBadge">-</span></div>
+      <div class="kpi-val" id="cdKpiPolicy">-</div>
+      <div class="kpi-sub mono" id="cdKpiPolicySub">-</div>
+    </div>
+    <div class="kpi-card" data-main-only="1">
+      <div class="kpi-label"><span>Fleet Version Sync</span></div>
+      <div class="kpi-val" id="cdKpiFleet">-</div>
+      <div class="kpi-sub" id="cdKpiFleetSub">Main + Workers</div>
+    </div>
+  </div>
+
+  <!-- Action Toolbar -->
+  <div class="card">
+    <div class="card-title">
+      <div>
+        <span>Release Control &amp; Jenkins Pipeline Runner</span>
+        <span class="muted mono" id="cdRepoLabel" style="margin-left:8px;font-size:0.8rem;">-</span>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;" id="cdActionBtns">
+        <button type="button" class="btn btn-sm" id="cdRefreshBtn">Check GitHub Now</button>
+        <button type="button" class="btn btn-sm" id="cdPollNowBtn" data-main-only="1">Run Main Poll Now</button>
+        <button type="button" class="btn btn-sm btn-primary" id="cdFleetSplitBtn" data-main-only="1">Deploy 50/50 Fleet Update</button>
+        <button type="button" class="btn btn-sm btn-danger hidden" id="cdRollbackBtn" data-main-only="1">Rollback Main (N-1)</button>
+      </div>
+    </div>
+    <div id="cdWorkerNotice" class="hidden" data-worker-only="1" style="font-size:0.85rem;color:var(--muted);padding:4px 0;">
+      This instance is running in <strong>Worker Node</strong> mode. Automatic 50/50 wave updates and rollback orchestration are pushed from the Main Coordinator over SSH cleanly.
+      <div class="mono" id="cdWorkerMasterMeta" style="margin-top:6px;color:var(--text);"></div>
+    </div>
+    <div id="cdUpstreamWarn" class="hidden" style="margin-top:8px;padding:8px 10px;border-radius:8px;border:1px solid rgba(245,158,11,0.4);background:rgba(245,158,11,0.1);color:var(--warn);font-size:0.82rem;"></div>
+  </div>
+
+  <!-- Coordinator + Worker Node Version Sync Matrix -->
+  <div class="card" id="cdFleetCard" data-main-only="1">
+    <div class="card-title">
+      <span>Live Cluster Build &amp; Version Sync Matrix (50/50 Targets)</span>
+      <button type="button" class="btn btn-sm" data-jump="cluster">Open Cluster View</button>
+    </div>
+    <div class="table-wrap desktop-table">
+      <table>
+        <thead>
+          <tr><th>Node / Role</th><th>Live Status</th><th>Running Version &amp; Commit</th><th>Sync State</th><th>Service / SSH</th><th>Bots / Streams</th><th>Action</th></tr>
+        </thead>
+        <tbody id="cdFleetMatrixTable"></tbody>
+      </table>
+    </div>
+    <div id="cdFleetMatrixMobile" class="mobile-cards"></div>
+  </div>
+
+  <!-- GitHub Actions Runs + Coordinator Deploy History -->
+  <div class="two-col" data-main-only="1">
+    <div class="card">
+      <div class="card-title"><span>GitHub Actions CI / CD Runs</span></div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Workflow</th><th>Commit</th><th>Result</th><th>Updated</th></tr></thead>
+          <tbody id="cdActionsTable"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-title"><span>Pipeline Build &amp; 50/50 Deploy History</span></div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Job</th><th>Stage / Target</th><th>Status</th><th>Inspect</th></tr></thead>
+          <tbody id="cdJobsTable"></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <!-- Selected Pipeline Stage View + Logs -->
+  <div class="card hidden" id="cdPipelineDetailCard" data-main-only="1">
+    <div class="card-title">
+      <div>
+        <span>Pipeline Stage View &mdash; <span id="cdDetailJobId" class="mono">-</span></span>
+        <span id="cdDetailJobBadge" class="badge badge-info" style="margin-left:8px;">-</span>
+      </div>
+      <button type="button" class="btn btn-sm" id="cdCloseDetailBtn">Hide</button>
+    </div>
+    <div id="cdDetailError" class="hidden" style="font-size:0.82rem;margin-bottom:8px;padding:8px 10px;border-radius:8px;border:1px solid rgba(239,68,68,0.4);background:rgba(239,68,68,0.1);color:var(--err);"></div>
+    <div id="cdDetailSteps" style="display:flex;flex-direction:column;gap:6px;margin-bottom:10px;"></div>
+    <div id="cdDetailLogWrap" class="vps-term hidden">
+      <div class="vps-term-head"><strong class="mono">Deploy Step Console Output</strong></div>
+      <div id="cdDetailLogBox" class="vps-term-body"></div>
+    </div>
+  </div>
+
+  <!-- Live Poller Timer & Systemd Journal Console -->
+  <div class="card" id="cdJournalCard" data-main-only="1">
+    <div class="card-title">
+      <span>Autonomous Release Poller Console (<code>aurora-autoupdate.timer</code>)</span>
+      <span class="mono muted" id="cdTimerScheduleMeta" style="font-size:0.78rem;">-</span>
+    </div>
+    <div class="mono muted" id="cdShaCompareMeta" style="font-size:0.78rem;margin-bottom:8px;"></div>
+    <div class="vps-term">
+      <div class="vps-term-head"><strong class="mono">journalctl -u aurora-autoupdate</strong></div>
+      <div id="cdJournalBox" class="vps-term-body" style="max-height:300px;">Waiting for systemd journal output...</div>
+    </div>
+  </div>
+</section>

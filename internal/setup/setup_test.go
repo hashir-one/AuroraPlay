@@ -368,7 +368,7 @@ func TestTelegramPreflightAndEndToEndApplyDryRun(t *testing.T) {
 	if err := json.Unmarshal(applyRec.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("decode apply response: %v", err)
 	}
-	if !resp.OK || !resp.GitHubCustom || resp.GitHubRepo != "myorg/AuroraFork" || !resp.AutoUpdate || resp.AutoUpdateFleet {
+	if !resp.OK || !resp.GitHubCustom || resp.GitHubRepo != "myorg/AuroraFork" || !resp.AutoUpdate || !resp.AutoUpdateFleet {
 		t.Fatalf("unexpected apply response: %+v", resp)
 	}
 	rawEnvBytes, err := os.ReadFile(envOut)
@@ -376,10 +376,21 @@ func TestTelegramPreflightAndEndToEndApplyDryRun(t *testing.T) {
 		t.Fatalf("read generated env: %v", err)
 	}
 	rawEnv := string(rawEnvBytes)
-	for _, want := range []string{"AUTO_UPDATE_ENABLED=true", "AUTO_UPDATE_FLEET=false", "AUTO_UPDATE_NOTIFY=true"} {
+	for _, want := range []string{"AUTO_UPDATE_ENABLED=true", "AUTO_UPDATE_FLEET=true", "AUTO_UPDATE_NOTIFY=true"} {
 		if !strings.Contains(rawEnv, want) {
 			t.Fatalf("expected generated env to contain %q", want)
 		}
+	}
+
+	// Verify explicit AutoUpdateFleet=false opt-out overrides the default cleanly.
+	optOutEnv := RenderMainEnvFile(RenderEnvParams{
+		Domain:          "stream.example.com",
+		GitHubRepo:      "hashir-one/AuroraPlay",
+		AutoUpdate:      true,
+		AutoUpdateFleet: false,
+	})
+	if !strings.Contains(optOutEnv, "AUTO_UPDATE_ENABLED=true") || !strings.Contains(optOutEnv, "AUTO_UPDATE_FLEET=false") {
+		t.Fatalf("expected explicit AutoUpdateFleet=false opt-out in rendered env")
 	}
 	if !strings.HasPrefix(resp.SSOURL, "https://stream.example.com/sso/") || !strings.Contains(resp.SSOURL, "?next=onboarding") {
 		t.Fatalf("unexpected SSO URL: %q", resp.SSOURL)

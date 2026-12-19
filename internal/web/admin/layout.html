@@ -74,6 +74,10 @@
               <span class="nav-link-left"><span>Overview</span></span>
               <span class="nav-badge" id="navBadgeStreams">0</span>
             </a>
+            <a class="nav-link" data-page="updates" href="__ADMIN_BASE__/updates">
+              <span class="nav-link-left"><span>Updates &amp; CD</span></span>
+              <span class="nav-badge" id="navBadgeUpdates">-</span>
+            </a>
             <a class="nav-link" data-page="logs" href="__ADMIN_BASE__/logs">
               <span class="nav-link-left"><span>System Logs</span></span>
               <span class="nav-badge">250</span>
@@ -81,7 +85,7 @@
           </div>
         </div>
 
-        <div>
+        <div data-main-only="1">
           <div class="nav-group-title">Infrastructure</div>
           <div class="nav-stack">
             <a class="nav-link" data-page="cluster" href="__ADMIN_BASE__/cluster">
@@ -99,7 +103,7 @@
           </div>
         </div>
 
-        <div>
+        <div data-main-only="1">
           <div class="nav-group-title">Media &amp; Delivery</div>
           <div class="nav-stack">
             <a class="nav-link" data-page="catalog" href="__ADMIN_BASE__/catalog">
@@ -125,12 +129,12 @@
           </div>
         </div>
 
-        <div class="rail-health">
-          <div style="display:flex;justify-content:space-between;font-weight:700;">
+        <div class="rail-health" id="railHealthBox">
+          <div style="display:flex;justify-content:space-between;font-weight:700;" data-main-only="1">
             <span>Postgres &amp; Pool</span>
             <span id="railDbStatus" style="color:var(--ok);">-</span>
           </div>
-          <div style="display:flex;justify-content:space-between;color:var(--muted);">
+          <div style="display:flex;justify-content:space-between;color:var(--muted);" data-main-only="1">
             <span>Warm Bots</span>
             <span class="mono" id="railWarmBots" style="color:var(--text);">-</span>
           </div>
@@ -159,8 +163,9 @@
             <h1 class="page-title" id="pageTitle">Live Cluster Overview</h1>
             <p class="page-desc" id="pageDesc">Real-time throughput, Go runtime health, and active client connections.</p>
           </div>
-          <div class="page-actions" id="pageHeaderShortcuts">
+          <div class="page-actions" id="pageHeaderShortcuts" data-main-only="1">
             <button type="button" class="btn btn-sm btn-primary" data-jump="onboarding">+ Zero-Touch Onboard</button>
+            <button type="button" class="btn btn-sm" data-jump="updates">Updates &amp; CD</button>
             <button type="button" class="btn btn-sm" data-jump="cluster">Cluster &amp; Fleet</button>
           </div>
         </div>
@@ -173,9 +178,11 @@
   <!-- MOBILE BOTTOM NAVIGATION DOCK -->
   <nav id="mobileDock" class="mobile-dock hidden" aria-label="Primary Systems">
     <button type="button" class="mob-tab" data-page="overview"><span>Overview</span></button>
-    <button type="button" class="mob-tab" data-page="cluster"><span>Cluster</span></button>
-    <button type="button" class="mob-tab" data-page="onboarding"><span>Onboard</span></button>
-    <button type="button" class="mob-tab" data-page="bots"><span>Bots</span></button>
+    <button type="button" class="mob-tab" data-page="updates"><span>Updates</span></button>
+    <button type="button" class="mob-tab" data-page="cluster" data-main-only="1"><span>Cluster</span></button>
+    <button type="button" class="mob-tab" data-page="onboarding" data-main-only="1"><span>Onboard</span></button>
+    <button type="button" class="mob-tab hidden" data-page="logs" data-worker-only="1"><span>Logs</span></button>
+    <button type="button" class="mob-tab hidden" data-page="settings" data-worker-only="1"><span>Settings</span></button>
     <button type="button" class="mob-tab" id="openMoreSheetBtn"><span>More</span></button>
   </nav>
 
@@ -188,12 +195,13 @@
       </div>
       <div style="display:grid;grid-template-columns:1fr;gap:8px;" id="moreSheetLinks">
         <button type="button" class="btn" style="justify-content:space-between;" data-sheet-page="overview"><span>Overview</span><span class="mono muted">/overview</span></button>
-        <button type="button" class="btn" style="justify-content:space-between;" data-sheet-page="cluster"><span>Cluster &amp; Fleet</span><span class="mono muted">/cluster</span></button>
-        <button type="button" class="btn" style="justify-content:space-between;" data-sheet-page="onboarding"><span>Zero-Touch Onboarding</span><span class="mono muted">/onboarding</span></button>
-        <button type="button" class="btn" style="justify-content:space-between;" data-sheet-page="bots"><span>Central Bot Pool</span><span class="mono muted">/bots</span></button>
-        <button type="button" class="btn" style="justify-content:space-between;" data-sheet-page="catalog"><span>Catalog &amp; Viewers</span><span class="mono muted">/catalog</span></button>
-        <button type="button" class="btn" style="justify-content:space-between;" data-sheet-page="releases"><span>Android Releases</span><span class="mono muted">/releases</span></button>
-        <button type="button" class="btn" style="justify-content:space-between;" data-sheet-page="files"><span>Recent Files</span><span class="mono muted">/files</span></button>
+        <button type="button" class="btn" style="justify-content:space-between;" data-sheet-page="updates"><span>Updates &amp; CD</span><span class="mono muted">/updates</span></button>
+        <button type="button" class="btn" style="justify-content:space-between;" data-sheet-page="cluster" data-main-only="1"><span>Cluster &amp; Fleet</span><span class="mono muted">/cluster</span></button>
+        <button type="button" class="btn" style="justify-content:space-between;" data-sheet-page="onboarding" data-main-only="1"><span>Zero-Touch Onboarding</span><span class="mono muted">/onboarding</span></button>
+        <button type="button" class="btn" style="justify-content:space-between;" data-sheet-page="bots" data-main-only="1"><span>Central Bot Pool</span><span class="mono muted">/bots</span></button>
+        <button type="button" class="btn" style="justify-content:space-between;" data-sheet-page="catalog" data-main-only="1"><span>Catalog &amp; Viewers</span><span class="mono muted">/catalog</span></button>
+        <button type="button" class="btn" style="justify-content:space-between;" data-sheet-page="releases" data-main-only="1"><span>Android Releases</span><span class="mono muted">/releases</span></button>
+        <button type="button" class="btn" style="justify-content:space-between;" data-sheet-page="files" data-main-only="1"><span>Recent Files</span><span class="mono muted">/files</span></button>
         <button type="button" class="btn" style="justify-content:space-between;" data-sheet-page="logs"><span>System Logs</span><span class="mono muted">/logs</span></button>
         <button type="button" class="btn" style="justify-content:space-between;" data-sheet-page="settings"><span>Settings &amp; Security</span><span class="mono muted">/settings</span></button>
       </div>
@@ -209,12 +217,13 @@
       </div>
       <div class="split-2">
         <button type="button" class="btn" style="justify-content:space-between;" data-jump-modal="overview"><span>Overview</span><span class="mono muted">/overview</span></button>
-        <button type="button" class="btn" style="justify-content:space-between;" data-jump-modal="cluster"><span>Cluster &amp; Fleet</span><span class="mono muted">/cluster</span></button>
-        <button type="button" class="btn" style="justify-content:space-between;" data-jump-modal="onboarding"><span>Onboarding Wizard</span><span class="mono muted">/onboarding</span></button>
-        <button type="button" class="btn" style="justify-content:space-between;" data-jump-modal="bots"><span>Central Bot Pool</span><span class="mono muted">/bots</span></button>
-        <button type="button" class="btn" style="justify-content:space-between;" data-jump-modal="catalog"><span>Catalog &amp; Viewers</span><span class="mono muted">/catalog</span></button>
-        <button type="button" class="btn" style="justify-content:space-between;" data-jump-modal="releases"><span>Android Releases</span><span class="mono muted">/releases</span></button>
-        <button type="button" class="btn" style="justify-content:space-between;" data-jump-modal="files"><span>Recent Files</span><span class="mono muted">/files</span></button>
+        <button type="button" class="btn" style="justify-content:space-between;" data-jump-modal="updates"><span>Updates &amp; CD</span><span class="mono muted">/updates</span></button>
+        <button type="button" class="btn" style="justify-content:space-between;" data-jump-modal="cluster" data-main-only="1"><span>Cluster &amp; Fleet</span><span class="mono muted">/cluster</span></button>
+        <button type="button" class="btn" style="justify-content:space-between;" data-jump-modal="onboarding" data-main-only="1"><span>Onboarding Wizard</span><span class="mono muted">/onboarding</span></button>
+        <button type="button" class="btn" style="justify-content:space-between;" data-jump-modal="bots" data-main-only="1"><span>Central Bot Pool</span><span class="mono muted">/bots</span></button>
+        <button type="button" class="btn" style="justify-content:space-between;" data-jump-modal="catalog" data-main-only="1"><span>Catalog &amp; Viewers</span><span class="mono muted">/catalog</span></button>
+        <button type="button" class="btn" style="justify-content:space-between;" data-jump-modal="releases" data-main-only="1"><span>Android Releases</span><span class="mono muted">/releases</span></button>
+        <button type="button" class="btn" style="justify-content:space-between;" data-jump-modal="files" data-main-only="1"><span>Recent Files</span><span class="mono muted">/files</span></button>
         <button type="button" class="btn" style="justify-content:space-between;" data-jump-modal="logs"><span>System Logs</span><span class="mono muted">/logs</span></button>
         <button type="button" class="btn" style="justify-content:space-between;" data-jump-modal="settings"><span>Settings &amp; Security</span><span class="mono muted">/settings</span></button>
       </div>
@@ -390,8 +399,10 @@
   <script>
     const ADMIN_BASE = __JS_ADMIN_BASE__;
     const ADMIN_INITIAL_PAGE = __JS_INITIAL_PAGE__;
+    const ADMIN_NODE_MODE = __JS_NODE_MODE__;
     window.auroraAdminInitialPage = ADMIN_INITIAL_PAGE;
     window.auroraAdminBase = ADMIN_BASE;
+    window.auroraAdminNodeMode = ADMIN_NODE_MODE;
     __ADMIN_JS__
   </script>
 </body>

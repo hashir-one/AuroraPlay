@@ -40,7 +40,7 @@ func main() {
 	ssoTTL := flag.Duration("sso-ttl", 5*time.Minute, "lifetime for dynamic --admin-sso link")
 	ssoURL := flag.String("sso-url", "", "optional target base URL override for --admin-sso")
 	upgradeFleet := flag.Bool("upgrade-fleet", false, "trigger staged rolling VPS fleet upgrade via local admin SSO and exit")
-	upgradeStage := flag.String("stage", "all", "fleet upgrade stage: all, canary, or rest")
+	upgradeStage := flag.String("stage", "all", "fleet upgrade stage: all, split, canary, or rest")
 	canaryCount := flag.Int("canary-count", 1, "number of canary worker nodes for --stage canary")
 	expectedCommit := flag.String("expected-commit", "", "expected git short commit SHA on upgraded nodes")
 	soakDur := flag.Duration("soak", 10*time.Second, "post-boot stability soak wait for upgraded nodes")

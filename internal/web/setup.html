@@ -259,10 +259,10 @@
           </span>
         </label>
         <label style="display:flex;align-items:flex-start;gap:10px;cursor:pointer;font-size:13px;color:var(--text);">
-          <input id="chkAutoUpdateFleet" type="checkbox" style="margin-top:3px;accent-color:var(--gold);width:16px;height:16px;">
+          <input id="chkAutoUpdateFleet" type="checkbox" checked style="margin-top:3px;accent-color:var(--gold);width:16px;height:16px;">
           <span>
-            <strong>Also Auto-Rollout Updates to Connected Worker Nodes</strong><br>
-            <span class="hint">When checked, Main sequentially upgrades registered VPS workers cleanly after self-updating.</span>
+            <strong>Also Auto-Rollout Updates to Connected Worker Nodes (50/50 Waves)</strong><br>
+            <span class="hint">Always on by default: after Main self-updates, workers update in 50/50 health-gated waves (Wave 1 healthy before Wave 2).</span>
           </span>
         </label>
       </div>
@@ -669,7 +669,7 @@
           ['Server Public IPv4', $('fServerIP').value.trim() || '-'],
           ['Public HTTPS Domain', ($('fDomain').value.trim() || '-') + (state.domainOK ? ' (Grey Cloud Verified)' : ' (Unverified)')],
           ['Updates & CI/CD Repo', ghMode === 'custom' ? ($('fGitHubRepo').value.trim() || 'custom fork') : 'hashir-one/AuroraPlay (Official)'],
-          ['Auto-Update Polling', $('chkAutoUpdate')?.checked ? ($('chkAutoUpdateFleet')?.checked ? 'Every 5 min (Main + Worker Fleet)' : 'Every 5 min (Main Only • SHA Check)') : 'Disabled (Manual aurora-update-main)'],
+          ['Auto-Update Polling', $('chkAutoUpdate')?.checked ? ($('chkAutoUpdateFleet')?.checked ? 'Every 5 min (Main + 50/50 Worker Waves)' : 'Every 5 min (Main Only • SHA Check)') : 'Disabled (Manual aurora-update-main)'],
           ['Database Mode', dbMode === 'local' ? 'Local PostgreSQL (Auto-Install)' : dbMode === 'remote' ? 'Remote PostgreSQL (DATABASE_URL)' : 'Local JSON Only'],
           ['Brand & Ops User', `${$('fBrand').value.trim() || 'AuroraPlay'} / ${$('fAdminUser').value.trim() || 'admin'}`],
           ['Telegram Log Channel', `${$('fLogChan').value.trim() || '-'} (API_ID ${$('fAPIID').value.trim() || '-'})`],
@@ -749,7 +749,7 @@
           `Admin Password:  ${$('fAdminPass').value.trim()}`,
           `One-Click SSO:   aurora-admin            (run on VPS SSH anytime)`,
           `Manual Update:   sudo aurora-update-main (tracks ${res.github_repo})`,
-          `Auto-Update:     ${res.auto_update ? (res.auto_update_fleet ? 'Every 5m poll (Main + Worker Fleet) via aurora-autoupdate.timer' : 'Every 5m poll (Main) via aurora-autoupdate.timer') : 'Disabled (run sudo aurora-update-main manually)'}`,
+          `Auto-Update:     ${res.auto_update ? (res.auto_update_fleet ? 'Every 5m poll (Main + 50/50 Worker Waves) via aurora-autoupdate.timer' : 'Every 5m poll (Main) via aurora-autoupdate.timer') : 'Disabled (run sudo aurora-update-main manually)'}`,
         ];
         if (res.github_custom) {
           lines.push('');

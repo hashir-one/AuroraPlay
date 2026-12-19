@@ -7,12 +7,21 @@
   const INITIAL_PAGE = (typeof window !== 'undefined' && typeof window.auroraAdminInitialPage === 'string' && window.auroraAdminInitialPage)
     ? window.auroraAdminInitialPage
     : 'overview';
+  const NODE_MODE_INIT = (typeof window !== 'undefined' && typeof window.auroraAdminNodeMode === 'string' && window.auroraAdminNodeMode)
+    ? window.auroraAdminNodeMode.toLowerCase()
+    : 'full';
+  const WORKER_ALLOWED_PAGES = new Set(['overview', 'updates', 'logs', 'settings']);
 
   const PAGES = {
     overview: {
       group: 'Monitoring',
       title: 'Live Cluster Overview',
       desc: 'Real-time throughput, Go runtime health, and active client connections.',
+    },
+    updates: {
+      group: 'Monitoring',
+      title: 'Updates & Continuous Delivery',
+      desc: 'Jenkins-style build matrix, GitHub Releases & Actions status, poller logs, and 50/50 wave rollouts.',
     },
     cluster: {
       group: 'Infrastructure',
@@ -56,16 +65,21 @@
     },
   };
 
+  let currentNodeMode = NODE_MODE_INIT === 'worker' ? 'worker' : 'full';
   let currentPage = Object.prototype.hasOwnProperty.call(PAGES, INITIAL_PAGE) ? INITIAL_PAGE : 'overview';
   let authenticated = false;
   let primaryPollTimer = null;
   let logsPollTimer = null;
+  let cdPollTimer = null;
   let obJobPollTimer = null;
   let fleetJobPollTimer = null;
+  let cdDetailPollTimer = null;
   let toastTimer = null;
 
   let primaryBuild = { version: '', commit: '', version_label: '' };
   let overviewSnap = null;
+  let lastCDStatus = null;
+  let selectedCDJobId = '';
   let lastPingMap = {};
   let lastBotPoolSummary = null;
   let botPoolFilter = 'all';
@@ -223,23 +237,62 @@
     });
   }
 
+  function isWorkerMode() {
+    return currentNodeMode === 'worker';
+  }
+
+  function applyNodeModeUI(mode) {
+    currentNodeMode = String(mode || '').toLowerCase() === 'worker' ? 'worker' : 'full';
+    const worker = isWorkerMode();
+    document.querySelectorAll('[data-main-only="1"]').forEach((elNode) => {
+      elNode.classList.toggle('hidden', worker);
+    });
+    document.querySelectorAll('[data-worker-only="1"]').forEach((elNode) => {
+      elNode.classList.toggle('hidden', !worker);
+    });
+    if ($('hdrSubMeta')) {
+      $('hdrSubMeta').textContent = worker
+        ? 'Worker Node Runtime & Stream Control'
+        : 'Multi-Page Cluster Ops, Onboarding & Elastic Control';
+    }
+    if (worker) {
+      PAGES.overview.title = 'Worker Node Overview';
+      PAGES.updates.title = 'Node Build & Update Status';
+      PAGES.updates.desc = 'Active worker binary build, upstream release comparison, and coordinator rollout status.';
+      PAGES.settings.title = 'Worker Node Settings';
+      PAGES.settings.desc = 'Tune worker streaming, cache, access security, and inspect environment config.';
+      if (!WORKER_ALLOWED_PAGES.has(currentPage)) {
+        navigateTo('overview', { skipFetch: true });
+      }
+    }
+  }
+
   // Router & Multi-Page Navigation
   function resolveSlugFromLocation() {
     const p = (window.location.pathname || '').replace(/\/+$/, '');
     const base = ADMIN_BASE.replace(/\/+$/, '');
+    const normalize = (seg) => {
+      const s = String(seg || '').toLowerCase();
+      if (s === 'cd') return 'updates';
+      if (Object.prototype.hasOwnProperty.call(PAGES, s)) return s;
+      return '';
+    };
+    let candidate = '';
     if (!p || p === base) {
-      const hashSlug = String(window.location.hash || '').replace(/^#/, '').toLowerCase();
-      if (hashSlug && Object.prototype.hasOwnProperty.call(PAGES, hashSlug)) {
-        return hashSlug;
+      candidate = normalize(String(window.location.hash || '').replace(/^#/, ''));
+    } else {
+      const prefix = `${base}/`;
+      if (p.startsWith(prefix)) {
+        candidate = normalize(p.slice(prefix.length).split('/')[0]);
       }
-      return Object.prototype.hasOwnProperty.call(PAGES, INITIAL_PAGE) ? INITIAL_PAGE : 'overview';
     }
-    const prefix = `${base}/`;
-    if (p.startsWith(prefix)) {
-      const seg = p.slice(prefix.length).split('/')[0];
-      if (Object.prototype.hasOwnProperty.call(PAGES, seg)) return seg;
+    if (!candidate) {
+      candidate = normalize(INITIAL_PAGE) || 'overview';
     }
-    return Object.prototype.hasOwnProperty.call(PAGES, INITIAL_PAGE) ? INITIAL_PAGE : 'overview';
+    if (isWorkerMode() && !WORKER_ALLOWED_PAGES.has(candidate)) {
+      return 'overview';
+    }
+    return candidate;
   }
 
   function closeOverlays() {
@@ -248,7 +301,11 @@
   }
 
   function navigateTo(slug, opts = {}) {
-    const target = Object.prototype.hasOwnProperty.call(PAGES, slug) ? slug : 'overview';
+    let target = String(slug || '').toLowerCase() === 'cd' ? 'updates' : slug;
+    target = Object.prototype.hasOwnProperty.call(PAGES, target) ? target : 'overview';
+    if (isWorkerMode() && !WORKER_ALLOWED_PAGES.has(target)) {
+      target = 'overview';
+    }
     currentPage = target;
     closeOverlays();
 
@@ -285,6 +342,9 @@
   function refreshPageData(slug) {
     loadOverview();
     switch (slug) {
+      case 'updates':
+        loadCDStatus(false);
+        break;
       case 'cluster':
         loadVpsFleet();
         break;
@@ -336,13 +396,20 @@
       if (!authenticated || document.hidden || logsPaused) return;
       if (currentPage === 'logs') loadLogs(false);
     }, 3000);
+
+    cdPollTimer = setInterval(() => {
+      if (!authenticated || document.hidden) return;
+      if (currentPage === 'updates') loadCDStatus(false);
+    }, 5000);
   }
 
   function stopPolling() {
     clearInterval(primaryPollTimer);
     clearInterval(logsPollTimer);
+    clearInterval(cdPollTimer);
     clearInterval(obJobPollTimer);
     clearInterval(fleetJobPollTimer);
+    clearInterval(cdDetailPollTimer);
   }
 
   // Overview & Throughput Chart
@@ -432,6 +499,7 @@
     try {
       const d = await api(`${ADMIN_BASE}/api/overview`);
       overviewSnap = d;
+      if (d.bot_mode) applyNodeModeUI(d.bot_mode);
 
       if ($('hdrBrand')) $('hdrBrand').textContent = d.brand_name || 'tg-dirl';
       const readyBadge = $('hdrReadyBadge');
@@ -573,11 +641,14 @@
   function renderLocalWorkers(workers) {
     const wBody = $('workersTable');
     const wMob = $('workersMobile');
+    const woBody = $('workerOverviewBotsTable');
     if (wBody) wBody.innerHTML = '';
     if (wMob) wMob.innerHTML = '';
+    if (woBody) woBody.innerHTML = '';
 
     if (!workers.length) {
       if (wBody) wBody.innerHTML = '<tr><td colspan="7" style="color:var(--muted);">No local bot sessions active on this node.</td></tr>';
+      if (woBody) woBody.innerHTML = '<tr><td colspan="7" style="color:var(--muted);">No local or leased bot sessions active yet on this worker.</td></tr>';
       if (wMob) wMob.appendChild(el('div', 'No local bot sessions active on this node.', 'muted'));
       return;
     }
@@ -616,6 +687,23 @@
         else actTd.textContent = '-';
         tr.appendChild(actTd);
         wBody.appendChild(tr);
+      }
+
+      if (woBody) {
+        const trW = document.createElement('tr');
+        trW.appendChild(el('td', w.id, 'mono'));
+        trW.appendChild(el('td', 'Worker Bot'));
+        const stTdW = document.createElement('td');
+        stTdW.appendChild(el('span', w.healthy ? 'Connected' : 'Down', 'badge ' + (w.healthy ? 'badge-ok' : 'badge-err')));
+        trW.appendChild(stTdW);
+        trW.appendChild(el('td', w.active_streams, 'mono'));
+        trW.appendChild(el('td', w.cooldown_sec > 0 ? `${w.cooldown_sec}s` : 'None', 'mono'));
+        trW.appendChild(el('td', pingText, 'mono'));
+        const actTdW = document.createElement('td');
+        if (w.cooldown_sec > 0) actTdW.appendChild(makeClearBtn());
+        else actTdW.textContent = '-';
+        trW.appendChild(actTdW);
+        woBody.appendChild(trW);
       }
 
       if (wMob) {
@@ -909,7 +997,9 @@
         msg.style.cssText = 'color:var(--muted);font-size:0.78rem;margin-top:2px;white-space:pre-wrap;word-break:break-word;';
         left.appendChild(msg);
       }
-      const stCls = s.status === 'done' ? 'badge-ok' : (s.status === 'failed' ? 'badge-err' : (s.status === 'running' ? 'badge-info' : ''));
+      const stCls = s.status === 'done'
+        ? 'badge-ok'
+        : (s.status === 'failed' ? 'badge-err' : (s.status === 'skipped' ? 'badge-warn' : (s.status === 'running' ? 'badge-info' : '')));
       row.append(left, el('span', s.status, 'badge ' + stCls));
       stepsEl.appendChild(row);
     });
@@ -2429,6 +2519,294 @@
   }
 
   // Event Wireup
+  // Updates & Jenkins-Style CD Dashboard
+  function stepStatusBadgeClass(status) {
+    if (status === 'done' || status === 'success' || status === 'completed') return 'badge-ok';
+    if (status === 'failed' || status === 'failure' || status === 'error') return 'badge-err';
+    if (status === 'skipped' || status === 'cancelled' || status === 'standby') return 'badge-warn';
+    if (status === 'running' || status === 'queued' || status === 'in_progress') return 'badge-info';
+    return '';
+  }
+
+  function renderCDPipelineDetail(job) {
+    const card = $('cdPipelineDetailCard');
+    if (!card || !job) return;
+    card.classList.remove('hidden');
+    if ($('cdDetailJobId')) $('cdDetailJobId').textContent = `${job.job_id} (${job.job_type})`;
+    const badge = $('cdDetailJobBadge');
+    if (badge) {
+      badge.textContent = job.status;
+      badge.className = 'badge ' + stepStatusBadgeClass(job.status);
+    }
+    const errEl = $('cdDetailError');
+    if (errEl) {
+      if (job.last_error) {
+        errEl.textContent = job.last_error;
+        errEl.classList.remove('hidden');
+      } else {
+        errEl.classList.add('hidden');
+      }
+    }
+    const stepsEl = $('cdDetailSteps');
+    if (stepsEl) {
+      stepsEl.innerHTML = '';
+      (job.steps || []).forEach((s) => {
+        const row = document.createElement('div');
+        row.style.cssText = 'display:flex;justify-content:space-between;align-items:flex-start;gap:10px;padding:7px 10px;border-radius:8px;border:1px solid var(--border);background:var(--surface-2);font-size:0.82rem;';
+        const left = document.createElement('div');
+        left.appendChild(el('strong', s.label || s.key));
+        if (s.message) {
+          const msg = el('div', s.message);
+          msg.style.cssText = 'color:var(--muted);font-size:0.78rem;margin-top:2px;white-space:pre-wrap;word-break:break-word;';
+          left.appendChild(msg);
+        }
+        row.append(left, el('span', s.status, 'badge ' + stepStatusBadgeClass(s.status)));
+        stepsEl.appendChild(row);
+      });
+    }
+    renderStepTailDrawer(job.steps || [], $('cdDetailLogWrap'), $('cdDetailLogBox'), null);
+  }
+
+  function pollCDJob(jobId) {
+    clearInterval(cdDetailPollTimer);
+    const tick = async () => {
+      try {
+        const res = await api(`${ADMIN_BASE}/api/onboarding/jobs/${encodeURIComponent(jobId)}`);
+        if (res.job && selectedCDJobId === jobId) {
+          renderCDPipelineDetail(res.job);
+          if (res.job.status !== 'queued' && res.job.status !== 'running') {
+            clearInterval(cdDetailPollTimer);
+            loadCDStatus(false);
+            loadOverview();
+          }
+        }
+      } catch (_) {
+        clearInterval(cdDetailPollTimer);
+      }
+    };
+    tick();
+    cdDetailPollTimer = setInterval(tick, 1800);
+  }
+
+  async function loadCDStatus(forceRefresh) {
+    try {
+      const q = forceRefresh ? '?refresh=1' : '';
+      const d = await api(`${ADMIN_BASE}/api/cd/status${q}`);
+      lastCDStatus = d;
+      const coord = d.coordinator || {};
+      const timer = d.timer || {};
+      const up = d.upstream || {};
+
+      if ($('cdNodeRoleBadge')) {
+        $('cdNodeRoleBadge').textContent = coord.node_mode === 'worker' ? 'WORKER' : 'MAIN';
+        $('cdNodeRoleBadge').className = 'badge ' + (coord.ready ? 'badge-ok' : 'badge-warn');
+      }
+      if ($('cdKpiVer')) $('cdKpiVer').textContent = `v${coord.version || '-'}`;
+      if ($('cdKpiMeta')) $('cdKpiMeta').textContent = `Commit ${coord.commit || '-'} • ${coord.arch || ''} • ${fmtDuration(coord.uptime_sec)}`;
+
+      if ($('cdKpiUpstream')) $('cdKpiUpstream').textContent = up.commit ? `${up.release_tag || 'latest'} (${up.commit})` : (up.release_tag || 'latest');
+      if ($('cdUpstreamBadge')) {
+        const badgeTxt = up.update_available ? 'Update Ready' : (up.error ? 'Check Warn' : 'Synced');
+        const badgeCls = up.update_available ? 'badge-warn' : (up.error ? 'badge-err' : 'badge-ok');
+        $('cdUpstreamBadge').textContent = badgeTxt;
+        $('cdUpstreamBadge').className = 'badge ' + badgeCls;
+      }
+      if ($('cdKpiUpMeta')) {
+        const shaShort = up.expected_sha256 ? `${up.expected_sha256.slice(0, 12)}...` : 'no checksum';
+        $('cdKpiUpMeta').textContent = up.release_title ? `${up.release_title} • SHA ${shaShort}` : shaShort;
+      }
+      if ($('navBadgeUpdates')) {
+        $('navBadgeUpdates').textContent = up.update_available ? 'New!' : (coord.version || 'OK');
+      }
+
+      if ($('cdRepoLabel')) $('cdRepoLabel').textContent = `${coord.github_repo || '-'}${coord.github_token_set ? ' (Private PAT)' : ''}`;
+      if ($('cdWorkerMasterMeta')) {
+        $('cdWorkerMasterMeta').textContent = coord.master_url ? `Main Coordinator: ${coord.master_url}` : '';
+      }
+
+      const warnBox = $('cdUpstreamWarn');
+      if (warnBox) {
+        if (up.error) {
+          warnBox.textContent = up.error;
+          warnBox.classList.remove('hidden');
+        } else {
+          warnBox.classList.add('hidden');
+        }
+      }
+
+      if (coord.node_mode !== 'worker') {
+        if ($('cdRollbackBtn')) $('cdRollbackBtn').classList.toggle('hidden', !coord.rollback_available);
+
+        if ($('cdKpiPolicy')) {
+          $('cdKpiPolicy').textContent = coord.auto_update_enabled
+            ? (coord.auto_update_fleet ? 'Main + 50/50 Fleet' : 'Main Only')
+            : 'Manual Only';
+        }
+        if ($('cdKpiPolicySub')) {
+          $('cdKpiPolicySub').textContent = timer.runner_active
+            ? 'aurora-runner CD active (poll suppressed)'
+            : `Poll timer: ${timer.active_state || '-'} (${timer.unit_file_state || '-'})`;
+        }
+        if ($('cdTimerBadge')) {
+          const tOk = timer.runner_active || timer.active_state === 'active';
+          $('cdTimerBadge').textContent = timer.runner_active ? 'Runner' : (timer.active_state || 'off');
+          $('cdTimerBadge').className = 'badge ' + (tOk ? 'badge-ok' : 'badge-warn');
+        }
+
+        const matrix = Array.isArray(d.fleet_matrix) ? d.fleet_matrix : [];
+        const syncedCount = matrix.filter((r) => r.in_sync_with_main).length;
+        if ($('cdKpiFleet')) $('cdKpiFleet').textContent = `${syncedCount} / ${matrix.length} Synced`;
+        if ($('cdKpiFleetSub')) $('cdKpiFleetSub').textContent = coord.commit ? `Target commit ${coord.commit}` : 'Live version check';
+
+        const fBody = $('cdFleetMatrixTable');
+        const fMob = $('cdFleetMatrixMobile');
+        if (fBody) fBody.innerHTML = '';
+        if (fMob) fMob.innerHTML = '';
+        matrix.forEach((row) => {
+          const stBadge = stepStatusBadgeClass(row.status);
+          const syncCls = row.in_sync_with_main ? 'badge-ok' : 'badge-warn';
+          const syncTxt = row.in_sync_with_main ? 'In Sync' : 'Outdated / Old';
+          const verTxt = `v${row.installed_version || '-'}${row.installed_commit ? ` (${row.installed_commit})` : ''}`;
+          const sshTxt = row.role === 'coordinator' ? 'local' : (row.ssh_linked ? (row.ssh_method || 'linked') : 'none');
+
+          const makeUpBtn = () => {
+            if (row.role === 'coordinator') return el('button', 'Poll', 'btn btn-sm');
+            const b = el('button', 'Upgrade', 'btn btn-sm btn-primary');
+            b.type = 'button';
+            b.disabled = !row.ssh_linked;
+            b.addEventListener('click', async () => {
+              const host = hostFromNodeUrl(row.node_url);
+              if (!window.confirm(`Upgrade ${host} from GitHub latest release?`)) return;
+              try {
+                b.disabled = true;
+                showToast(`Upgrading ${host}...`);
+                const res = await api(`${ADMIN_BASE}/api/vps-fleet/nodes/${encodeURIComponent(host)}/upgrade`, {
+                  method: 'POST',
+                  body: JSON.stringify({ expected_commit: coord.commit || '', soak_sec: 5, verify_tls: true, skip_if_same_commit: true }),
+                });
+                showToast(res.skipped ? `${host} already on ${coord.commit}` : `${host} upgraded cleanly!`);
+                loadCDStatus(false);
+              } catch (err) {
+                showToast(err.message);
+                b.disabled = false;
+              }
+            });
+            return b;
+          };
+
+          if (fBody) {
+            const tr = document.createElement('tr');
+            const tdUrl = document.createElement('td');
+            tdUrl.append(el('div', row.node_url || row.id, 'mono'), el('div', row.role, 'muted'));
+            const tdSt = document.createElement('td');
+            tdSt.appendChild(el('span', row.status || '-', 'badge ' + stBadge));
+            const tdSync = document.createElement('td');
+            tdSync.appendChild(el('span', syncTxt, 'badge ' + syncCls));
+            const tdAct = document.createElement('td');
+            const btn = makeUpBtn();
+            if (row.role === 'coordinator') {
+              btn.type = 'button';
+              btn.addEventListener('click', () => $('cdPollNowBtn')?.click());
+            }
+            tdAct.appendChild(btn);
+            tr.append(
+              tdUrl,
+              tdSt,
+              el('td', verTxt, 'mono'),
+              tdSync,
+              el('td', `${row.service_name || '-'} (${sshTxt})`, 'mono'),
+              el('td', `${row.bots_ready}/${row.bots_total} • ${row.active_streams} str`, 'mono'),
+              tdAct
+            );
+            fBody.appendChild(tr);
+          }
+
+          if (fMob) {
+            const card = el('div', null, 'm-card');
+            const top = el('div', null, 'm-card-top');
+            top.append(el('div', row.node_url || row.id, 'm-card-title mono'), el('span', syncTxt, 'badge ' + syncCls));
+            const metrics = el('div', null, 'm-card-metrics');
+            [['Role', row.role], ['Build', verTxt], ['State', row.status || '-'], ['SSH', sshTxt]].forEach(([k, v]) => {
+              const box = el('div', null, 'm-metric');
+              box.append(el('div', k, 'm-metric-lbl'), el('div', v, 'm-metric-val'));
+              metrics.appendChild(box);
+            });
+            card.append(top, metrics);
+            fMob.appendChild(card);
+          }
+        });
+
+        const aBody = $('cdActionsTable');
+        if (aBody) {
+          aBody.innerHTML = '';
+          const runs = Array.isArray(up.workflow_runs) ? up.workflow_runs : [];
+          if (!runs.length) {
+            aBody.innerHTML = '<tr><td colspan="4" style="color:var(--muted);">No workflow runs loaded.</td></tr>';
+          } else {
+            runs.forEach((r) => {
+              const tr = document.createElement('tr');
+              const wfTd = document.createElement('td');
+              const titleLink = document.createElement('a');
+              titleLink.href = r.html_url || '#';
+              titleLink.target = '_blank';
+              titleLink.rel = 'noopener';
+              titleLink.textContent = r.name || 'Workflow';
+              titleLink.style.color = 'var(--gold)';
+              wfTd.append(titleLink, el('div', r.display_title || '', 'muted'));
+              const resTd = document.createElement('td');
+              const resTxt = r.conclusion || r.status || '-';
+              resTd.appendChild(el('span', resTxt, 'badge ' + stepStatusBadgeClass(resTxt)));
+              const updTxt = r.updated_at ? r.updated_at.replace('T', ' ').replace('Z', '') : '-';
+              tr.append(wfTd, el('td', r.head_sha || '-', 'mono'), resTd, el('td', updTxt, 'mono'));
+              aBody.appendChild(tr);
+            });
+          }
+        }
+
+        const jBody = $('cdJobsTable');
+        const jobs = Array.isArray(d.jobs) ? d.jobs : [];
+        if (jBody) {
+          jBody.innerHTML = '';
+          if (!jobs.length) {
+            jBody.innerHTML = '<tr><td colspan="4" style="color:var(--muted);">No deployment jobs recorded yet.</td></tr>';
+          } else {
+            jobs.forEach((j) => {
+              const tr = document.createElement('tr');
+              const stTd = document.createElement('td');
+              stTd.appendChild(el('span', j.status, 'badge ' + stepStatusBadgeClass(j.status)));
+              const btnTd = document.createElement('td');
+              const insBtn = el('button', 'Inspect', 'btn btn-sm');
+              insBtn.type = 'button';
+              insBtn.addEventListener('click', () => {
+                selectedCDJobId = j.job_id;
+                renderCDPipelineDetail(j);
+                if (j.status === 'queued' || j.status === 'running') pollCDJob(j.job_id);
+              });
+              btnTd.appendChild(insBtn);
+              const metaTxt = `${j.job_type} (${(j.steps || []).length} step(s))`;
+              tr.append(el('td', j.job_id, 'mono'), el('td', metaTxt, 'mono'), stTd, btnTd);
+              jBody.appendChild(tr);
+            });
+          }
+        }
+        if (selectedCDJobId) {
+          const found = jobs.find((x) => x.job_id === selectedCDJobId);
+          if (found) renderCDPipelineDetail(found);
+        }
+
+        if ($('cdTimerScheduleMeta')) {
+          $('cdTimerScheduleMeta').textContent = `Last: ${timer.last_trigger || '-'} • Next: ${timer.next_elapse || '-'}`;
+        }
+        if ($('cdShaCompareMeta')) {
+          $('cdShaCompareMeta').textContent = `Local SHA-256: ${coord.local_sha256 ? coord.local_sha256.slice(0, 16) : '-'} | GitHub Latest SHA-256: ${up.expected_sha256 ? up.expected_sha256.slice(0, 16) : '-'}`;
+        }
+        if ($('cdJournalBox')) {
+          $('cdJournalBox').textContent = timer.journal_tail || 'No aurora-autoupdate journal entries yet on this host.';
+        }
+      }
+    } catch (_) {}
+  }
+
   function bindEvents() {
     initTheme();
     initChartHover();
@@ -2576,13 +2954,74 @@
     });
 
     $('upgradeAllFleetBtn')?.addEventListener('click', async () => {
-      if (!window.confirm('Roll GitHub latest release sequentially across all saved VPS nodes?')) return;
+      if (!window.confirm('Roll GitHub latest release in 50/50 health-gated waves across all saved VPS nodes?')) return;
       try {
-        showToast('Starting rolling GitHub upgrade across fleet...');
-        const res = await api(`${ADMIN_BASE}/api/vps-fleet/upgrade-all`, { method: 'POST' });
+        showToast('Starting 50/50 wave GitHub upgrade across fleet...');
+        const res = await api(`${ADMIN_BASE}/api/vps-fleet/upgrade-all`, {
+          method: 'POST',
+          body: JSON.stringify({ stage: 'split', soak_sec: 5, verify_tls: true, skip_if_same_commit: true }),
+        });
         if (res.job) {
           renderFleetJob(res.job);
           pollFleetJob(res.job.job_id);
+        }
+      } catch (err) {
+        showToast(err.message);
+      }
+    });
+
+    $('workerPingBotsBtn')?.addEventListener('click', async () => {
+      try {
+        showToast('Pinging local worker bots...');
+        const res = await api(`${ADMIN_BASE}/api/workers/ping`, { method: 'POST' });
+        lastPingMap = {};
+        (res.results || []).forEach((r) => {
+          lastPingMap[r.id] = r;
+        });
+        loadOverview();
+      } catch (err) {
+        showToast(err.message);
+      }
+    });
+
+    $('cdRefreshBtn')?.addEventListener('click', () => loadCDStatus(true));
+    $('cdCloseDetailBtn')?.addEventListener('click', () => {
+      selectedCDJobId = '';
+      clearInterval(cdDetailPollTimer);
+      $('cdPipelineDetailCard')?.classList.add('hidden');
+    });
+    $('cdPollNowBtn')?.addEventListener('click', async () => {
+      if (!window.confirm('Trigger autonomous Main release check / update poll now?')) return;
+      try {
+        const res = await api(`${ADMIN_BASE}/api/cd/poll-now`, { method: 'POST' });
+        showToast(res.message || 'Poll triggered cleanly');
+        setTimeout(() => loadCDStatus(true), 2000);
+      } catch (err) {
+        showToast(err.message);
+      }
+    });
+    $('cdRollbackBtn')?.addEventListener('click', async () => {
+      if (!window.confirm('Rollback Main Coordinator binary to N-1 .last-good and restart tg-dirl.service?')) return;
+      try {
+        const res = await api(`${ADMIN_BASE}/api/cd/rollback`, { method: 'POST' });
+        showToast(res.message || 'Rollback triggered cleanly');
+      } catch (err) {
+        showToast(err.message);
+      }
+    });
+    $('cdFleetSplitBtn')?.addEventListener('click', async () => {
+      if (!window.confirm('Deploy GitHub latest release across all saved fleet workers in 50/50 health-gated waves?')) return;
+      try {
+        showToast('Starting 50/50 wave fleet deployment...');
+        const res = await api(`${ADMIN_BASE}/api/vps-fleet/upgrade-all`, {
+          method: 'POST',
+          body: JSON.stringify({ stage: 'split', soak_sec: 8, verify_tls: true, skip_if_same_commit: true }),
+        });
+        if (res.job) {
+          selectedCDJobId = res.job.job_id;
+          renderCDPipelineDetail(res.job);
+          pollCDJob(res.job.job_id);
+          loadCDStatus(false);
         }
       } catch (err) {
         showToast(err.message);
@@ -3294,6 +3733,7 @@
   }
 
   async function boot() {
+    applyNodeModeUI(currentNodeMode);
     bindEvents();
     const initialSlug = resolveSlugFromLocation();
     navigateTo(initialSlug, { skipHistory: true, skipFetch: true });
@@ -3302,8 +3742,10 @@
       await api(`${ADMIN_BASE}/api/overview`);
       setAuthVisible(true);
       refreshPageData(initialSlug);
-      loadPromoterStatus();
-      loadCatalogSources();
+      if (!isWorkerMode()) {
+        loadPromoterStatus();
+        loadCatalogSources();
+      }
       loadSettings();
       startPolling();
     } catch (_) {

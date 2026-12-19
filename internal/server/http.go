@@ -100,6 +100,12 @@ type Server struct {
 	ssoMu      sync.Mutex
 	ssoUsed    map[string]time.Time
 
+	cdMu            sync.Mutex
+	cdCache         cdUpstreamCacheEntry
+	cdGitHubBaseURL string
+	cdHTTPClient    *http.Client
+	cdSysInspectFn  func(ctx context.Context, cfg *config.Config) (cdTimerStatus, string, bool)
+
 	httpServer *http.Server
 	startedAt  time.Time
 
@@ -212,11 +218,16 @@ func NewServerWithStreamer(
 	adminMux.HandleFunc("GET /releases", s.handleAdminPage)
 	adminMux.HandleFunc("GET /files", s.handleAdminPage)
 	adminMux.HandleFunc("GET /logs", s.handleAdminPage)
+	adminMux.HandleFunc("GET /updates", s.handleAdminPage)
+	adminMux.HandleFunc("GET /cd", s.handleAdminPage)
 	adminMux.HandleFunc("GET /settings", s.handleAdminPage)
 	adminMux.HandleFunc("GET /sso", s.handleAdminSSO)
 	adminMux.HandleFunc("POST /api/login", s.handleAdminLogin)
 	adminMux.HandleFunc("POST /api/logout", s.handleAdminLogout)
 	adminMux.HandleFunc("GET /api/overview", s.requireAdmin(s.handleAdminOverview))
+	adminMux.HandleFunc("GET /api/cd/status", s.requireAdmin(s.handleAdminCDStatus))
+	adminMux.HandleFunc("POST /api/cd/poll-now", s.requireAdmin(s.handleAdminCDPollNow))
+	adminMux.HandleFunc("POST /api/cd/rollback", s.requireAdmin(s.handleAdminCDRollback))
 	adminMux.HandleFunc("GET /api/settings", s.requireAdmin(s.handleAdminGetSettings))
 	adminMux.HandleFunc("PUT /api/settings", s.requireAdmin(s.handleAdminUpdateSettings))
 	adminMux.HandleFunc("POST /api/settings/reset", s.requireAdmin(s.handleAdminResetSettings))

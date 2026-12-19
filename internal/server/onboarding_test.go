@@ -401,6 +401,7 @@ type fakeVPSProvisioner struct {
 	decommissioned   []string
 	failOnURL        string
 	upgradedCalls    []string
+	onUpgrade        func(nodeURL string)
 	lastPreflightKey string
 	lastProvisionKey string
 }
@@ -482,7 +483,11 @@ func (p *fakeVPSProvisioner) UpgradeNodeWithOptions(_ context.Context, node db.C
 	p.mu.Lock()
 	p.upgradedCalls = append(p.upgradedCalls, node.NodeURL)
 	failURL := p.failOnURL
+	hook := p.onUpgrade
 	p.mu.Unlock()
+	if hook != nil {
+		hook(node.NodeURL)
+	}
 
 	if opts.SkipIfSameCommit && opts.ExpectedCommit != "" && node.InstalledCommit == opts.ExpectedCommit {
 		return provisioner.HealthzPayload{Status: "ok", Version: "2.3.2", Commit: opts.ExpectedCommit}, svc, true, nil
@@ -1221,5 +1226,134 @@ func TestOnboardingPrivateKeyUploadAndPreflight(t *testing.T) {
 	decKey, err := tgcrypto.DecryptSecretAESGCM(srv.cfg.SecretKey, rec.EncryptedSSHKey)
 	if err != nil || strings.TrimSpace(decKey) != strings.TrimSpace(plainPEM) {
 		t.Fatalf("expected decrypted SSH key to match uploaded PEM: err=%v", err)
+	}
+}
+
+func TestFleet5050WaveSplitAndHealthGate(t *testing.T) {
+	// 1. Unit check on splitFleetWaves5050 across key fleet sizes (2 -> 1+1, 8 -> 4+4).
+	makeNodes := func(n int) []db.ClusterVPSNode {
+		out := make([]db.ClusterVPSNode, n)
+		for i := 0; i < n; i++ {
+			out[i] = db.ClusterVPSNode{NodeURL: fmt.Sprintf("https://node%d.hxdev.in", i+1)}
+		}
+		return out
+	}
+	w1, w2 := splitFleetWaves5050(makeNodes(2))
+	if len(w1) != 1 || len(w2) != 1 {
+		t.Fatalf("expected 2 -> (1, 1), got (%d, %d)", len(w1), len(w2))
+	}
+	w1, w2 = splitFleetWaves5050(makeNodes(8))
+	if len(w1) != 4 || len(w2) != 4 {
+		t.Fatalf("expected 8 -> (4, 4), got (%d, %d)", len(w1), len(w2))
+	}
+
+	// 2. End-to-end 8-node rollout: all 4 Wave 1 nodes must finish BEFORE any Wave 2 node starts.
+	srv, ts, store, _, prov, sessTok := setupOnboardingTestServer(t)
+	defer ts.Close()
+	encPass, _ := tgcrypto.EncryptSecretAESGCM(srv.cfg.SecretKey, "sshpass")
+	for i := 1; i <= 8; i++ {
+		_ = store.UpsertClusterVPSNode(context.Background(), db.ClusterVPSNode{
+			NodeURL:          fmt.Sprintf("https://node%d.hxdev.in", i),
+			SSHHost:          fmt.Sprintf("10.0.0.%d", i),
+			SSHPort:          22,
+			SSHUser:          "root",
+			EncryptedSSHPass: encPass,
+			Role:             "hybrid",
+			Status:           "ready",
+			InstalledCommit:  "old0001",
+		})
+	}
+
+	var gateMu sync.Mutex
+	wave1Finished := 0
+	wave2StartedEarly := false
+	prov.onUpgrade = func(nodeURL string) {
+		gateMu.Lock()
+		isWave1 := strings.Contains(nodeURL, "node1.") || strings.Contains(nodeURL, "node2.") ||
+			strings.Contains(nodeURL, "node3.") || strings.Contains(nodeURL, "node4.")
+		if !isWave1 && wave1Finished < 4 {
+			wave2StartedEarly = true
+		}
+		gateMu.Unlock()
+		if isWave1 {
+			time.Sleep(15 * time.Millisecond)
+			gateMu.Lock()
+			wave1Finished++
+			gateMu.Unlock()
+		}
+	}
+
+	code, splitRes := doAdminJSON(t, ts, sessTok, http.MethodPost, "/api/vps-fleet/upgrade-all", map[string]any{
+		"stage":           "split",
+		"expected_commit": "231beta",
+		"soak_sec":        0,
+	})
+	if code != http.StatusAccepted {
+		t.Fatalf("expected 202 for split upgrade, got %d %+v", code, splitRes)
+	}
+	jobID := splitRes["job"].(map[string]any)["job_id"].(string)
+	var finalJob map[string]any
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		_, jRes := doAdminJSON(t, ts, sessTok, http.MethodGet, "/api/onboarding/jobs/"+jobID, nil)
+		finalJob = jRes["job"].(map[string]any)
+		if finalJob["status"] == "completed" || finalJob["status"] == "failed" {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if finalJob["status"] != "completed" {
+		t.Fatalf("expected 8-node 50/50 split job completed, got %+v", finalJob)
+	}
+	if wave2StartedEarly {
+		t.Fatalf("Wave 2 started before all 4 Wave 1 nodes completed!")
+	}
+	steps := finalJob["steps"].([]any)
+	if len(steps) != 9 || steps[4].(map[string]any)["key"] != "__wave1_gate__" || steps[4].(map[string]any)["status"] != "done" {
+		t.Fatalf("expected 9 steps with done __wave1_gate__ at index 4, got len=%d step4=%+v", len(steps), steps[4])
+	}
+
+	// 3. 2-node Wave 1 failure halts cleanly before Wave 2 (node2 untouched).
+	srv2, ts2, store2, _, prov2, tok2 := setupOnboardingTestServer(t)
+	defer ts2.Close()
+	enc2, _ := tgcrypto.EncryptSecretAESGCM(srv2.cfg.SecretKey, "sshpass")
+	for i := 1; i <= 2; i++ {
+		_ = store2.UpsertClusterVPSNode(context.Background(), db.ClusterVPSNode{
+			NodeURL:          fmt.Sprintf("https://w%d.hxdev.in", i),
+			SSHHost:          fmt.Sprintf("10.0.1.%d", i),
+			SSHPort:          22,
+			SSHUser:          "root",
+			EncryptedSSHPass: enc2,
+			Role:             "hybrid",
+			Status:           "ready",
+		})
+	}
+	prov2.failOnURL = "https://w1.hxdev.in"
+	code2, fRes := doAdminJSON(t, ts2, tok2, http.MethodPost, "/api/vps-fleet/upgrade-all", map[string]any{
+		"stage":    "split",
+		"soak_sec": 0,
+	})
+	if code2 != http.StatusAccepted {
+		t.Fatalf("expected 202, got %d %+v", code2, fRes)
+	}
+	fJobID := fRes["job"].(map[string]any)["job_id"].(string)
+	var failJob map[string]any
+	deadline = time.Now().Add(4 * time.Second)
+	for time.Now().Before(deadline) {
+		_, jRes := doAdminJSON(t, ts2, tok2, http.MethodGet, "/api/onboarding/jobs/"+fJobID, nil)
+		failJob = jRes["job"].(map[string]any)
+		if failJob["status"] == "completed" || failJob["status"] == "failed" {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if failJob["status"] != "failed" {
+		t.Fatalf("expected Wave 1 failure job failed, got %+v", failJob)
+	}
+	prov2.mu.Lock()
+	calls2 := append([]string(nil), prov2.upgradedCalls...)
+	prov2.mu.Unlock()
+	if len(calls2) != 1 || calls2[0] != "https://w1.hxdev.in" {
+		t.Fatalf("expected Wave 2 w2 to be preserved on N-1, got calls=%v", calls2)
 	}
 }

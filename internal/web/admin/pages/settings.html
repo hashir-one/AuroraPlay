@@ -3,7 +3,7 @@
     <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:12px;">
       <div class="pill-bar" style="margin-bottom:0;" id="settingsSubNav">
         <button type="button" class="pill-btn active" data-st="streaming">Streaming &amp; Cache</button>
-        <button type="button" class="pill-btn" data-st="routing">Routing &amp; Keep-Alive</button>
+        <button type="button" class="pill-btn" data-st="routing" data-main-only="1">Routing &amp; Keep-Alive</button>
         <button type="button" class="pill-btn" data-st="access">Bot &amp; Access</button>
         <button type="button" class="pill-btn" data-st="security">Stealth &amp; Auth</button>
         <button type="button" class="pill-btn" data-st="boot">Container Env</button>
@@ -151,11 +151,11 @@
           <label for="sBaseURL">Base URL</label>
           <input id="sBaseURL" class="input" type="url" required>
         </div>
-        <div class="field">
+        <div class="field" data-main-only="1">
           <label for="sLinkTTL">Link TTL (e.g. 0, 24h, 168h)</label>
           <input id="sLinkTTL" class="input" type="text" required>
         </div>
-        <div class="field">
+        <div class="field" data-main-only="1">
           <label for="sRateLimit">User Rate Limit (/min, 0 = off)</label>
           <input id="sRateLimit" class="input" type="number" min="0" max="10000" required>
         </div>
@@ -167,24 +167,24 @@
           <label for="sOwners">Owner Telegram IDs (comma-separated)</label>
           <input id="sOwners" class="input mono" type="text" placeholder="e.g. 2139560486">
         </div>
-        <div class="field">
+        <div class="field" data-main-only="1">
           <label for="sAllowed">Allowed User IDs (blank = public access)</label>
           <input id="sAllowed" class="input mono" type="text" placeholder="Leave blank for public bot">
         </div>
-        <div class="field">
+        <div class="field" data-main-only="1">
           <label for="sBanned">Banned User IDs (comma-separated)</label>
           <input id="sBanned" class="input mono" type="text" placeholder="e.g. 123456789">
         </div>
         <div class="field" style="display:flex;flex-direction:column;gap:8px;justify-content:flex-end;">
-          <label class="toggle-row">
+          <label class="toggle-row" data-main-only="1">
             <span>Enable /watch Video Player</span>
             <input id="sWatch" type="checkbox">
           </label>
-          <label class="toggle-row">
+          <label class="toggle-row" data-main-only="1">
             <span>Enable Batch /link &lt;count&gt;</span>
             <input id="sBatch" type="checkbox">
           </label>
-          <label class="toggle-row">
+          <label class="toggle-row" data-main-only="1">
             <span>Strip Author on Forward (LOG_DROP_AUTHOR)</span>
             <input id="sDropAuthor" type="checkbox">
           </label>

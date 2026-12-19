@@ -158,7 +158,19 @@ func (s *Server) handleAdminPage(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	pageBytes := web.AdminHTMLPageWithBase(pageSlug, s.cfg.GetAdminPath(), s.cfg.GetBrandName())
+	if s.cfg.IsWorkerMode() && !web.IsWorkerAdminPage(pageSlug) {
+		base := strings.TrimRight(strings.TrimSpace(s.cfg.GetAdminPath()), "/")
+		if base == "" {
+			base = "/ops"
+		}
+		http.Redirect(w, r, base+"/overview", http.StatusFound)
+		return
+	}
+	nodeMode := "full"
+	if s.cfg.IsWorkerMode() {
+		nodeMode = "worker"
+	}
+	pageBytes := web.AdminHTMLPageWithMode(pageSlug, s.cfg.GetAdminPath(), s.cfg.GetBrandName(), nodeMode)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusOK)

@@ -147,6 +147,7 @@ if [ "$POLL_MODE" -eq 1 ]; then
   fi
   if [ "$UPGRADE_FLEET" -eq 0 ]; then
     auto_fleet="${AUTO_UPDATE_FLEET:-$(read_env_val AUTO_UPDATE_FLEET)}"
+    auto_fleet="${auto_fleet:-true}"
     case "${auto_fleet,,}" in
       true|1|yes|on)
         UPGRADE_FLEET=1
@@ -376,7 +377,7 @@ if [ "$FORCE" != "--force" ] && [ -z "$DOWNLOAD_ONLY_PATH" ] && [ -x "$BIN_PATH"
     if wait_healthy 10 "$EXPECTED_COMMIT" 0; then
       echo "Already running exact latest release binary (${CUR_SHA}) & healthy: ${HEALTH_BODY}"
       if [ "$UPGRADE_FLEET" -eq 1 ] && [ "$POLL_MODE" -eq 0 ]; then
-        fleet_args=(--upgrade-fleet --stage rest --expected-commit "${EXPECTED_COMMIT}" --soak 5s)
+        fleet_args=(--upgrade-fleet --stage split --expected-commit "${EXPECTED_COMMIT}" --soak 8s)
         [ -f "$ENV_FILE" ] && fleet_args=(--env "$ENV_FILE" "${fleet_args[@]}")
         [ "$FLEET_STRICT" -eq 1 ] && fleet_args+=(--fleet-strict)
         "$BIN_PATH" "${fleet_args[@]}"
@@ -435,9 +436,34 @@ fi
 echo "SUCCESS! ${SERVICE_NAME} verified healthy after ${SOAK_SECONDS}s soak:"
 echo "$HEALTH_BODY"
 
+SELF_SCRIPT_PATH="${SELF_SCRIPT_PATH:-/usr/local/bin/aurora-update-main}"
+if [ "${AUTO_UPDATE_SELF_SCRIPT:-true}" != "false" ] && [ -w "$(dirname "$SELF_SCRIPT_PATH")" ]; then
+  self_raw_url="https://raw.githubusercontent.com/${REPO}/main/deploy/scripts/update-main.sh"
+  if [ -n "$TOKEN" ]; then
+    curl -fsSL --max-time 15 -H "Authorization: Bearer ${TOKEN}" -H "Accept: application/vnd.github.raw" "https://api.github.com/repos/${REPO}/contents/deploy/scripts/update-main.sh" -o "${TMPDIR}/update-main.new" 2>/dev/null || true
+  else
+    curl -fsSL --max-time 15 "$self_raw_url" -o "${TMPDIR}/update-main.new" 2>/dev/null || true
+  fi
+  if [ -s "${TMPDIR}/update-main.new" ]; then
+    tr -d '\r' < "${TMPDIR}/update-main.new" > "${TMPDIR}/update-main.lf"
+    if grep -q 'check_healthz_payload' "${TMPDIR}/update-main.lf" && bash -n "${TMPDIR}/update-main.lf" >/dev/null 2>&1; then
+      install -m 0755 "${TMPDIR}/update-main.lf" "$SELF_SCRIPT_PATH" || true
+    fi
+  fi
+fi
+
 if [ "$UPGRADE_FLEET" -eq 1 ]; then
-  echo "[fleet] Starting post-Main worker rollout..."
-  fleet_args=(--upgrade-fleet --stage rest --expected-commit "${EXPECTED_COMMIT}" --soak 5s)
+  resolved_commit="${EXPECTED_COMMIT}"
+  if [ -z "$resolved_commit" ] && [ -n "${HEALTH_BODY:-}" ]; then
+    if command -v python3 >/dev/null 2>&1; then
+      resolved_commit="$(python3 -c 'import json,sys; d=json.loads(sys.argv[1]); print(str(d.get("commit","")).strip())' "$HEALTH_BODY" 2>/dev/null || true)"
+    else
+      resolved_commit="$(echo "$HEALTH_BODY" | sed -n 's/.*"commit":"\([^"]*\)".*/\1/p' | head -n 1 || true)"
+    fi
+  fi
+  echo "[fleet] Starting post-Main 50/50 wave worker rollout (commit=${resolved_commit:-latest})..."
+  fleet_args=(--upgrade-fleet --stage split --soak 8s)
+  [ -n "$resolved_commit" ] && fleet_args+=(--expected-commit "$resolved_commit")
   [ -f "$ENV_FILE" ] && fleet_args=(--env "$ENV_FILE" "${fleet_args[@]}")
   [ "$FLEET_STRICT" -eq 1 ] && fleet_args+=(--fleet-strict)
   "$BIN_PATH" "${fleet_args[@]}"

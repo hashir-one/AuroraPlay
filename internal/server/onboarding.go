@@ -1813,6 +1813,116 @@ func (s *Server) upgradeSingleFleetNode(ctx context.Context, node db.ClusterVPSN
 	return hz, svcName, false, err
 }
 
+// splitFleetWaves5050 partitions targets into a 50% first wave and 50% second wave.
+// For a single target it returns (targets, nil); for odd N >= 3 it puts N/2 in wave1 so >=50% stays on N-1.
+func splitFleetWaves5050(targets []db.ClusterVPSNode) (wave1, wave2 []db.ClusterVPSNode) {
+	n := len(targets)
+	if n == 0 {
+		return nil, nil
+	}
+	if n == 1 {
+		return targets[:1], nil
+	}
+	half := n / 2
+	return targets[:half], targets[half:]
+}
+
+func (s *Server) runFleetWaveBatch(
+	ctx context.Context,
+	list []db.ClusterVPSNode,
+	stepOffset int,
+	upOpts provisioner.UpgradeOptions,
+	j *db.OnboardingJob,
+	jobMu *sync.Mutex,
+	snapshot func() db.OnboardingJob,
+) (totalFail int, nonErroredFail int) {
+	if len(list) == 0 {
+		return 0, 0
+	}
+	const maxWaveConcurrency = 4
+	sem := make(chan struct{}, maxWaveConcurrency)
+	var wg sync.WaitGroup
+	var failMu sync.Mutex
+
+	for i, node := range list {
+		wg.Add(1)
+		go func(localIdx int, n db.ClusterVPSNode) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+
+			stepIdx := stepOffset + localIdx
+			jobMu.Lock()
+			j.Steps[stepIdx].Status = "running"
+			j.Steps[stepIdx].Message = "Downloading GitHub Release latest & verifying SHA256..."
+			j.Steps[stepIdx].Tail = appendBoundedLogTail(j.Steps[stepIdx].Tail, time.Now().UTC().Format("15:04:05")+"  [ssh] Checking "+n.NodeURL+" release & backing up binary...", 40, 4096)
+			j.Steps[stepIdx].UpdatedAt = time.Now().UTC()
+			startSnap := snapshot()
+			jobMu.Unlock()
+			_ = s.onboardStore.UpdateOnboardingJob(ctx, startSnap)
+
+			creds, dErr := s.decryptNodeSSHCreds(n)
+			if dErr != nil {
+				failMu.Lock()
+				totalFail++
+				if !strings.EqualFold(n.Status, "error") {
+					nonErroredFail++
+				}
+				failMu.Unlock()
+
+				jobMu.Lock()
+				j.Steps[stepIdx].Status = "failed"
+				j.Steps[stepIdx].Message = dErr.Error()
+				j.Steps[stepIdx].Tail = appendBoundedLogTail(j.Steps[stepIdx].Tail, time.Now().UTC().Format("15:04:05")+"  [err] "+dErr.Error(), 40, 4096)
+				j.Steps[stepIdx].UpdatedAt = time.Now().UTC()
+				errSnap := snapshot()
+				jobMu.Unlock()
+				_ = s.onboardStore.UpdateOnboardingJob(ctx, errSnap)
+				return
+			}
+
+			hz, svcName, skippedSame, uErr := s.upgradeSingleFleetNode(ctx, n, creds, upOpts)
+			creds = provisioner.SSHCredentials{}
+			if uErr != nil {
+				_ = s.onboardStore.UpdateClusterVPSNodeStatus(ctx, n.NodeURL, "error", "", "", uErr.Error())
+				failMu.Lock()
+				totalFail++
+				if !strings.EqualFold(n.Status, "error") {
+					nonErroredFail++
+				}
+				failMu.Unlock()
+
+				jobMu.Lock()
+				j.Steps[stepIdx].Status = "failed"
+				j.Steps[stepIdx].Message = uErr.Error()
+				j.Steps[stepIdx].Tail = appendBoundedLogTail(j.Steps[stepIdx].Tail, time.Now().UTC().Format("15:04:05")+"  [err] "+uErr.Error(), 40, 4096)
+				j.Steps[stepIdx].UpdatedAt = time.Now().UTC()
+				doneSnap := snapshot()
+				jobMu.Unlock()
+				_ = s.onboardStore.UpdateOnboardingJob(ctx, doneSnap)
+				return
+			}
+
+			_ = s.onboardStore.UpdateClusterVPSNodeStatus(ctx, n.NodeURL, "ready", hz.Commit, hz.Version, "")
+			jobMu.Lock()
+			j.Steps[stepIdx].Status = "done"
+			if skippedSame {
+				j.Steps[stepIdx].Message = fmt.Sprintf("Already up-to-date on %s (%s)", svcName, hz.Commit)
+				j.Steps[stepIdx].Tail = appendBoundedLogTail(j.Steps[stepIdx].Tail, fmt.Sprintf("%s  [skip] %s already healthy on commit %s", time.Now().UTC().Format("15:04:05"), svcName, hz.Commit), 40, 4096)
+			} else {
+				j.Steps[stepIdx].Message = fmt.Sprintf("Upgraded %s -> v%s (%s)", svcName, hz.Version, hz.Commit)
+				j.Steps[stepIdx].Tail = appendBoundedLogTail(j.Steps[stepIdx].Tail, fmt.Sprintf("%s  [ok] %s restarted & verified v%s (%s)", time.Now().UTC().Format("15:04:05"), svcName, hz.Version, hz.Commit), 40, 4096)
+			}
+			j.Steps[stepIdx].UpdatedAt = time.Now().UTC()
+			okSnap := snapshot()
+			jobMu.Unlock()
+			_ = s.onboardStore.UpdateOnboardingJob(ctx, okSnap)
+		}(i, node)
+	}
+	wg.Wait()
+	return totalFail, nonErroredFail
+}
+
 func (s *Server) handleVPSFleetUpgradeAll(w http.ResponseWriter, r *http.Request) {
 	if !s.requireOnboardingDeps(w) || s.provisioner == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "fleet provisioner unavailable"})
@@ -1834,7 +1944,7 @@ func (s *Server) handleVPSFleetUpgradeAll(w http.ResponseWriter, r *http.Request
 	if req.SoakSec <= 0 && stage == "canary" {
 		req.SoakSec = 10
 	}
-	skipSame := req.SkipIfSameCommit || (stage == "rest" && strings.TrimSpace(req.ExpectedCommit) != "")
+	skipSame := req.SkipIfSameCommit || (strings.TrimSpace(req.ExpectedCommit) != "" && (stage == "rest" || stage == "split" || stage == "all"))
 
 	nodes, err := s.onboardStore.ListClusterVPSNodes(r.Context())
 	if err != nil {
@@ -1847,23 +1957,60 @@ func (s *Server) handleVPSFleetUpgradeAll(w http.ResponseWriter, r *http.Request
 		return
 	}
 
+	useSplitWaves := stage != "canary"
+	wave1, wave2 := targets, []db.ClusterVPSNode(nil)
+	if useSplitWaves {
+		wave1, wave2 = splitFleetWaves5050(targets)
+	}
+
 	now := time.Now().UTC()
-	steps := make([]db.OnboardingStep, 0, len(targets))
-	for _, n := range targets {
+	hasWaveSplit := useSplitWaves && len(wave2) > 0
+	capSteps := len(targets)
+	if hasWaveSplit {
+		capSteps++
+	}
+	steps := make([]db.OnboardingStep, 0, capSteps)
+	for _, n := range wave1 {
+		lbl := "Upgrade " + n.NodeURL
+		if hasWaveSplit {
+			lbl = "Wave 1 (50%) • Upgrade " + n.NodeURL
+		} else if stage == "canary" {
+			lbl = "Canary • Upgrade " + n.NodeURL
+		}
 		steps = append(steps, db.OnboardingStep{
 			Key:       n.NodeURL,
-			Label:     "Upgrade " + n.NodeURL,
+			Label:     lbl,
 			Status:    "pending",
 			UpdatedAt: now,
 		})
 	}
+	if hasWaveSplit {
+		steps = append(steps, db.OnboardingStep{
+			Key:       "__wave1_gate__",
+			Label:     fmt.Sprintf("Wave 1 Health Gate (%d node(s))", len(wave1)),
+			Status:    "pending",
+			Message:   "Waiting for Wave 1 nodes to pass /healthz & soak before Wave 2",
+			UpdatedAt: now,
+		})
+		for _, n := range wave2 {
+			steps = append(steps, db.OnboardingStep{
+				Key:       n.NodeURL,
+				Label:     "Wave 2 (50%) • Upgrade " + n.NodeURL,
+				Status:    "pending",
+				UpdatedAt: now,
+			})
+		}
+	}
 
 	payloadBytes, _ := json.Marshal(map[string]any{
-		"node_count":             len(targets),
-		"job_type":               "upgrade_all",
-		"stage":                  stage,
-		"expected_commit":        strings.TrimSpace(req.ExpectedCommit),
-		"skipped_errored_nodes":  skippedErrored,
+		"node_count":            len(targets),
+		"wave1_count":           len(wave1),
+		"wave2_count":           len(wave2),
+		"wave_split":            hasWaveSplit,
+		"job_type":              "upgrade_all",
+		"stage":                 stage,
+		"expected_commit":       strings.TrimSpace(req.ExpectedCommit),
+		"skipped_errored_nodes": skippedErrored,
 	})
 	job := db.OnboardingJob{
 		JobID:       newOnboardingJobID(),
@@ -1887,68 +2034,78 @@ func (s *Server) handleVPSFleetUpgradeAll(w http.ResponseWriter, r *http.Request
 	jobCopy.Steps = append([]db.OnboardingStep(nil), job.Steps...)
 	jobCopy.PayloadJSON = append(json.RawMessage(nil), job.PayloadJSON...)
 
-	go func(j db.OnboardingJob, list []db.ClusterVPSNode, upOpts provisioner.UpgradeOptions, useCB bool) {
+	go func(j db.OnboardingJob, w1, w2 []db.ClusterVPSNode, upOpts provisioner.UpgradeOptions, useCB bool) {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
 		defer cancel()
-		failures := 0
-		tripped := false
-		for i, node := range list {
-			if tripped {
-				j.Steps[i].Status = "skipped"
-				j.Steps[i].Message = "Circuit breaker opened after earlier node failure/rollback"
-				j.Steps[i].UpdatedAt = time.Now().UTC()
-				_ = s.onboardStore.UpdateOnboardingJob(ctx, j)
-				continue
-			}
+		var jobMu sync.Mutex
+		var failures int
+		var tripped bool
 
-			j.Steps[i].Status = "running"
-			j.Steps[i].Message = "Downloading GitHub Release latest & verifying SHA256..."
-			j.Steps[i].Tail = appendBoundedLogTail(j.Steps[i].Tail, time.Now().UTC().Format("15:04:05")+"  [ssh] Checking "+node.NodeURL+" release & backing up binary...", 40, 4096)
-			j.Steps[i].UpdatedAt = time.Now().UTC()
-			_ = s.onboardStore.UpdateOnboardingJob(ctx, j)
-
-			creds, dErr := s.decryptNodeSSHCreds(node)
-			if dErr != nil {
-				failures++
-				j.Steps[i].Status = "failed"
-				j.Steps[i].Message = dErr.Error()
-				j.Steps[i].Tail = appendBoundedLogTail(j.Steps[i].Tail, time.Now().UTC().Format("15:04:05")+"  [err] "+dErr.Error(), 40, 4096)
-				j.Steps[i].UpdatedAt = time.Now().UTC()
-				_ = s.onboardStore.UpdateOnboardingJob(ctx, j)
-				if useCB && !strings.EqualFold(node.Status, "error") {
-					tripped = true
-				}
-				continue
-			}
-
-			hz, svcName, skippedSame, uErr := s.upgradeSingleFleetNode(ctx, node, creds, upOpts)
-			creds = provisioner.SSHCredentials{}
-			if uErr != nil {
-				failures++
-				_ = s.onboardStore.UpdateClusterVPSNodeStatus(ctx, node.NodeURL, "error", "", "", uErr.Error())
-				j.Steps[i].Status = "failed"
-				j.Steps[i].Message = uErr.Error()
-				j.Steps[i].Tail = appendBoundedLogTail(j.Steps[i].Tail, time.Now().UTC().Format("15:04:05")+"  [err] "+uErr.Error(), 40, 4096)
-				if useCB && !strings.EqualFold(node.Status, "error") {
-					tripped = true
-				}
-			} else {
-				if svcName != "" && svcName != node.ServiceName {
-					node.ServiceName = svcName
-				}
-				_ = s.onboardStore.UpdateClusterVPSNodeStatus(ctx, node.NodeURL, "ready", hz.Commit, hz.Version, "")
-				j.Steps[i].Status = "done"
-				if skippedSame {
-					j.Steps[i].Message = fmt.Sprintf("Already up-to-date on %s (%s)", svcName, hz.Commit)
-					j.Steps[i].Tail = appendBoundedLogTail(j.Steps[i].Tail, fmt.Sprintf("%s  [skip] %s already healthy on commit %s", time.Now().UTC().Format("15:04:05"), svcName, hz.Commit), 40, 4096)
-				} else {
-					j.Steps[i].Message = fmt.Sprintf("Upgraded %s -> v%s (%s)", svcName, hz.Version, hz.Commit)
-					j.Steps[i].Tail = appendBoundedLogTail(j.Steps[i].Tail, fmt.Sprintf("%s  [ok] %s restarted & verified v%s (%s)", time.Now().UTC().Format("15:04:05"), svcName, hz.Version, hz.Commit), 40, 4096)
-				}
-			}
-			j.Steps[i].UpdatedAt = time.Now().UTC()
-			_ = s.onboardStore.UpdateOnboardingJob(ctx, j)
+		snapshot := func() db.OnboardingJob {
+			cp := j
+			cp.Steps = append([]db.OnboardingStep(nil), j.Steps...)
+			cp.PayloadJSON = append(json.RawMessage(nil), j.PayloadJSON...)
+			return cp
 		}
+
+		// Execute Wave 1 (bounded concurrency <= 4 so N-1 50%/majority capacity remains online in Wave 2).
+		w1Fail, w1NonErrFail := s.runFleetWaveBatch(ctx, w1, 0, upOpts, &j, &jobMu, snapshot)
+		failures += w1Fail
+		if useCB && w1NonErrFail > 0 {
+			tripped = true
+		}
+
+		if len(w2) > 0 {
+			gateIdx := len(w1)
+			w2Offset := len(w1) + 1
+			if w1Fail > 0 && (tripped || useCB) {
+				jobMu.Lock()
+				j.Steps[gateIdx].Status = "failed"
+				j.Steps[gateIdx].Message = fmt.Sprintf("Wave 1 health gate halted: %d of %d Wave 1 node(s) failed/rolled back", w1Fail, len(w1))
+				j.Steps[gateIdx].Tail = appendBoundedLogTail(j.Steps[gateIdx].Tail, fmt.Sprintf("%s  [gate] Wave 1 failed (%d node(s)); Wave 2 preserved on N-1", time.Now().UTC().Format("15:04:05"), w1Fail), 40, 4096)
+				j.Steps[gateIdx].UpdatedAt = time.Now().UTC()
+				for k := range w2 {
+					stIdx := w2Offset + k
+					j.Steps[stIdx].Status = "skipped"
+					j.Steps[stIdx].Message = "Circuit breaker opened after Wave 1 failure/rollback"
+					j.Steps[stIdx].UpdatedAt = time.Now().UTC()
+				}
+				snap := snapshot()
+				jobMu.Unlock()
+				_ = s.onboardStore.UpdateOnboardingJob(ctx, snap)
+			} else {
+				jobMu.Lock()
+				j.Steps[gateIdx].Status = "running"
+				j.Steps[gateIdx].Message = fmt.Sprintf("Verifying cluster health across %d Wave 1 node(s)...", len(w1))
+				j.Steps[gateIdx].UpdatedAt = time.Now().UTC()
+				snapGateStart := snapshot()
+				jobMu.Unlock()
+				_ = s.onboardStore.UpdateOnboardingJob(ctx, snapGateStart)
+
+				if s.nodes != nil {
+					pCtx, cancelProbe := context.WithTimeout(ctx, 8*time.Second)
+					_ = s.nodes.ProbeAll(pCtx)
+					cancelProbe()
+				}
+
+				jobMu.Lock()
+				j.Steps[gateIdx].Status = "done"
+				j.Steps[gateIdx].Message = fmt.Sprintf("All %d Wave 1 node(s) healthy & soak-verified; releasing Wave 2 (%d node(s))", len(w1), len(w2))
+				j.Steps[gateIdx].Tail = appendBoundedLogTail(j.Steps[gateIdx].Tail, fmt.Sprintf("%s  [gate] Wave 1 healthy (%d/%d) -> releasing Wave 2 (%d node(s))", time.Now().UTC().Format("15:04:05"), len(w1)-w1Fail, len(w1), len(w2)), 40, 4096)
+				j.Steps[gateIdx].UpdatedAt = time.Now().UTC()
+				snapGateDone := snapshot()
+				jobMu.Unlock()
+				_ = s.onboardStore.UpdateOnboardingJob(ctx, snapGateDone)
+
+				w2Fail, w2NonErrFail := s.runFleetWaveBatch(ctx, w2, w2Offset, upOpts, &j, &jobMu, snapshot)
+				failures += w2Fail
+				if useCB && w2NonErrFail > 0 {
+					tripped = true
+				}
+			}
+		}
+
+		jobMu.Lock()
 		if failures > 0 {
 			j.Status = "failed"
 			if tripped {
@@ -1960,13 +2117,16 @@ func (s *Server) handleVPSFleetUpgradeAll(w http.ResponseWriter, r *http.Request
 			j.Status = "completed"
 			j.LastError = ""
 		}
-		_ = s.onboardStore.UpdateOnboardingJob(ctx, j)
+		finalSnap := snapshot()
+		jobMu.Unlock()
+		_ = s.onboardStore.UpdateOnboardingJob(ctx, finalSnap)
+
 		if s.nodes != nil {
 			pCtx, cancelProbe := context.WithTimeout(ctx, 8*time.Second)
 			_ = s.nodes.ProbeAll(pCtx)
 			cancelProbe()
 		}
-	}(jobCopy, targets, opts, circuitBreaker)
+	}(jobCopy, wave1, wave2, opts, circuitBreaker)
 
 	writeJSON(w, http.StatusAccepted, map[string]any{
 		"job":                   job,

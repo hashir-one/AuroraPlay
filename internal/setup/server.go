@@ -41,7 +41,7 @@ type ApplyRequest struct {
 	GitHubRepo      string `json:"github_repo"`
 	GitHubToken     string `json:"github_token"`
 	AutoUpdate      *bool  `json:"auto_update"`
-	AutoUpdateFleet bool   `json:"auto_update_fleet"`
+	AutoUpdateFleet *bool  `json:"auto_update_fleet"`
 
 	DBMode      string `json:"db_mode"`
 	DatabaseURL string `json:"database_url"`
@@ -478,7 +478,10 @@ func (s *Server) handleApply(w http.ResponseWriter, r *http.Request) {
 	if req.AutoUpdate != nil {
 		autoUpdate = *req.AutoUpdate
 	}
-	autoUpdateFleet := autoUpdate && req.AutoUpdateFleet
+	autoUpdateFleet := autoUpdate
+	if req.AutoUpdateFleet != nil {
+		autoUpdateFleet = autoUpdate && *req.AutoUpdateFleet
+	}
 
 	envContent := RenderMainEnvFile(RenderEnvParams{
 		ServerIP:        domRes.ServerIP,

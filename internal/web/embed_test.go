@@ -165,6 +165,8 @@ func TestResolveAdminPageSlugAndRenderPages(t *testing.T) {
 		{"/releases", "releases", true},
 		{"/files", "files", true},
 		{"/logs", "logs", true},
+		{"/updates", "updates", true},
+		{"/cd", "updates", true},
 		{"/settings", "settings", true},
 		{"/unknown", "", false},
 		{"/cluster/extra", "", false},
@@ -185,6 +187,21 @@ func TestResolveAdminPageSlugAndRenderPages(t *testing.T) {
 	}
 	if !strings.Contains(clusterHTML, `<section id="page-overview" class="admin-page hidden">`) {
 		t.Fatalf("expected overview section to be hidden when rendering cluster page")
+	}
+
+	updatesHTML := string(AdminHTMLPageWithMode("updates", "/ops", "AuroraPlay", "full"))
+	for _, needle := range []string{`const ADMIN_INITIAL_PAGE = "updates";`, `const ADMIN_NODE_MODE = "full";`, `<section id="page-updates" class="admin-page">`, `cdFleetMatrixTable`, `cdJournalBox`} {
+		if !strings.Contains(updatesHTML, needle) {
+			t.Fatalf("expected %q in Updates & CD HTML", needle)
+		}
+	}
+
+	workerHTML := string(AdminHTMLPageWithMode("onboarding", "/ops", "AuroraPlay", "worker"))
+	if !strings.Contains(workerHTML, `const ADMIN_NODE_MODE = "worker";`) || !strings.Contains(workerHTML, `const ADMIN_INITIAL_PAGE = "overview";`) {
+		t.Fatalf("expected worker AdminHTMLPageWithMode to fall back to overview with worker mode")
+	}
+	if IsWorkerAdminPage("onboarding") || !IsWorkerAdminPage("updates") || !IsWorkerAdminPage("cd") || !IsWorkerAdminPage("overview") || !IsWorkerAdminPage("settings") {
+		t.Fatalf("unexpected IsWorkerAdminPage mapping")
 	}
 }
 
