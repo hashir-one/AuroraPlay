@@ -2,12 +2,24 @@
 
 [![CI](https://github.com/hashir-one/AuroraPlay/actions/workflows/ci.yml/badge.svg)](https://github.com/hashir-one/AuroraPlay/actions/workflows/ci.yml)
 
-**Quick Links:** [How It Works](#how-it-works) • [System Architecture](#system-architecture) • [Multi-Node Cluster](#multiple-node-delivery-cluster) • [Auto-Deploy & Provisioning](#automated-provisioning-cicd--rolling-auto-deploy) • [Clients (`v1.2.0`)](#client--platform-matrix) • [Setup & CLI](#quick-setup--development) • [Bot Commands](#bot-commands) • [ARCHITECTURE.md](ARCHITECTURE.md)
+**Quick Links:** [Live Sites](#live-sites--downloads) • [How It Works](#how-it-works) • [System Architecture](#system-architecture) • [Multi-Node Cluster](#multiple-node-delivery-cluster) • [Auto-Deploy & Provisioning](#automated-provisioning-cicd--rolling-auto-deploy) • [Clients (`v1.2.0`)](#client--platform-matrix) • [Setup & CLI](#quick-setup--development) • [Bot Commands](#bot-commands) • [ARCHITECTURE.md](ARCHITECTURE.md)
 
 **AuroraPlay** (formerly **`tg-dirl`**) is a unified **All-In-One Streaming Studio** uniting **Movies, Series, Live TV, and Hi-Res Aurora Music** behind a single Go control plane, a shared account & multi-profile identity (`X-Profile-Id`), an elastic multi-node Telegram MTProto streaming cluster, and native clients for **Web, Windows Desktop (`v1.2.0`), Android (`v1.2.0`), and Telegram**.
 
 > [!NOTE]
 > **Repository Rename & Legacy Runtime Identifiers:** The GitHub repository was renamed from `hashir-one/tg-dirl` to **`hashir-one/AuroraPlay`**. To preserve zero-downtime compatibility with existing Linux servers and rolling updates, the internal Go module (`go.mod`), Linux release binary (`tg-dirl-linux-{amd64,arm64}`), and systemd unit (`tg-dirl.service`, `/etc/tg-dirl/tg-dirl.env`) still keep `tg-dirl` filenames on VPS hosts.
+
+---
+
+## Live Sites & Downloads
+
+| Service | Live URL | Purpose |
+| :--- | :--- | :--- |
+| **Main Web Showcase** | [play.hxdev.in](https://play.hxdev.in) | Landing site, public search (`/api/public/search`), `/title/{id}` details & `/watch/{token}` HTML5 Plyr player |
+| **Aurora Music Studio** | [play.hxdev.in/music/](https://play.hxdev.in/music/) | Standalone Spotify-grade Web PWA with Taste Onboarding, Taste Radio, Synced Lyrics, 10-Band EQ & 36-Bar Visualizer |
+| **Download Center** | [play.hxdev.in/downloads](https://play.hxdev.in/downloads) | Dedicated release page for **Android APK (`v1.2.0`)** and **Windows Desktop (`v1.2.0`)** MSI / EXE / ZIP |
+| **Coordinator & OTA API** | [oracle.hxdev.in/api/app/info](https://oracle.hxdev.in/api/app/info) | Main coordinator control plane (`/healthz`), cluster API, stealth `/ops` console & client OTA manifest |
+| **Direct Package URLs** | [Android APK](https://oracle.hxdev.in/download/auroraplay.apk) · [Win MSI](https://oracle.hxdev.in/download/auroraplay-setup.msi) · [Win EXE](https://oracle.hxdev.in/download/auroraplay-setup.exe) · [Win ZIP](https://oracle.hxdev.in/download/auroraplay-win.zip) | Direct signed/verified client downloads mirrored to `LOG_CHANNEL` |
 
 ---
 
@@ -92,11 +104,12 @@ The cluster engine ([internal/state/nodes.go](internal/state/nodes.go), [interna
   - Setting **`STREAM_APP_ONLY=true`** turns a VPS into a **Tier-1 dedicated app node**: native Android & Desktop app requests succeed cleanly while browser hits to direct `/dl/`, `/stream/`, or `/meta/` routes receive an instant stylized **humor/decoy block page** ([humor.html](internal/web/humor.html)) so heavy browser downloads cannot starve app playback.
 
 ### 2. Three-Tier Elastic Topology & Anti-Disturb Policy
-| Tier | Role & Config | Bot Strategy | Traffic Served & Elasticity |
+| Tier | Role, Config & Live Hosts | Bot Strategy | Traffic Served & Elasticity |
 | :--- | :--- | :--- | :--- |
-| **Tier-1 (`stream_app`)** | Dedicated VPS nodes (`STREAM_APP_ONLY=true`, e.g. `node3`) | **`5` Anchor Bots** + dynamic burst scaling (up to `12` per node) | Primary origin + prioritized mirror list for Android & Desktop `AuroraPlay` playback. Never handles browser `/dl/` bulk traffic. |
-| **Tier-2 (`hybrid`)** | Mixed VPS nodes (`BOT_MODE=worker`) | **`3` Anchor Bots** + dynamic scaling | Serves `/watch` HTML5 streaming, IDM/FDM `/dl/` downloads, and allows **idle borrowing** for app overflow once downloads stay quiet (`15s` hold) with anti-disturb headroom protection. |
-| **Tier-3 (`standby`)** | PaaS containers (`MIN_ANCHOR_BOTS=0`, e.g. Koyeb `512 MB`) | **`0` Bots at rest** ("assign only as needed") | Kept warm by Main's `KeepAlivePinger` (`240s` GET). Pre-arms standby leases at **75%** aggregate VPS load and absorbs spillover traffic above **85%** load (with `20s` recovery hysteresis before scaling back down). |
+| **Coordinator** | Main (`BOT_MODE=full`: `oracle.hxdev.in` / `play.hxdev.in`) | **`1` Anchor Bot** (coordinator) + Central Bot Pool | Bot polling, catalog/IPTV indexing, `/ops` Admin UI, Music Studio, Postgres SSL & worker routing. |
+| **Tier-1 (`stream_app`)** | Dedicated VPS nodes (`STREAM_APP_ONLY=true`: `node3.hxdev.in`) | **`5` Anchor Bots** + dynamic burst scaling (up to `12` per node) | Primary origin + prioritized mirror list for Android & Desktop `AuroraPlay` playback. Never handles browser `/dl/` bulk traffic. |
+| **Tier-2 (`hybrid`)** | Mixed VPS nodes (`BOT_MODE=worker`: `node4.hxdev.in`, `node5.hxdev.in`, `node6.hxdev.in`) | **`3` Anchor Bots** + dynamic scaling | Serves `/watch` HTML5 streaming, IDM/FDM `/dl/` downloads, and allows **idle borrowing** for app overflow once downloads stay quiet (`15s` hold) with anti-disturb headroom protection. |
+| **Tier-3 (`standby`)** | PaaS containers (`MIN_ANCHOR_BOTS=0`: `files.hxdev.in`, `wa.hxdev.in` on Koyeb `512 MB`) | **`0` Bots at rest** ("assign only as needed") | Kept warm by Main's `KeepAlivePinger` (`240s` GET). Pre-arms standby leases at **75%** aggregate VPS load and absorbs spillover traffic above **85%** load (with `20s` recovery hysteresis before scaling back down). |
 
 ### 3. Traffic Routing, Sticky Affinity & Real-Time Telemetry
 - **Routing Modes (`WORKER_ROUTING_MODE`):** Supports **`mirror`** (default: returns ordered Tier-1 + Tier-2 + `?local=1` mirror list to native clients & `/watch` / `.m3u`), **`redirect`** (HTTP `302` to least-loaded healthy node), **`split`** (distributes byte ranges across healthy workers), or **`off`** (Main-only).
