@@ -14,6 +14,7 @@
 -keep class in.hxdev.auroraflix.data.model.** { *; }
 -keep class in.hxdev.auroraflix.data.download.** { *; }
 -keep class in.hxdev.auroraflix.data.remote.** { *; }
+-keep class in.hxdev.auroraflix.music.** { *; }
 
 # Media3 ExoPlayer & NextLib FFmpeg software decoder bindings
 -keep class androidx.media3.** { *; }

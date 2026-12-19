@@ -16,8 +16,13 @@ import `in`.hxdev.auroraflix.data.local.AuthStorage
 import `in`.hxdev.auroraflix.data.local.UserPreferences
 import `in`.hxdev.auroraflix.data.remote.AuroraApiClient
 import `in`.hxdev.auroraflix.data.update.AppUpdateManager
+import `in`.hxdev.auroraflix.music.MusicPlaybackController
+import `in`.hxdev.auroraflix.music.data.MusicApiClient
+import `in`.hxdev.auroraflix.music.data.MusicOfflineManager
+import `in`.hxdev.auroraflix.music.data.MusicPreferences
 import `in`.hxdev.auroraflix.player.ClusterRangeDataSource
 import `in`.hxdev.auroraflix.player.LiveChannelSessionStore
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 
@@ -55,6 +60,25 @@ class AppContainer(context: Context) {
     }
 
     val liveSessionStore = LiveChannelSessionStore()
+
+    val musicPreferences = MusicPreferences(appContext)
+    val musicApiClient = MusicApiClient(coreClient = apiClient)
+    val musicOfflineManager = MusicOfflineManager(
+        context = appContext,
+        streamClient = apiClient.streamClient.newBuilder()
+            .callTimeout(0, TimeUnit.SECONDS)
+            .readTimeout(30, TimeUnit.SECONDS)
+            .build(),
+        baseUrlProvider = { authStorage.load()?.serverUrl ?: authStorage.lastServerUrl() },
+        authHeaderProvider = { authStorage.load()?.token },
+    )
+    val musicController = MusicPlaybackController(
+        context = appContext,
+        coreClient = apiClient,
+        api = musicApiClient,
+        prefs = musicPreferences,
+        offlineManager = musicOfflineManager,
+    )
 
     @OptIn(UnstableApi::class)
     fun createDynamicLiveDataSourceFactory(headersProvider: () -> Map<String, String>): DataSource.Factory {

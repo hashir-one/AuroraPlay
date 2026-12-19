@@ -89,6 +89,7 @@ import `in`.hxdev.auroraflix.ui.theme.GoldBorder
 import `in`.hxdev.auroraflix.ui.theme.GoldBright
 import `in`.hxdev.auroraflix.ui.theme.GoldInk
 import `in`.hxdev.auroraflix.ui.theme.GoldPrimary
+import `in`.hxdev.auroraflix.ui.theme.LocalExtraBottomInset
 import `in`.hxdev.auroraflix.ui.theme.ObsidianBg
 import `in`.hxdev.auroraflix.ui.theme.ObsidianCard
 import `in`.hxdev.auroraflix.ui.theme.ObsidianElevated
@@ -236,7 +237,7 @@ fun LiveTvScreen(
         snackbarHost = {
             SnackbarHost(
                 hostState = snackbar,
-                modifier = Modifier.navigationBarsPadding().padding(bottom = 84.dp),
+                modifier = Modifier.navigationBarsPadding().padding(bottom = 84.dp + LocalExtraBottomInset.current),
             )
         },
         topBar = {
@@ -509,7 +510,7 @@ fun LiveTvScreen(
                                 start = 14.dp,
                                 end = 14.dp,
                                 top = 8.dp,
-                                bottom = 104.dp + navBottomClearance,
+                                bottom = 104.dp + navBottomClearance + LocalExtraBottomInset.current,
                             ),
                             horizontalArrangement = Arrangement.spacedBy(11.dp),
                             verticalArrangement = Arrangement.spacedBy(12.dp),

@@ -21,6 +21,7 @@ data class AppInfoResponse(
     val ok: Boolean = false,
     @SerialName("brand_name") val brandName: String = "AuroraPlay",
     @SerialName("live_tv_enabled") val liveTvEnabled: Boolean = true,
+    @SerialName("music_enabled") val musicEnabled: Boolean = true,
     @SerialName("signup_enabled") val signupEnabled: Boolean = true,
     @SerialName("app_version") val appVersion: String = "",
     @SerialName("apk_download_url") val apkDownloadUrl: String = "",

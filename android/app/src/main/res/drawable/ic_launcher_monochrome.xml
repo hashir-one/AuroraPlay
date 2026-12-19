@@ -5,19 +5,18 @@
     android:viewportWidth="108"
     android:viewportHeight="108">
 
-    <!-- Upper Aurora Ribbon Wing -->
+    <!-- Upper Obsidian Prism Cyan Wing Silhouette -->
     <path
         android:fillColor="#000000"
-        android:pathData="M26,28 C44,16 66,24 85,48 C70,40 50,35 34,42 Z" />
+        android:pathData="M31,32 C31,26 36,24 41,27 L73,46 C77,48 77,53 73,56 C70,58 66,57 63,55 L31,36 Z" />
 
-    <!-- Sculpted Play Delta with Negative Space Inner Core -->
+    <!-- Sculpted Champagne Gold L-Arm Prism Wing -->
     <path
         android:fillColor="#000000"
-        android:fillType="evenOdd"
-        android:pathData="M34,31 L84,54 L34,77 C39,63 39,45 34,31 Z M39,42 L67,54 L39,66 Z" />
+        android:pathData="M31,41 C35,38 40,40 42,45 L42,72 L70,56 C75,53 81,55 83,60 C85,64 83,69 78,72 L40,86 C34,88 31,84 31,78 Z" />
 
-    <!-- Lower Folding Ribbon -->
+    <!-- Central Faceted Triangle -->
     <path
         android:fillColor="#000000"
-        android:pathData="M26,80 C44,92 66,84 85,60 C70,68 50,73 34,66 Z" />
+        android:pathData="M46,47 L63,56 L46,66 Z" />
 </vector>

@@ -127,6 +127,7 @@ class AuroraApiClient(
                     val raw = resp.body?.string().orEmpty()
                     json.decodeFromString<AppInfoResponse>(raw).also { info ->
                         userPreferences.setLiveTvEnabled(info.liveTvEnabled)
+                        userPreferences.setMusicEnabled(info.musicEnabled)
                     }
                 }
             }
@@ -380,4 +381,13 @@ class AuroraApiClient(
     }
 
     private fun enc(v: String): String = URLEncoder.encode(v, "UTF-8")
+
+    internal fun activeSessionOrThrow(): StoredSession = authStorage.load() ?: throw UnauthorizedException()
+
+    internal fun currentProfileId(): Long = userPreferences.current.activeProfileId
+
+    internal fun notifySessionUnauthorized() {
+        authStorage.clearSession()
+        onUnauthorized()
+    }
 }

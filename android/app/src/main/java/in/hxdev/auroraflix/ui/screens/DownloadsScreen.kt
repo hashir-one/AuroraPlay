@@ -59,6 +59,7 @@ import `in`.hxdev.auroraflix.ui.theme.GoldBorder
 import `in`.hxdev.auroraflix.ui.theme.GoldBright
 import `in`.hxdev.auroraflix.ui.theme.GoldInk
 import `in`.hxdev.auroraflix.ui.theme.GoldPrimary
+import `in`.hxdev.auroraflix.ui.theme.LocalExtraBottomInset
 import `in`.hxdev.auroraflix.ui.theme.ObsidianBg
 import `in`.hxdev.auroraflix.ui.theme.ObsidianCard
 import `in`.hxdev.auroraflix.ui.theme.StatusDanger
@@ -134,7 +135,7 @@ fun DownloadsScreen(
             } else {
                 val navBottomClearance = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
                 LazyColumn(
-                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 104.dp + navBottomClearance),
+                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 104.dp + navBottomClearance + LocalExtraBottomInset.current),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     items(items, key = { it.msgId }) { item ->

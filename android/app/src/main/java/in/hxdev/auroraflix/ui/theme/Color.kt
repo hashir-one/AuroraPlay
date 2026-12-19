@@ -108,5 +108,7 @@ val ObsidianGlossBrush: Brush
 
 val TextPrimary = Color(0xFFFAFAFC)
 val TextSecondary = Color(0xFFA6A6B2)
+val AuroraCyan = Color(0xFF38BDF8)
+val AuroraCyanDeep = Color(0xFF0EA5E9)
 val StatusEmerald = Color(0xFF10B981)
 val StatusDanger = Color(0xFFEF4444)

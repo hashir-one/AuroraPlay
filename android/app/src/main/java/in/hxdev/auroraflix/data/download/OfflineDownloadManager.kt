@@ -192,6 +192,24 @@ class OfflineDownloadManager(
         updateItem(cur.copy(status = OfflineStatus.PAUSED, speedBytesPerSec = 0L))
     }
 
+    fun pauseAllActive() {
+        val activeIds = activeJobs.keys.toList()
+        activeIds.forEach { id -> activeJobs.remove(id)?.cancel() }
+        var changed = false
+        val next = _downloads.value.map { item ->
+            if (item.status == OfflineStatus.DOWNLOADING || item.status == OfflineStatus.QUEUED) {
+                changed = true
+                item.copy(status = OfflineStatus.PAUSED, speedBytesPerSec = 0L)
+            } else {
+                item
+            }
+        }
+        if (changed) {
+            _downloads.value = next
+            saveLocked()
+        }
+    }
+
     fun resumeDownload(msgId: Int, freshDownloadUrl: String? = null) {
         val cur = _downloads.value.firstOrNull { it.msgId == msgId } ?: return
         if (cur.status == OfflineStatus.COMPLETED && File(cur.localFilePath).exists()) return

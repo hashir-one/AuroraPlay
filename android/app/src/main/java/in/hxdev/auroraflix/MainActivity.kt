@@ -1,24 +1,37 @@
 package `in`.hxdev.auroraflix
 
+import android.Manifest
+import android.content.Intent
 import android.content.pm.ActivityInfo
+import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.core.content.ContextCompat
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.unit.dp
 import androidx.compose.material3.Scaffold
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -35,6 +48,11 @@ import androidx.navigation.navArgument
 import `in`.hxdev.auroraflix.data.download.OfflineStatus
 import `in`.hxdev.auroraflix.data.update.AppUpdateState
 import `in`.hxdev.auroraflix.di.AppContainer
+import `in`.hxdev.auroraflix.music.player.AuroraMusicService
+import `in`.hxdev.auroraflix.music.ui.MusicMiniDock
+import `in`.hxdev.auroraflix.music.ui.MusicScreen
+import `in`.hxdev.auroraflix.music.ui.MusicStageOverlay
+import `in`.hxdev.auroraflix.music.ui.TasteOnboardingSheet
 import `in`.hxdev.auroraflix.ui.components.AppUpdateDialog
 import `in`.hxdev.auroraflix.ui.components.AuroraBottomNavBar
 import `in`.hxdev.auroraflix.ui.components.AuroraExitConfirmDialog
@@ -49,6 +67,7 @@ import `in`.hxdev.auroraflix.ui.screens.MyProfileScreen
 import `in`.hxdev.auroraflix.ui.screens.ProfilePickerScreen
 import `in`.hxdev.auroraflix.ui.screens.SearchScreen
 import `in`.hxdev.auroraflix.ui.theme.AuroraPlayTheme
+import `in`.hxdev.auroraflix.ui.theme.LocalExtraBottomInset
 import `in`.hxdev.auroraflix.ui.theme.ObsidianBg
 import androidx.navigation.NavHostController
 import kotlinx.coroutines.async
@@ -64,6 +83,7 @@ private suspend fun syncProfilesAndRoute(
     container: AppContainer,
     navController: NavHostController,
     timeoutMs: Long,
+    replaceHomeOnStartup: Boolean = false,
 ): Boolean {
     val resp = withTimeoutOrNull(timeoutMs) {
         container.apiClient.getProfiles().getOrNull()
@@ -77,6 +97,9 @@ private suspend fun syncProfilesAndRoute(
     }
     if (list.size >= 2) {
         navController.navigate("profiles") {
+            if (replaceHomeOnStartup) {
+                popUpTo("home") { inclusive = true }
+            }
             launchSingleTop = true
         }
         return true
@@ -86,6 +109,15 @@ private suspend fun syncProfilesAndRoute(
 
 class MainActivity : ComponentActivity() {
     private var inPipState by mutableStateOf(false)
+    private var openMusicStageFromNotification by mutableStateOf(false)
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (intent.action == AuroraMusicService.ACTION_OPEN_MUSIC_STAGE) {
+            openMusicStageFromNotification = true
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         val splashScreen = installSplashScreen()
@@ -95,12 +127,29 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
 
+        if (intent?.action == AuroraMusicService.ACTION_OPEN_MUSIC_STAGE) {
+            openMusicStageFromNotification = true
+        }
+
         val container = (application as AuroraApplication).container
         val startDest = if (container.authStorage.load()?.isValid == true) "home" else "login"
 
         setContent {
             val userPrefs by container.userPreferences.state.collectAsState()
             val updateUi by container.appUpdateManager.uiState.collectAsState()
+            val musicState by container.musicController.uiState.collectAsState()
+            val musicPrefs by container.musicController.prefsState.collectAsState()
+            val musicSpectrum by container.musicController.spectrumBars36.collectAsState()
+            val musicOfflineTracks by container.musicOfflineManager.tracks.collectAsState()
+            val musicOfflineIds = remember(musicOfflineTracks) { musicOfflineTracks.map { it.song.id }.toSet() }
+            val musicDownloadingIds by container.musicOfflineManager.downloadingIds.collectAsState()
+
+            LaunchedEffect(openMusicStageFromNotification) {
+                if (openMusicStageFromNotification) {
+                    openMusicStageFromNotification = false
+                    container.musicController.setExpandedStage(true)
+                }
+            }
 
             AuroraPlayTheme(themeId = userPrefs.themeId) {
                 val navController = rememberNavController()
@@ -113,6 +162,7 @@ class MainActivity : ComponentActivity() {
                 }
                 val currentBaseRoute = when {
                     currentRoute.startsWith("home") -> "home"
+                    currentRoute == "music" -> "music"
                     currentRoute == "live" -> "live"
                     currentRoute.startsWith("search") -> "search"
                     currentRoute.startsWith("downloads") -> "downloads"
@@ -129,25 +179,48 @@ class MainActivity : ComponentActivity() {
                 var showSplashOverlay by remember { mutableStateOf(!AuroraLaunchSession.splashCompleted) }
                 var showAppExitDialog by remember { mutableStateOf(false) }
                 var showSignOutDialog by remember { mutableStateOf(false) }
+                var askedNotificationPerm by remember { mutableStateOf(false) }
                 val isInitialLoggedIn = remember(startDest) { startDest == "home" }
+
+                val notifPermLauncher = rememberLauncherForActivityResult(
+                    ActivityResultContracts.RequestPermission(),
+                ) { _ -> }
+
+                LaunchedEffect(musicState.playing) {
+                    if (musicState.playing && !askedNotificationPerm && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        askedNotificationPerm = true
+                        val granted = ContextCompat.checkSelfPermission(
+                            this@MainActivity,
+                            Manifest.permission.POST_NOTIFICATIONS,
+                        ) == PackageManager.PERMISSION_GRANTED
+                        if (!granted) {
+                            notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        }
+                    }
+                }
+
+                val isFullVideoScreen = currentRoute.startsWith("player/") || currentRoute.startsWith("live_player/")
+                val isAuthScreen = currentRoute == "login" || currentRoute == "profiles"
+                val showMiniDock = userPrefs.musicEnabled &&
+                    !isFullVideoScreen &&
+                    !isAuthScreen &&
+                    musicState.currentTrack != null &&
+                    !musicState.miniDismissed &&
+                    !musicState.expandedStage
 
                 val canPromptAppExit = backStack != null &&
                     navController.previousBackStackEntry == null &&
-                    !currentRoute.startsWith("player/") &&
-                    !currentRoute.startsWith("live_player/") &&
-                    !showSplashOverlay
+                    !isFullVideoScreen &&
+                    !musicState.expandedStage &&
+                    !musicState.onboardingOpen &&
+                    musicState.detailTarget == null &&
+                    !showSplashOverlay &&
+                    !showAppExitDialog &&
+                    !showSignOutDialog &&
+                    !updateUi.dialogVisible
 
                 BackHandler(enabled = canPromptAppExit) {
                     showAppExitDialog = true
-                }
-                BackHandler(enabled = showAppExitDialog) {
-                    showAppExitDialog = false
-                }
-                BackHandler(enabled = showSignOutDialog) {
-                    showSignOutDialog = false
-                }
-                BackHandler(enabled = updateUi.dialogVisible) {
-                    container.appUpdateManager.dismissDialog(snooze = updateUi.status is AppUpdateState.Available)
                 }
 
                 LaunchedEffect(showSplashOverlay, currentRoute) {
@@ -158,10 +231,10 @@ class MainActivity : ComponentActivity() {
 
                 LaunchedEffect(showSplashOverlay) {
                     if (showSplashOverlay) {
-                        val minShowcaseJob = async { delay(1950L) }
+                        val minShowcaseJob = async { delay(2750L) }
                         if (isInitialLoggedIn && !hasCheckedProfilesOnLaunch) {
                             hasCheckedProfilesOnLaunch = true
-                            if (syncProfilesAndRoute(container, navController, timeoutMs = 2200L)) {
+                            if (syncProfilesAndRoute(container, navController, timeoutMs = 2600L, replaceHomeOnStartup = true)) {
                                 delay(50L)
                             }
                         }
@@ -178,16 +251,30 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
+                LaunchedEffect(currentRoute, userPrefs.activeProfileId) {
+                    val sess = container.authStorage.load()
+                    val isAuthed = sess?.isValid == true && currentRoute != "login"
+                    container.musicController.handleSessionState(
+                        authenticated = isAuthed,
+                        username = sess?.userKey.orEmpty(),
+                        profileId = userPrefs.activeProfileId,
+                    )
+                }
+
                 LaunchedEffect(Unit) {
                     container.unauthorizedEvents.collectLatest {
                         hasCheckedProfilesOnLaunch = false
                         container.userPreferences.clearActiveProfile()
+                        container.musicController.handleSessionState(false, "", 0L)
                         navController.navigate("login") {
                             popUpTo(0) { inclusive = true }
                         }
                     }
                 }
 
+                CompositionLocalProvider(
+                    LocalExtraBottomInset provides (if (showMiniDock) 76.dp else 0.dp),
+                ) {
                 Box(modifier = Modifier.fillMaxSize()) {
                     Scaffold(
                         containerColor = ObsidianBg,
@@ -217,7 +304,7 @@ class MainActivity : ComponentActivity() {
                                     userPreferences = container.userPreferences,
                                     onProfileSelected = {
                                         navController.navigate("home") {
-                                            popUpTo("home") { inclusive = true }
+                                            popUpTo(0) { inclusive = true }
                                         }
                                     },
                                 )
@@ -259,6 +346,13 @@ class MainActivity : ComponentActivity() {
                                 )
                             }
 
+                            composable("music") {
+                                MusicScreen(
+                                    controller = container.musicController,
+                                    extraBottomInset = LocalExtraBottomInset.current,
+                                )
+                            }
+
                             composable(
                                 route = "live_player/{channelId}",
                                 arguments = listOf(navArgument("channelId") { type = NavType.StringType }),
@@ -266,6 +360,9 @@ class MainActivity : ComponentActivity() {
                                     fadeOut(tween(200)) + scaleOut(targetScale = 0.90f, animationSpec = tween(200))
                                 },
                             ) { entry ->
+                                LaunchedEffect(Unit) {
+                                    container.musicController.pauseForExternalMedia()
+                                }
                                 val rawCh = entry.arguments?.getString("channelId").orEmpty()
                                 val chId = Uri.decode(rawCh)
                                 LivePlayerScreen(
@@ -289,7 +386,7 @@ class MainActivity : ComponentActivity() {
                                 SearchScreen(
                                     initialGenre = genre,
                                     apiClient = container.apiClient,
-                                    showBackButton = genre.isNotBlank(),
+                                    showBackButton = true,
                                     onBack = { navController.popBackStack() },
                                     onOpenDetail = { titleId -> navController.navigate("detail/$titleId") },
                                 )
@@ -372,6 +469,9 @@ class MainActivity : ComponentActivity() {
                                     fadeOut(tween(200)) + scaleOut(targetScale = 0.90f, animationSpec = tween(200))
                                 },
                             ) { entry ->
+                                LaunchedEffect(Unit) {
+                                    container.musicController.pauseForExternalMedia()
+                                }
                                 val tid = entry.arguments?.getLong("titleId") ?: 0L
                                 val msgId = entry.arguments?.getInt("msgId") ?: 0
                                 val resumeMs = entry.arguments?.getLong("resumeMs") ?: 0L
@@ -391,11 +491,39 @@ class MainActivity : ComponentActivity() {
                         }
                     }
 
+                    AnimatedVisibility(
+                        visible = showMiniDock,
+                        enter = fadeIn(tween(180)) + slideInVertically(tween(220)) { it / 2 },
+                        exit = fadeOut(tween(160)) + slideOutVertically(tween(180)) { it / 2 },
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .navigationBarsPadding()
+                            .padding(bottom = if (showBottomBar) 82.dp else 10.dp),
+                    ) {
+                        musicState.currentTrack?.let { activeSong ->
+                            MusicMiniDock(
+                                song = activeSong,
+                                playing = musicState.playing,
+                                buffering = musicState.buffering,
+                                progressRatio = musicState.progressRatio,
+                                deepBassActive = musicPrefs.deepBassActive,
+                                isLiked = musicState.likedIds.contains(activeSong.id),
+                                onToggleLike = { container.musicController.toggleLike(activeSong) },
+                                onExpandStage = { container.musicController.setExpandedStage(true) },
+                                onTogglePlayPause = { container.musicController.togglePlayPause() },
+                                onNext = { container.musicController.nextTrack(autoAdvance = false) },
+                                onPrev = { container.musicController.previousTrack() },
+                                onDismiss = { container.musicController.dismissMiniDock() },
+                            )
+                        }
+                    }
+
                     if (showBottomBar) {
                         AuroraBottomNavBar(
                             currentBaseRoute = currentBaseRoute,
                             activeDownloadCount = activeDownloads,
                             showLiveTv = userPrefs.liveTvEnabled,
+                            showMusic = userPrefs.musicEnabled,
                             onSelectTab = { tab ->
                                 val dest = if (tab == "search") "search?genre=" else tab
                                 navController.navigate(dest) {
@@ -408,8 +536,54 @@ class MainActivity : ComponentActivity() {
                         )
                     }
 
+                    MusicStageOverlay(
+                        uiState = musicState,
+                        prefs = musicPrefs,
+                        spectrumBars36 = musicSpectrum,
+                        offlineSongIds = musicOfflineIds,
+                        downloadingSongIds = musicDownloadingIds,
+                        controller = container.musicController,
+                        onOpenAlbum = { albumId ->
+                            container.musicController.setExpandedStage(false)
+                            container.musicController.openAlbum(albumId)
+                            if (currentBaseRoute != "music") {
+                                navController.navigate("music") {
+                                    popUpTo("home") { saveState = true }
+                                    launchSingleTop = true
+                                    restoreState = true
+                                }
+                            }
+                        },
+                        onOpenArtist = { artistId ->
+                            container.musicController.setExpandedStage(false)
+                            container.musicController.openArtist(artistId)
+                            if (currentBaseRoute != "music") {
+                                navController.navigate("music") {
+                                    popUpTo("home") { saveState = true }
+                                    launchSingleTop = true
+                                    restoreState = true
+                                }
+                            }
+                        },
+                    )
+
+                    TasteOnboardingSheet(
+                        uiState = musicState,
+                        onRefreshCatalog = { langs, q, seeds ->
+                            container.musicController.loadOnboardingCatalog(langs, q, seeds)
+                        },
+                        onSubmit = { langs, artists, skipped ->
+                            container.musicController.submitOnboarding(langs, artists, skipped)
+                        },
+                        onDismiss = { container.musicController.dismissOnboardingDialog() },
+                    )
+
+                    BackHandler(enabled = showSplashOverlay) { }
                     AuroraSplashOverlay(visible = showSplashOverlay)
 
+                    BackHandler(enabled = showSignOutDialog) {
+                        showSignOutDialog = false
+                    }
                     AuroraExitConfirmDialog(
                         visible = showSignOutDialog,
                         eyebrow = "Session",
@@ -423,12 +597,16 @@ class MainActivity : ComponentActivity() {
                             hasCheckedProfilesOnLaunch = false
                             container.authStorage.clearSession()
                             container.userPreferences.clearActiveProfile()
+                            container.musicController.handleSessionState(false, "", 0L)
                             navController.navigate("login") {
                                 popUpTo(0) { inclusive = true }
                             }
                         },
                     )
 
+                    BackHandler(enabled = showAppExitDialog) {
+                        showAppExitDialog = false
+                    }
                     AuroraExitConfirmDialog(
                         visible = showAppExitDialog,
                         eyebrow = "AuroraPlay",
@@ -443,11 +621,14 @@ class MainActivity : ComponentActivity() {
                         onDismiss = { showAppExitDialog = false },
                         onConfirm = {
                             showAppExitDialog = false
-                            finish()
+                            exitApplication(container)
                         },
                     )
 
                     if (!showSplashOverlay && !currentRoute.startsWith("player/") && !currentRoute.startsWith("live_player/")) {
+                        BackHandler(enabled = updateUi.dialogVisible) {
+                            container.appUpdateManager.dismissDialog(snooze = updateUi.status is AppUpdateState.Available)
+                        }
                         AppUpdateDialog(
                             uiState = updateUi,
                             onStartUpdate = { info -> container.appUpdateManager.startUpdateFlow(info) },
@@ -455,8 +636,17 @@ class MainActivity : ComponentActivity() {
                         )
                     }
                 }
+                }
             }
         }
+    }
+
+    private fun exitApplication(container: AppContainer) {
+        container.downloadManager.pauseAllActive()
+        container.musicController.prepareForAppExit()
+        AuroraMusicService.stopIfRunning(this)
+        AuroraLaunchSession.splashCompleted = false
+        finishAndRemoveTask()
     }
 
     override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: Configuration) {

@@ -19,6 +19,7 @@ data class PlaybackPreferences(
     val dismissedUpdateVersion: String = "",
     val dismissedUpdateAtMs: Long = 0L,
     val liveTvEnabled: Boolean = true,
+    val musicEnabled: Boolean = true,
     val liveCountryCode: String = "",
     val liveHideGeoBlocked: Boolean = false,
 )
@@ -117,6 +118,12 @@ class UserPreferences(context: Context) {
         _state.value = readState()
     }
 
+    fun setMusicEnabled(enabled: Boolean) {
+        if (prefs.getBoolean(KEY_MUSIC_ENABLED, true) == enabled) return
+        prefs.edit().putBoolean(KEY_MUSIC_ENABLED, enabled).apply()
+        _state.value = readState()
+    }
+
     fun setLiveCountryCode(code: String) {
         prefs.edit().putString(KEY_LIVE_COUNTRY, code.trim().uppercase()).apply()
         _state.value = readState()
@@ -140,6 +147,7 @@ class UserPreferences(context: Context) {
         dismissedUpdateVersion = prefs.getString(KEY_DISMISSED_UPDATE_VER, "").orEmpty(),
         dismissedUpdateAtMs = prefs.getLong(KEY_DISMISSED_UPDATE_AT, 0L),
         liveTvEnabled = prefs.getBoolean(KEY_LIVE_TV_ENABLED, true),
+        musicEnabled = prefs.getBoolean(KEY_MUSIC_ENABLED, true),
         liveCountryCode = prefs.getString(KEY_LIVE_COUNTRY, "").orEmpty(),
         liveHideGeoBlocked = prefs.getBoolean(KEY_LIVE_HIDE_GEO, false),
     )
@@ -158,6 +166,7 @@ class UserPreferences(context: Context) {
         private const val KEY_DISMISSED_UPDATE_VER = "dismissed_update_version"
         private const val KEY_DISMISSED_UPDATE_AT = "dismissed_update_at_ms"
         private const val KEY_LIVE_TV_ENABLED = "live_tv_enabled"
+        private const val KEY_MUSIC_ENABLED = "music_enabled"
         private const val KEY_LIVE_COUNTRY = "live_country_code"
         private const val KEY_LIVE_HIDE_GEO = "live_hide_geo_blocked"
     }

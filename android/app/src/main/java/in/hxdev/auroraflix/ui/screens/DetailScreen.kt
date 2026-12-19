@@ -86,6 +86,7 @@ import `in`.hxdev.auroraflix.ui.theme.GoldBright
 import `in`.hxdev.auroraflix.ui.theme.GoldDeep
 import `in`.hxdev.auroraflix.ui.theme.GoldInk
 import `in`.hxdev.auroraflix.ui.theme.GoldPrimary
+import `in`.hxdev.auroraflix.ui.theme.LocalExtraBottomInset
 import `in`.hxdev.auroraflix.ui.theme.ObsidianBg
 import `in`.hxdev.auroraflix.ui.theme.ObsidianCard
 import `in`.hxdev.auroraflix.ui.theme.ObsidianElevated
@@ -186,7 +187,7 @@ fun DetailScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(bottom = innerPadding.calculateBottomPadding()),
-            contentPadding = PaddingValues(bottom = 42.dp),
+            contentPadding = PaddingValues(bottom = 42.dp + LocalExtraBottomInset.current),
         ) {
             // Backdrop Hero + Actions
             item {

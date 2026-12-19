@@ -13,12 +13,14 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
@@ -48,6 +50,7 @@ import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.LiveTv
 import androidx.compose.material.icons.rounded.Movie
+import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Search
@@ -83,6 +86,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -94,6 +98,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.SubcomposeAsyncImage
 import coil.request.ImageRequest
+import `in`.hxdev.auroraflix.R
 import `in`.hxdev.auroraflix.data.model.CatalogTitleDto
 import `in`.hxdev.auroraflix.ui.theme.GoldBorder
 import `in`.hxdev.auroraflix.ui.theme.GoldBright
@@ -648,9 +653,36 @@ fun AuroraVaultMiniCrest(
     size: Dp = 24.dp,
     modifier: Modifier = Modifier,
 ) {
-    Canvas(modifier = modifier.size(size)) {
-        drawAuroraRibbonEmblem()
-    }
+    val shape = RoundedCornerShape(percent = 24)
+    Image(
+        painter = painterResource(id = R.drawable.ic_auroraplay_prism),
+        contentDescription = "AuroraPlay",
+        contentScale = ContentScale.Crop,
+        modifier = modifier
+            .size(size)
+            .clip(shape),
+    )
+}
+
+@Composable
+fun AuroraGlassCircleButton(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    size: Dp = 38.dp,
+    accentRim: Boolean = false,
+    strong: Boolean = false,
+    enabled: Boolean = true,
+    content: @Composable BoxScope.() -> Unit,
+) {
+    Box(
+        modifier = modifier
+            .size(size)
+            .clip(CircleShape)
+            .auroraPureGlass(shape = CircleShape, strong = strong, accentRim = accentRim)
+            .clickable(enabled = enabled, onClick = onClick),
+        contentAlignment = Alignment.Center,
+        content = content,
+    )
 }
 
 @Composable
@@ -726,15 +758,20 @@ fun AuroraBottomNavBar(
     currentBaseRoute: String,
     activeDownloadCount: Int,
     showLiveTv: Boolean = true,
+    showMusic: Boolean = true,
     onSelectTab: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val tabs = buildList {
         add(DockTabItem("home", "Home", Icons.Rounded.Home))
+        if (showMusic) {
+            add(DockTabItem("music", "Music", Icons.Rounded.MusicNote))
+        } else {
+            add(DockTabItem("search", "Search", Icons.Rounded.Search))
+        }
         if (showLiveTv) {
             add(DockTabItem("live", "Live TV", Icons.Rounded.LiveTv))
         }
-        add(DockTabItem("search", "Search", Icons.Rounded.Search))
         add(DockTabItem("downloads", "Saved", Icons.Rounded.Download, activeDownloadCount))
         add(DockTabItem("profile", "Profile", Icons.Rounded.Person))
     }

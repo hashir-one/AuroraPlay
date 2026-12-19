@@ -6,33 +6,33 @@
     android:viewportWidth="108"
     android:viewportHeight="108">
 
-    <!-- Deep Obsidian Studio Backdrop -->
+    <!-- Deep Obsidian Studio Backdrop matching Desktop auroraplay_master.png -->
     <path android:pathData="M0,0 h108 v108 h-108 z">
         <aapt:attr name="android:fillColor">
             <gradient
                 android:centerX="54"
-                android:centerY="48"
+                android:centerY="52"
                 android:gradientRadius="68"
                 android:type="radial">
-                <item android:color="#192126" android:offset="0.0" />
-                <item android:color="#0C0D14" android:offset="0.52" />
-                <item android:color="#040407" android:offset="1.0" />
+                <item android:color="#16242C" android:offset="0.0" />
+                <item android:color="#0B151C" android:offset="0.54" />
+                <item android:color="#05080C" android:offset="1.0" />
             </gradient>
         </aapt:attr>
     </path>
 
-    <!-- Atmospheric Aurora Borealis Upper Glow -->
-    <path android:pathData="M0,0 h108 v64 h-108 z">
+    <!-- Atmospheric Cyan-to-Gold Subtle Corner Sheen -->
+    <path android:pathData="M0,0 h108 v108 h-108 z">
         <aapt:attr name="android:fillColor">
             <gradient
-                android:endX="64"
-                android:endY="64"
-                android:startX="16"
-                android:startY="8"
+                android:endX="88"
+                android:endY="88"
+                android:startX="14"
+                android:startY="14"
                 android:type="linear">
-                <item android:color="#1E34D399" android:offset="0.0" />
-                <item android:color="#14D4AF37" android:offset="0.55" />
-                <item android:color="#00040407" android:offset="1.0" />
+                <item android:color="#1C38BDF8" android:offset="0.0" />
+                <item android:color="#000B151C" android:offset="0.48" />
+                <item android:color="#16D4AF37" android:offset="1.0" />
             </gradient>
         </aapt:attr>
     </path>

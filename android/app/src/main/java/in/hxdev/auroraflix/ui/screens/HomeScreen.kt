@@ -93,6 +93,7 @@ import `in`.hxdev.auroraflix.ui.theme.GoldBorder
 import `in`.hxdev.auroraflix.ui.theme.GoldBright
 import `in`.hxdev.auroraflix.ui.theme.GoldInk
 import `in`.hxdev.auroraflix.ui.theme.GoldPrimary
+import `in`.hxdev.auroraflix.ui.theme.LocalExtraBottomInset
 import `in`.hxdev.auroraflix.ui.theme.ObsidianBg
 import `in`.hxdev.auroraflix.ui.theme.ObsidianCard
 import `in`.hxdev.auroraflix.ui.theme.StatusEmerald
@@ -214,7 +215,7 @@ fun HomeScreen(
         snackbarHost = {
             SnackbarHost(
                 hostState = snackbar,
-                modifier = Modifier.navigationBarsPadding().padding(bottom = 84.dp),
+                modifier = Modifier.navigationBarsPadding().padding(bottom = 84.dp + LocalExtraBottomInset.current),
             )
         },
     ) { innerPadding ->
@@ -261,7 +262,7 @@ fun HomeScreen(
                     LazyColumn(
                         state = listState,
                         modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(bottom = 104.dp + navBottomClearance),
+                        contentPadding = PaddingValues(bottom = 104.dp + navBottomClearance + LocalExtraBottomInset.current),
                     ) {
                         item {
                             if (data.featured != null) {

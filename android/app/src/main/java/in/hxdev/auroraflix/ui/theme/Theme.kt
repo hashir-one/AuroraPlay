@@ -5,10 +5,14 @@ import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import `in`.hxdev.auroraflix.data.local.THEME_GOLD
+
+val LocalExtraBottomInset = staticCompositionLocalOf { 0.dp }
 
 @Composable
 fun AuroraPlayTheme(

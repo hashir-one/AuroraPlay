@@ -102,6 +102,7 @@ import `in`.hxdev.auroraflix.ui.theme.GoldBright
 import `in`.hxdev.auroraflix.ui.theme.GoldDeep
 import `in`.hxdev.auroraflix.ui.theme.GoldInk
 import `in`.hxdev.auroraflix.ui.theme.GoldPrimary
+import `in`.hxdev.auroraflix.ui.theme.LocalExtraBottomInset
 import `in`.hxdev.auroraflix.ui.theme.ObsidianBg
 import `in`.hxdev.auroraflix.ui.theme.ObsidianCard
 import `in`.hxdev.auroraflix.ui.theme.ObsidianElevated
@@ -184,7 +185,7 @@ fun MyProfileScreen(
             snackbarHost = {
                 SnackbarHost(
                     hostState = snackbar,
-                    modifier = Modifier.navigationBarsPadding().padding(bottom = 84.dp),
+                    modifier = Modifier.navigationBarsPadding().padding(bottom = 84.dp + LocalExtraBottomInset.current),
                 )
             },
         ) { _ ->
@@ -196,7 +197,7 @@ fun MyProfileScreen(
                     start = 16.dp,
                     end = 16.dp,
                     top = 12.dp,
-                    bottom = 108.dp + navBottomClearance,
+                    bottom = 108.dp + navBottomClearance + LocalExtraBottomInset.current,
                 ),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
