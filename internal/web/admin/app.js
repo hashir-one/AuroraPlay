@@ -983,7 +983,7 @@
       $('avServiceName').placeholder = ($('avRole')?.value === 'stream_app') ? 'tg-dirl-node3.service' : 'tg-dirl.service';
     }
     if ($('avSshPass')) $('avSshPass').value = '';
-    if ($('avSshKey')) $('avSshKey').value = '';
+    clearAttachModalKeyPicker();
     $('attachVpsModal')?.classList.remove('hidden');
   }
 
@@ -1433,6 +1433,118 @@
   }
 
   // Onboarding Wizard & Promoter
+  let obSshAuthMode = 'password';
+
+  function clearAttachModalKeyPicker() {
+    if ($('avSshKey')) $('avSshKey').value = '';
+    if ($('avSshKeyFile')) $('avSshKeyFile').value = '';
+    if ($('avSshKeyFileBadge')) {
+      $('avSshKeyFileBadge').textContent = '';
+      $('avSshKeyFileBadge').classList.add('hidden');
+    }
+    $('avSshKeyClearBtn')?.classList.add('hidden');
+  }
+
+  function setObSshAuthMode(mode) {
+    obSshAuthMode = mode === 'key' ? 'key' : 'password';
+    $('obSshAuthBar')?.querySelectorAll('[data-ssh-auth]').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.sshAuth === obSshAuthMode);
+    });
+    $('obSshPassWrap')?.classList.toggle('hidden', obSshAuthMode !== 'password');
+    $('obSshKeyWrap')?.classList.toggle('hidden', obSshAuthMode !== 'key');
+  }
+
+  function readOnboardingSSHAuthPayload() {
+    if (obSshAuthMode === 'key') {
+      return {
+        ssh_password: $('obSshKeyPass')?.value || '',
+        ssh_private_key: ($('obSshKey')?.value || '').trim(),
+      };
+    }
+    return {
+      ssh_password: $('obSshPass')?.value || '',
+      ssh_private_key: '',
+    };
+  }
+
+  function clearOnboardingSSHCredentials() {
+    if ($('obSshPass')) $('obSshPass').value = '';
+    if ($('obSshKey')) $('obSshKey').value = '';
+    if ($('obSshKeyPass')) $('obSshKeyPass').value = '';
+    if ($('obSshKeyFile')) $('obSshKeyFile').value = '';
+    if ($('obSshKeyFileBadge')) {
+      $('obSshKeyFileBadge').textContent = '';
+      $('obSshKeyFileBadge').classList.add('hidden');
+    }
+    $('obSshKeyClearBtn')?.classList.add('hidden');
+  }
+
+  function bindSSHKeyFilePicker(cfg) {
+    const fileInp = $(cfg.fileInputId);
+    const upBtn = $(cfg.uploadBtnId);
+    const textarea = $(cfg.textareaId);
+    const badge = $(cfg.badgeId);
+    const clearBtn = $(cfg.clearBtnId);
+
+    const resetBadge = () => {
+      if (badge) {
+        badge.textContent = '';
+        badge.classList.add('hidden');
+      }
+      clearBtn?.classList.add('hidden');
+    };
+
+    const loadKeyFile = async (file) => {
+      if (!file) return;
+      if (file.size > 65536) {
+        showToast('Key file too large (max 64 KiB)');
+        return;
+      }
+      const rawText = await file.text();
+      const norm = rawText.replace(/\r\n/g, '\n').trim();
+      if (!norm) {
+        showToast('Selected key file is empty');
+        return;
+      }
+      if (norm.startsWith('PuTTY-User-Key-File')) {
+        showToast('PuTTY .ppk detected — export OpenSSH PEM format in PuTTYgen first');
+        return;
+      }
+      if (textarea) textarea.value = norm + '\n';
+      if (badge) {
+        badge.textContent = `${file.name} (${Math.max(1, Math.round(file.size / 1024))} KiB)`;
+        badge.classList.remove('hidden');
+      }
+      clearBtn?.classList.remove('hidden');
+      showToast(`Loaded SSH key: ${file.name}`);
+    };
+
+    upBtn?.addEventListener('click', () => fileInp?.click());
+    fileInp?.addEventListener('change', async () => {
+      const f = fileInp.files && fileInp.files[0];
+      if (f) await loadKeyFile(f);
+      fileInp.value = '';
+    });
+    clearBtn?.addEventListener('click', () => {
+      if (textarea) textarea.value = '';
+      if (fileInp) fileInp.value = '';
+      resetBadge();
+    });
+    if (textarea) {
+      textarea.addEventListener('dragover', (e) => { e.preventDefault(); });
+      textarea.addEventListener('drop', async (e) => {
+        const f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+        if (!f) return;
+        e.preventDefault();
+        await loadKeyFile(f);
+      });
+      textarea.addEventListener('input', () => {
+        if (!textarea.value.trim()) resetBadge();
+        else clearBtn?.classList.remove('hidden');
+      });
+    }
+  }
+
   function getSelectedObMode() {
     const checked = document.querySelector('input[name="obMode"]:checked');
     return checked ? checked.value : 'bots_only';
@@ -2522,7 +2634,7 @@
           });
         }
         if ($('avSshPass')) $('avSshPass').value = '';
-        if ($('avSshKey')) $('avSshKey').value = '';
+        clearAttachModalKeyPicker();
         $('attachVpsModal')?.classList.add('hidden');
         showToast(attachEditHost ? `Updated ${attachEditHost}!` : 'VPS node saved to fleet!');
         attachEditHost = '';
@@ -2609,6 +2721,25 @@
     // Onboarding Wizard & Promoter Modal
     document.querySelectorAll('input[name="obMode"]').forEach((r) => r.addEventListener('change', syncObModeVisibility));
     syncObModeVisibility();
+    $('obSshAuthBar')?.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-ssh-auth]');
+      if (btn) setObSshAuthMode(btn.dataset.sshAuth);
+    });
+    setObSshAuthMode('password');
+    bindSSHKeyFilePicker({
+      fileInputId: 'obSshKeyFile',
+      uploadBtnId: 'obSshKeyUploadBtn',
+      textareaId: 'obSshKey',
+      badgeId: 'obSshKeyFileBadge',
+      clearBtnId: 'obSshKeyClearBtn',
+    });
+    bindSSHKeyFilePicker({
+      fileInputId: 'avSshKeyFile',
+      uploadBtnId: 'avSshKeyUploadBtn',
+      textareaId: 'avSshKey',
+      badgeId: 'avSshKeyFileBadge',
+      clearBtnId: 'avSshKeyClearBtn',
+    });
     $('obRawTokens')?.addEventListener('input', updateObTokenCounter);
     updateObTokenCounter();
 
@@ -2760,12 +2891,14 @@
 
     $('obTestBtn')?.addEventListener('click', async () => {
       const box = $('obPreflightBox');
+      const auth = readOnboardingSSHAuthPayload();
       const body = {
         node_url: ($('obNodeUrl')?.value || '').trim(),
         ssh_host: ($('obSshHost')?.value || '').trim(),
         ssh_port: parseInt($('obSshPort')?.value || '22', 10) || 22,
         ssh_user: ($('obSshUser')?.value || '').trim() || 'ubuntu',
-        ssh_password: $('obSshPass')?.value || '',
+        ssh_password: auth.ssh_password,
+        ssh_private_key: auth.ssh_private_key,
       };
       if (box) {
         box.classList.remove('hidden');
@@ -2809,12 +2942,14 @@
         notes: ($('obNotes')?.value || '').trim(),
       };
       if (mode === 'bots_and_vps') {
+        const auth = readOnboardingSSHAuthPayload();
         body.node_url = ($('obNodeUrl')?.value || '').trim();
         body.role = $('obRole')?.value || 'hybrid';
         body.ssh_host = ($('obSshHost')?.value || '').trim();
         body.ssh_port = parseInt($('obSshPort')?.value || '22', 10) || 22;
         body.ssh_user = ($('obSshUser')?.value || '').trim() || 'ubuntu';
-        body.ssh_password = $('obSshPass')?.value || '';
+        body.ssh_password = auth.ssh_password;
+        body.ssh_private_key = auth.ssh_private_key;
       }
       try {
         showToast('Launching onboarding pipeline...');
@@ -2823,7 +2958,7 @@
           body: JSON.stringify(body),
         });
         if ($('obRawTokens')) $('obRawTokens').value = '';
-        if ($('obSshPass')) $('obSshPass').value = '';
+        clearOnboardingSSHCredentials();
         updateObTokenCounter();
         if (res.job) {
           renderLiveOnboardingJob(res.job);

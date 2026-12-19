@@ -398,6 +398,7 @@ type startOnboardingRequest struct {
 	SSHPort       int      `json:"ssh_port"`
 	SSHUser       string   `json:"ssh_user"`
 	SSHPassword   string   `json:"ssh_password"`
+	SSHPrivateKey string   `json:"ssh_private_key"`
 }
 
 // SafeOnboardingPayload holds ONLY redacted non-secret audit metadata inside PostgreSQL tg_onboarding_jobs.
@@ -413,6 +414,7 @@ type SafeOnboardingPayload struct {
 	SSHHost       string   `json:"ssh_host,omitempty"`
 	SSHPort       int      `json:"ssh_port,omitempty"`
 	SSHUser       string   `json:"ssh_user,omitempty"`
+	SSHAuthMode   string   `json:"ssh_auth_mode,omitempty"`
 }
 
 func buildInitialSteps(mode string, hasTokens bool, doPromo bool) []db.OnboardingStep {
@@ -448,20 +450,26 @@ func (s *Server) handleOnboardingPreflight(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	var req struct {
-		NodeURL     string `json:"node_url"`
-		SSHHost     string `json:"ssh_host"`
-		SSHPort     int    `json:"ssh_port"`
-		SSHUser     string `json:"ssh_user"`
-		SSHPassword string `json:"ssh_password"`
+		NodeURL       string `json:"node_url"`
+		SSHHost       string `json:"ssh_host"`
+		SSHPort       int    `json:"ssh_port"`
+		SSHUser       string `json:"ssh_user"`
+		SSHPassword   string `json:"ssh_password"`
+		SSHPrivateKey string `json:"ssh_private_key"`
 	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16*1024)).Decode(&req); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64*1024)).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid JSON payload"})
 		return
 	}
 	nodeURL := strings.TrimRight(strings.TrimSpace(req.NodeURL), "/")
 	sshHost := strings.TrimSpace(req.SSHHost)
-	if nodeURL == "" || sshHost == "" || strings.TrimSpace(req.SSHPassword) == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "node_url, ssh_host, and ssh_password are required"})
+	rawKey := strings.TrimSpace(req.SSHPrivateKey)
+	if nodeURL == "" || sshHost == "" || (strings.TrimSpace(req.SSHPassword) == "" && rawKey == "") {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "node_url, ssh_host, and ssh_password or ssh_private_key are required"})
+		return
+	}
+	if err := validateSSHPrivateKey(rawKey, req.SSHPassword); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
 	if !strings.HasPrefix(strings.ToLower(nodeURL), "https://") {
@@ -479,11 +487,12 @@ func (s *Server) handleOnboardingPreflight(w http.ResponseWriter, r *http.Reques
 	pCtx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
 	defer cancel()
 	rep, err := s.provisioner.PreflightVPS(pCtx, provisioner.ProvisionRequest{
-		NodeURL:     nodeURL,
-		SSHHost:     sshHost,
-		SSHPort:     port,
-		SSHUser:     user,
-		SSHPassword: req.SSHPassword,
+		NodeURL:       nodeURL,
+		SSHHost:       sshHost,
+		SSHPort:       port,
+		SSHUser:       user,
+		SSHPassword:   req.SSHPassword,
+		SSHPrivateKey: rawKey,
 	})
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error(), "report": rep})
@@ -558,18 +567,33 @@ func (s *Server) handleOnboardingStart(w http.ResponseWriter, r *http.Request) {
 		sshUser = "ubuntu"
 	}
 
+	sshAuthMode := ""
+	rawKey := strings.TrimSpace(req.SSHPrivateKey)
 	if mode == "bots_and_vps" {
 		if s.provisioner == nil {
 			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "VPS provisioner not configured"})
 			return
 		}
-		if nodeURL == "" || sshHost == "" || strings.TrimSpace(req.SSHPassword) == "" {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "node_url, ssh_host, and ssh_password are required for VPS provisioning"})
+		if err := validateSSHPrivateKey(rawKey, req.SSHPassword); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		if nodeURL == "" || sshHost == "" || (strings.TrimSpace(req.SSHPassword) == "" && rawKey == "") {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "node_url, ssh_host, and ssh_password or ssh_private_key are required for VPS provisioning"})
 			return
 		}
 		if !strings.HasPrefix(strings.ToLower(nodeURL), "https://") {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "node_url must start with https://"})
 			return
+		}
+		if rawKey != "" {
+			if strings.TrimSpace(req.SSHPassword) != "" {
+				sshAuthMode = "key_passphrase"
+			} else {
+				sshAuthMode = "key"
+			}
+		} else {
+			sshAuthMode = "password"
 		}
 	}
 
@@ -591,6 +615,7 @@ func (s *Server) handleOnboardingStart(w http.ResponseWriter, r *http.Request) {
 		SSHHost:       sshHost,
 		SSHPort:       sshPort,
 		SSHUser:       sshUser,
+		SSHAuthMode:   sshAuthMode,
 	}
 	payloadBytes, _ := json.Marshal(safePayload)
 
@@ -614,6 +639,7 @@ func (s *Server) handleOnboardingStart(w http.ResponseWriter, r *http.Request) {
 	reqCopy.SSHHost = sshHost
 	reqCopy.SSHPort = sshPort
 	reqCopy.SSHUser = sshUser
+	reqCopy.SSHPrivateKey = rawKey
 
 	go s.runOnboardingJob(job.JobID, safePayload, reqCopy, validTokens)
 	if s.log != nil {
@@ -800,10 +826,22 @@ func (s *Server) runOnboardingJob(jobID string, safe SafeOnboardingPayload, req 
 	}
 
 	if safe.Mode == "bots_and_vps" {
-		encPass, eErr := tgcrypto.EncryptSecretAESGCM(s.cfg.SecretKey, req.SSHPassword)
-		if eErr != nil {
-			saveJob("failed", "encrypt SSH password: "+eErr.Error())
-			return
+		var encPass, encKey string
+		if strings.TrimSpace(req.SSHPassword) != "" {
+			ep, eErr := tgcrypto.EncryptSecretAESGCM(s.cfg.SecretKey, req.SSHPassword)
+			if eErr != nil {
+				saveJob("failed", "encrypt SSH password: "+eErr.Error())
+				return
+			}
+			encPass = ep
+		}
+		if strings.TrimSpace(req.SSHPrivateKey) != "" {
+			ek, eErr := tgcrypto.EncryptSecretAESGCM(s.cfg.SecretKey, strings.TrimSpace(req.SSHPrivateKey))
+			if eErr != nil {
+				saveJob("failed", "encrypt SSH private key: "+eErr.Error())
+				return
+			}
+			encKey = ek
 		}
 		_ = s.onboardStore.UpsertClusterVPSNode(ctx, db.ClusterVPSNode{
 			NodeURL:          safe.NodeURL,
@@ -811,6 +849,7 @@ func (s *Server) runOnboardingJob(jobID string, safe SafeOnboardingPayload, req 
 			SSHPort:          safe.SSHPort,
 			SSHUser:          safe.SSHUser,
 			EncryptedSSHPass: encPass,
+			EncryptedSSHKey:  encKey,
 			Role:             safe.Role,
 			ServiceName:      db.DefaultServiceNameForRole(safe.Role),
 			Status:           "provisioning",
@@ -818,17 +857,19 @@ func (s *Server) runOnboardingJob(jobID string, safe SafeOnboardingPayload, req 
 
 		envParams := s.buildWorkerEnvParams(safe.NodeURL, safe.Role)
 		provReq := provisioner.ProvisionRequest{
-			NodeURL:     safe.NodeURL,
-			Role:        safe.Role,
-			SSHHost:     safe.SSHHost,
-			SSHPort:     safe.SSHPort,
-			SSHUser:     safe.SSHUser,
-			SSHPassword: req.SSHPassword,
-			Env:         envParams,
-			OnLog:       appendStepLog,
+			NodeURL:       safe.NodeURL,
+			Role:          safe.Role,
+			SSHHost:       safe.SSHHost,
+			SSHPort:       safe.SSHPort,
+			SSHUser:       safe.SSHUser,
+			SSHPassword:   req.SSHPassword,
+			SSHPrivateKey: strings.TrimSpace(req.SSHPrivateKey),
+			Env:           envParams,
+			OnLog:         appendStepLog,
 		}
 		outcome, pErr := s.provisioner.ProvisionNode(ctx, provReq, setStep)
-		req.SSHPassword = "" // Wipe plaintext secret from memory promptly.
+		req.SSHPassword = ""   // Wipe plaintext secret from memory promptly.
+		req.SSHPrivateKey = "" // Wipe plaintext private key from memory promptly.
 
 		if pErr != nil {
 			if errors.Is(pErr, provisioner.ErrCloudFirewallBlocked) && outcome != nil {
@@ -1283,6 +1324,9 @@ func validateSSHPrivateKey(keyPEM, passphrase string) error {
 	trimmed := strings.TrimSpace(keyPEM)
 	if trimmed == "" {
 		return nil
+	}
+	if strings.HasPrefix(trimmed, "PuTTY-User-Key-File") {
+		return errors.New("PuTTY .ppk key format is not supported directly; export OpenSSH PEM format in PuTTYgen (Conversions -> Export OpenSSH key)")
 	}
 	if _, err := ssh.ParsePrivateKey([]byte(trimmed)); err == nil {
 		return nil

@@ -325,7 +325,15 @@
         </div>
       </div>
       <div class="field" style="margin-bottom:12px;">
-        <label for="avSshKey">SSH Private Key (OpenSSH PEM, optional — AES-256-GCM encrypted in PostgreSQL)</label>
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:5px;">
+          <label for="avSshKey" style="margin:0;">SSH Private Key (OpenSSH PEM, optional — AES-256-GCM encrypted in PostgreSQL)</label>
+          <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+            <input id="avSshKeyFile" type="file" accept=".pem,.key,.ppk,.txt,id_rsa,id_ed25519" class="hidden" />
+            <button type="button" class="btn btn-sm" id="avSshKeyUploadBtn">Upload .pem / .key</button>
+            <span id="avSshKeyFileBadge" class="badge badge-ok mono hidden"></span>
+            <button type="button" class="btn btn-sm hidden" id="avSshKeyClearBtn">Clear</button>
+          </div>
+        </div>
         <textarea id="avSshKey" class="input mono" rows="3" placeholder="-----BEGIN OPENSSH PRIVATE KEY----- (leave blank to use password or keep existing key)"></textarea>
       </div>
       <label class="toggle-row" style="margin-bottom:12px;">

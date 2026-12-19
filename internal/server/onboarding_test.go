@@ -396,11 +396,13 @@ func (f *fakePromoterClient) PromoteBotsInChats(_ context.Context, chatRefs []st
 }
 
 type fakeVPSProvisioner struct {
-	mu              sync.Mutex
-	firewallBlocked bool
-	decommissioned  []string
-	failOnURL       string
-	upgradedCalls   []string
+	mu               sync.Mutex
+	firewallBlocked  bool
+	decommissioned   []string
+	failOnURL        string
+	upgradedCalls    []string
+	lastPreflightKey string
+	lastProvisionKey string
 }
 
 func (p *fakeVPSProvisioner) PreflightDomain(_ context.Context, rawURL string) (provisioner.PreflightResult, error) {
@@ -408,6 +410,9 @@ func (p *fakeVPSProvisioner) PreflightDomain(_ context.Context, rawURL string) (
 }
 
 func (p *fakeVPSProvisioner) PreflightVPS(_ context.Context, req provisioner.ProvisionRequest) (provisioner.VPSPreflightReport, error) {
+	p.mu.Lock()
+	p.lastPreflightKey = req.SSHPrivateKey
+	p.mu.Unlock()
 	return provisioner.VPSPreflightReport{
 		NodeURL:         req.NodeURL,
 		Domain:          "node7.hxdev.in",
@@ -423,6 +428,9 @@ func (p *fakeVPSProvisioner) PreflightVPS(_ context.Context, req provisioner.Pro
 }
 
 func (p *fakeVPSProvisioner) ProvisionNode(_ context.Context, req provisioner.ProvisionRequest, onStep provisioner.StepCallback) (*provisioner.ProvisionOutcome, error) {
+	p.mu.Lock()
+	p.lastProvisionKey = req.SSHPrivateKey
+	p.mu.Unlock()
 	for _, s := range []string{"dns_preflight", "ssh_connect", "system_prep", "binary_install", "config_caddy_systemd"} {
 		if req.OnLog != nil {
 			req.OnLog(s, "[ok] "+s+" completed cleanly")
@@ -1094,5 +1102,124 @@ func TestAdminCDNotifyHandler(t *testing.T) {
 	defer alerter.mu.Unlock()
 	if alerter.calls != 1 || alerter.title != "Stage 1 Passed" || alerter.body != "Canary node4 verified" {
 		t.Fatalf("unexpected alerter invocation: %+v", alerter)
+	}
+}
+
+func TestOnboardingPrivateKeyUploadAndPreflight(t *testing.T) {
+	srv, ts, store, _, prov, sessTok := setupOnboardingTestServer(t)
+	defer ts.Close()
+	prov.mu.Lock()
+	prov.firewallBlocked = false
+	prov.mu.Unlock()
+
+	priv, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("generate RSA key: %v", err)
+	}
+	plainPEM := string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(priv)}))
+	encBlock, err := x509.EncryptPEMBlock(rand.Reader, "RSA PRIVATE KEY", x509.MarshalPKCS1PrivateKey(priv), []byte("keypass123"), x509.PEMCipherAES128) //nolint:staticcheck // unit test passphrase PEM coverage
+	if err != nil {
+		t.Fatalf("encrypt PEM block: %v", err)
+	}
+	encPEM := string(pem.EncodeToMemory(encBlock))
+
+	// 1. PuTTY .ppk format returns clear HTTP 400 error.
+	code, ppkRes := doAdminJSON(t, ts, sessTok, http.MethodPost, "/api/onboarding/preflight", map[string]any{
+		"node_url":        "https://node8.hxdev.in",
+		"ssh_host":        "129.154.50.80",
+		"ssh_private_key": "PuTTY-User-Key-File-2: ssh-rsa\n",
+	})
+	if code != http.StatusBadRequest || !strings.Contains(ppkRes["error"].(string), ".ppk") {
+		t.Fatalf("expected 400 PuTTY .ppk rejection, got %d %+v", code, ppkRes)
+	}
+
+	// 2. Passphrase-protected key without passphrase fails cleanly; with passphrase succeeds.
+	code, badPassRes := doAdminJSON(t, ts, sessTok, http.MethodPost, "/api/onboarding/preflight", map[string]any{
+		"node_url":        "https://node8.hxdev.in",
+		"ssh_host":        "129.154.50.80",
+		"ssh_private_key": encPEM,
+	})
+	if code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for encrypted key without passphrase, got %d %+v", code, badPassRes)
+	}
+	code, okPassRes := doAdminJSON(t, ts, sessTok, http.MethodPost, "/api/onboarding/preflight", map[string]any{
+		"node_url":        "https://node8.hxdev.in",
+		"ssh_host":        "129.154.50.80",
+		"ssh_password":    "keypass123",
+		"ssh_private_key": encPEM,
+	})
+	if code != http.StatusOK || okPassRes["ok"] != true {
+		t.Fatalf("expected 200 for encrypted key + passphrase, got %d %+v", code, okPassRes)
+	}
+
+	// 3. Unencrypted key file without password works for both preflight and /api/onboarding/start.
+	code, pfRes := doAdminJSON(t, ts, sessTok, http.MethodPost, "/api/onboarding/preflight", map[string]any{
+		"node_url":        "https://node8.hxdev.in",
+		"ssh_host":        "129.154.50.80",
+		"ssh_user":        "ubuntu",
+		"ssh_private_key": plainPEM,
+	})
+	if code != http.StatusOK || pfRes["ok"] != true {
+		t.Fatalf("preflight with private key failed: %d %+v", code, pfRes)
+	}
+	prov.mu.Lock()
+	if strings.TrimSpace(prov.lastPreflightKey) != strings.TrimSpace(plainPEM) {
+		prov.mu.Unlock()
+		t.Fatalf("expected PreflightVPS to receive SSHPrivateKey")
+	}
+	prov.mu.Unlock()
+
+	code, startRes := doAdminJSON(t, ts, sessTok, http.MethodPost, "/api/onboarding/start", map[string]any{
+		"mode":            "bots_and_vps",
+		"raw_tokens":      "",
+		"skip_promo":      true,
+		"node_url":        "https://node8.hxdev.in",
+		"role":            "hybrid",
+		"ssh_host":        "129.154.50.80",
+		"ssh_port":        22,
+		"ssh_user":        "ubuntu",
+		"ssh_private_key": plainPEM,
+	})
+	if code != http.StatusAccepted {
+		t.Fatalf("start onboarding with private key expected 202, got %d %+v", code, startRes)
+	}
+	jobID := startRes["job"].(map[string]any)["job_id"].(string)
+
+	var finalJob map[string]any
+	deadline := time.Now().Add(4 * time.Second)
+	for time.Now().Before(deadline) {
+		_, jRes := doAdminJSON(t, ts, sessTok, http.MethodGet, "/api/onboarding/jobs/"+jobID, nil)
+		finalJob = jRes["job"].(map[string]any)
+		if finalJob["status"] == "completed" || finalJob["status"] == "failed" {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if finalJob["status"] != "completed" {
+		t.Fatalf("expected private-key onboarding job completed, got %+v", finalJob)
+	}
+
+	rawJob, _ := json.Marshal(finalJob)
+	if strings.Contains(string(rawJob), "RSA PRIVATE KEY") {
+		t.Fatalf("SECURITY LEAK: private key leaked into onboarding job JSON")
+	}
+
+	prov.mu.Lock()
+	if strings.TrimSpace(prov.lastProvisionKey) != strings.TrimSpace(plainPEM) {
+		prov.mu.Unlock()
+		t.Fatalf("expected ProvisionNode to receive SSHPrivateKey")
+	}
+	prov.mu.Unlock()
+
+	rec, err := store.GetClusterVPSNode(context.Background(), "https://node8.hxdev.in")
+	if err != nil || rec == nil {
+		t.Fatalf("expected saved ClusterVPSNode in store: %v", err)
+	}
+	if strings.TrimSpace(rec.EncryptedSSHKey) == "" || strings.TrimSpace(rec.EncryptedSSHPass) != "" {
+		t.Fatalf("expected encrypted SSH key only in store, got key=%t pass=%t", rec.EncryptedSSHKey != "", rec.EncryptedSSHPass != "")
+	}
+	decKey, err := tgcrypto.DecryptSecretAESGCM(srv.cfg.SecretKey, rec.EncryptedSSHKey)
+	if err != nil || strings.TrimSpace(decKey) != strings.TrimSpace(plainPEM) {
+		t.Fatalf("expected decrypted SSH key to match uploaded PEM: err=%v", err)
 	}
 }

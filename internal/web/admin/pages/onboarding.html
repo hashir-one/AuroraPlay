@@ -93,9 +93,30 @@
             <input id="obSshUser" class="input mono" type="text" value="ubuntu" />
           </div>
         </div>
-        <div class="field">
-          <label for="obSshPass">SSH Password (stored AES-256-GCM encrypted)</label>
-          <input id="obSshPass" class="input" type="password" autocomplete="new-password" placeholder="VPS SSH password" />
+        <div class="field" style="grid-column: 1 / -1;">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px;">
+            <label style="margin:0;">SSH Authentication (Password or Private Key File — stored AES-256-GCM encrypted)</label>
+            <div class="pill-bar" id="obSshAuthBar" style="margin:0;flex-wrap:wrap;max-width:100%;white-space:normal;">
+              <button type="button" class="pill-btn active" data-ssh-auth="password">Password</button>
+              <button type="button" class="pill-btn" data-ssh-auth="key">Key File (.pem / .key)</button>
+            </div>
+          </div>
+
+          <div id="obSshPassWrap">
+            <input id="obSshPass" class="input" type="password" autocomplete="new-password" placeholder="VPS SSH password" />
+          </div>
+
+          <div id="obSshKeyWrap" class="hidden" style="display:flex;flex-direction:column;gap:8px;">
+            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+              <input id="obSshKeyFile" type="file" accept=".pem,.key,.ppk,.txt,id_rsa,id_ed25519" class="hidden" />
+              <button type="button" class="btn btn-sm" id="obSshKeyUploadBtn">Choose Key File (.pem / .key)</button>
+              <span id="obSshKeyFileBadge" class="badge badge-ok mono hidden"></span>
+              <button type="button" class="btn btn-sm hidden" id="obSshKeyClearBtn">Clear</button>
+              <span class="hint" style="margin:0;">Reads PEM/OpenSSH key locally in browser — drop file into box below or paste key text.</span>
+            </div>
+            <textarea id="obSshKey" class="input mono" rows="3" placeholder="-----BEGIN OPENSSH PRIVATE KEY-----&#10;(upload a .pem / .key file above, drag-and-drop here, or paste PEM key)"></textarea>
+            <input id="obSshKeyPass" class="input" type="password" autocomplete="new-password" placeholder="Optional: Key passphrase (if encrypted) or sudo password" />
+          </div>
         </div>
       </div>
     </div>
