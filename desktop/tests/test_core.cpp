@@ -204,8 +204,8 @@ void AuroraCoreTests::thumbnailProviderHandlesConcurrentCancelAndAtomicCache() {
     const QByteArray tinyPng = QByteArray::fromBase64(
         "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==");
 
-    // 2x2 lossless WebP (RIFF....WEBPVP8L...) to verify WebP plugin / WIC fallback on Windows
-    const QByteArray tinyWebp = QByteArray::fromBase64("UklGRh4AAABXRUJQVlA4TBEAAAAvAUAAAAfQ11L3pv+BiOh/AAA=");
+    // 16x16 lossless WebP (RIFF....WEBPVP8L...) to verify Qt WebP plugin & WIC fallback on Windows
+    const QByteArray tinyWebp = QByteArray::fromBase64("UklGRogAAABXRUJQVlA4THwAAAAvD8ADAFdgkG3k2CHU4IfwBtlGjh1CDX4Ib5Bt5Ngh1OCH8PMf294dAIAKVP5fBYxq26ryRoBTIlwacF8Dnw0M8I/g3BJWsKjyiRDRf7Vt2zDW5PS8gT8RJZnkJ9I0AZn2TARo57AoMF6v3JowOxGpqTRFSTmovL/8p4MI");
     qInfo("[Test] Qt supported image formats: %s", qPrintable(QString::fromUtf8(QImageReader::supportedImageFormats().join(','))));
 
     QTcpServer srv;

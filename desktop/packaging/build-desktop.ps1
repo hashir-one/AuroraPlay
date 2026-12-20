@@ -52,7 +52,7 @@ $imgPluginSrc = Join-Path $QtPrefix "plugins\imageformats"
 if (Test-Path $imgPluginSrc) {
     $imgPluginDst = Join-Path $BuildDir "imageformats"
     New-Item -ItemType Directory -Force -Path $imgPluginDst | Out-Null
-    Copy-Item (Join-Path $imgPluginSrc "*.dll") $imgPluginDst -Force -ErrorAction SilentlyContinue
+    Get-ChildItem $imgPluginSrc -Filter "*.dll" | Where-Object { $_.Name -notmatch 'd\.dll$' } | Copy-Item -Destination $imgPluginDst -Force -ErrorAction SilentlyContinue
     Write-Host ("    Imageformats deployed for tests: " + ((Get-ChildItem $imgPluginDst -Filter "*.dll" | Select-Object -ExpandProperty Name) -join ", "))
 }
 $prevTestQpa = $env:QT_QPA_PLATFORM
