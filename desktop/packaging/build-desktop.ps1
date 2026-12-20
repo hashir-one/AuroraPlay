@@ -48,8 +48,30 @@ if ($LASTEXITCODE -ne 0) { throw "Desktop CMake build failed with exit code $LAS
 
 Write-Host "==> Running QtTest suite..."
 $env:PATH = (Join-Path $QtPrefix "bin") + ";" + $env:PATH
-ctest --test-dir "$BuildDir" --output-on-failure
-if ($LASTEXITCODE -ne 0) { throw "Desktop tests failed with exit code $LASTEXITCODE" }
+$prevTestQpa = $env:QT_QPA_PLATFORM
+$prevTestQpaDir = $env:QT_QPA_PLATFORM_PLUGIN_PATH
+$prevTestPluginPath = $env:QT_PLUGIN_PATH
+$env:QT_QPA_PLATFORM = "offscreen"
+$env:QT_PLUGIN_PATH = Join-Path $QtPrefix "plugins"
+$env:QT_QPA_PLATFORM_PLUGIN_PATH = Join-Path $QtPrefix "plugins\platforms"
+try {
+    $testExe = Join-Path $BuildDir "auroraplay_tests.exe"
+    $testReport = Join-Path $BuildDir "qttest-report.txt"
+    if (Test-Path $testExe) {
+        if (Test-Path $testReport) { Remove-Item $testReport -Force }
+        & $testExe -o "$testReport,txt"
+        $testExit = $LASTEXITCODE
+        if (Test-Path $testReport) { Get-Content $testReport }
+        if ($testExit -ne 0) { throw "Desktop tests failed with exit code $testExit" }
+    } else {
+        ctest --test-dir "$BuildDir" --output-on-failure
+        if ($LASTEXITCODE -ne 0) { throw "Desktop tests failed with exit code $LASTEXITCODE" }
+    }
+} finally {
+    if ($null -eq $prevTestQpa) { Remove-Item Env:QT_QPA_PLATFORM -ErrorAction SilentlyContinue } else { $env:QT_QPA_PLATFORM = $prevTestQpa }
+    if ($null -eq $prevTestQpaDir) { Remove-Item Env:QT_QPA_PLATFORM_PLUGIN_PATH -ErrorAction SilentlyContinue } else { $env:QT_QPA_PLATFORM_PLUGIN_PATH = $prevTestQpaDir }
+    if ($null -eq $prevTestPluginPath) { Remove-Item Env:QT_PLUGIN_PATH -ErrorAction SilentlyContinue } else { $env:QT_PLUGIN_PATH = $prevTestPluginPath }
+}
 
 Write-Host "==> Staging distribution binaries..."
 if (Test-Path $StageDir) { Remove-Item $StageDir -Recurse -Force }

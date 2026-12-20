@@ -132,6 +132,8 @@ bool MpvAudioPlayer::ensureEngine() {
 
     m_api.set_option_string(raw, "vid", "no");
     m_api.set_option_string(raw, "vo", "null");
+    const QByteArray aoEnv = qgetenv("AURORA_MPV_AO");
+    m_api.set_option_string(raw, "ao", aoEnv.isEmpty() ? "wasapi,null" : aoEnv.constData());
     m_api.set_option_string(raw, "audio-display", "no");
     m_api.set_option_string(raw, "keep-open", "no");
     m_api.set_option_string(raw, "ytdl", "no");

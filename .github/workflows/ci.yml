@@ -176,7 +176,7 @@ jobs:
           host: 'windows'
           target: 'desktop'
           arch: 'win64_msvc2022_64'
-          modules: 'qtshadertools qt5compat'
+          modules: 'qtshadertools qt5compat qtimageformats'
 
       - name: Setup MSVC x64
         uses: ilammy/msvc-dev-cmd@v1
