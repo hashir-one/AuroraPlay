@@ -8,6 +8,7 @@
 #include <QTimer>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
+#include <QImageReader>
 
 #include "core/AppConfigStore.hpp"
 #include "core/AppController.hpp"
@@ -203,8 +204,9 @@ void AuroraCoreTests::thumbnailProviderHandlesConcurrentCancelAndAtomicCache() {
     const QByteArray tinyPng = QByteArray::fromBase64(
         "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==");
 
-    // 1x1 lossless WebP (RIFF....WEBPVP8L...) to verify WIC WebP fallback on Windows
-    const QByteArray tinyWebp = QByteArray::fromBase64("UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA=");
+    // 2x2 lossless WebP (RIFF....WEBPVP8L...) to verify WebP plugin / WIC fallback on Windows
+    const QByteArray tinyWebp = QByteArray::fromBase64("UklGRh4AAABXRUJQVlA4TBEAAAAvAUAAAAfQ11L3pv+BiOh/AAA=");
+    qInfo("[Test] Qt supported image formats: %s", qPrintable(QString::fromUtf8(QImageReader::supportedImageFormats().join(','))));
 
     QTcpServer srv;
     QVERIFY(srv.listen(QHostAddress::LocalHost, 0));
@@ -886,6 +888,7 @@ void AuroraCoreTests::musicSearchRadioAndOnboarding() {
     QVERIFY(tmp.isValid());
 
     QByteArray lastRadioQuery;
+    bool onboardingSaved = false;
     QTcpServer srv;
     QVERIFY(srv.listen(QHostAddress::LocalHost, 0));
     connect(&srv, &QTcpServer::newConnection, &srv, [&]() {
@@ -908,7 +911,9 @@ void AuroraCoreTests::musicSearchRadioAndOnboarding() {
 
             QByteArray json = R"({"ok":true,"data":{}})";
             if (req.contains("GET /api/music/home")) {
-                json = R"({"ok":true,"data":{"greeting":"Hi","needs_onboarding":true,"trending":[],"daily_mixes":[]}})";
+                json = onboardingSaved
+                    ? R"({"ok":true,"data":{"greeting":"Hi","needs_onboarding":false,"trending":[],"daily_mixes":[]}})"
+                    : R"({"ok":true,"data":{"greeting":"Hi","needs_onboarding":true,"trending":[],"daily_mixes":[]}})";
             } else if (req.contains("GET /api/music/radio/next")) {
                 const int lineEnd = req.indexOf("\r\n");
                 lastRadioQuery = req.left(lineEnd);
@@ -916,8 +921,11 @@ void AuroraCoreTests::musicSearchRadioAndOnboarding() {
             } else if (req.contains("GET /api/music/onboarding/catalog")) {
                 json = R"({"ok":true,"data":{"languages":["Hindi","Malayalam"],"artists":[{"id":"ar_sushin","name":"Sushin Shyam","image_url":"","reason":"Similar to Fahadh"}]}})";
             } else if (req.contains("GET /api/music/onboarding")) {
-                json = R"({"ok":true,"data":{"completed":false,"languages":["Malayalam"],"artists":[]}})";
+                json = onboardingSaved
+                    ? R"({"ok":true,"data":{"completed":true,"languages":["Malayalam"],"artists":[{"id":"ar_sushin","name":"Sushin Shyam"}]}})"
+                    : R"({"ok":true,"data":{"completed":false,"languages":["Malayalam"],"artists":[]}})";
             } else if (req.contains("POST /api/music/onboarding")) {
+                onboardingSaved = true;
                 json = R"({"ok":true,"data":{"saved":true}})";
             } else if (req.contains("GET /api/music/library/likes") || req.contains("GET /api/music/library/playlists")) {
                 json = R"({"ok":true,"data":[]})";

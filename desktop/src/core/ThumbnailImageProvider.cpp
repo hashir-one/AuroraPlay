@@ -154,8 +154,13 @@ QImage decodeAndScaleImage(const QByteArray& bytes, const QSize& requestedSize, 
     }
     QImage img;
     if (!img.loadFromData(bytes)) {
+        if (bytes.size() >= 12 && bytes.startsWith("RIFF") && bytes.mid(8, 4) == "WEBP") {
+            img.loadFromData(bytes, "WEBP");
+        }
 #ifdef Q_OS_WIN
-        img = decodeImageViaWic(bytes);
+        if (img.isNull()) {
+            img = decodeImageViaWic(bytes);
+        }
 #endif
     }
     if (img.isNull()) {
@@ -459,6 +464,7 @@ private:
 ThumbnailImageProvider::ThumbnailImageProvider(const QString& cacheDir)
     : m_cacheDir(cacheDir), m_memCache(std::make_shared<ThumbMemoryCache>()) {
     QDir().mkpath(m_cacheDir);
+    (void)QImageReader::supportedImageFormats();
     m_worker = new ThumbNetworkWorker(m_cacheDir, m_memCache);
     m_worker->moveToThread(&m_workerThread);
     connect(&m_workerThread, &QThread::finished, m_worker, &QObject::deleteLater);

@@ -48,6 +48,13 @@ if ($LASTEXITCODE -ne 0) { throw "Desktop CMake build failed with exit code $LAS
 
 Write-Host "==> Running QtTest suite..."
 $env:PATH = (Join-Path $QtPrefix "bin") + ";" + $env:PATH
+$imgPluginSrc = Join-Path $QtPrefix "plugins\imageformats"
+if (Test-Path $imgPluginSrc) {
+    $imgPluginDst = Join-Path $BuildDir "imageformats"
+    New-Item -ItemType Directory -Force -Path $imgPluginDst | Out-Null
+    Copy-Item (Join-Path $imgPluginSrc "*.dll") $imgPluginDst -Force -ErrorAction SilentlyContinue
+    Write-Host ("    Imageformats deployed for tests: " + ((Get-ChildItem $imgPluginDst -Filter "*.dll" | Select-Object -ExpandProperty Name) -join ", "))
+}
 $prevTestQpa = $env:QT_QPA_PLATFORM
 $prevTestQpaDir = $env:QT_QPA_PLATFORM_PLUGIN_PATH
 $prevTestPluginPath = $env:QT_PLUGIN_PATH
