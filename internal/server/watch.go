@@ -80,6 +80,7 @@ func (s *Server) handleWatch(w http.ResponseWriter, r *http.Request) {
 		DesktopVersion:     dl.desktopRel.Version,
 		TelegramBotURL:     tgURL,
 		BotUsername:        botUser,
+		WatchToken:         token,
 		IsVideo:            isVideo,
 		IsAudio:            isAudio,
 		IsImage:            isImage,

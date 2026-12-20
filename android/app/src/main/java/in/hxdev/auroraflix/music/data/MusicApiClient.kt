@@ -129,6 +129,9 @@ class MusicApiClient(
         return call("GET", "/api/music/radio/next$qs")
     }
 
+    suspend fun getSong(songId: String): Result<SongDto> =
+        call("GET", "/api/music/songs/${enc(songId)}")
+
     suspend fun getLyrics(songId: String): Result<LyricsResultDto> =
         call("GET", "/api/music/songs/${enc(songId)}/lyrics")
 

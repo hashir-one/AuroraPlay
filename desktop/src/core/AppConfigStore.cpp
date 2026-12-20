@@ -148,6 +148,22 @@ void AppConfigStore::setVolume(double v) {
     }
 }
 
+void AppConfigStore::setPrefAudioLang(const QString& lang) {
+    const QString norm = lang.trimmed().toLower();
+    if (m_prefAudioLang != norm) {
+        m_prefAudioLang = norm;
+        scheduleSave();
+    }
+}
+
+void AppConfigStore::setPrefSubtitleLang(const QString& lang) {
+    const QString norm = lang.trimmed().toLower();
+    if (m_prefSubtitleLang != norm) {
+        m_prefSubtitleLang = norm;
+        scheduleSave();
+    }
+}
+
 void AppConfigStore::clearSession() {
     m_authToken.clear();
     m_username.clear();
@@ -198,6 +214,8 @@ void AppConfigStore::load() {
         m_playerEngine = pe;
     }
     m_volume = qBound(0.0, obj.value(QStringLiteral("volume")).toDouble(100.0), 150.0);
+    m_prefAudioLang = obj.value(QStringLiteral("pref_audio_lang")).toString().trimmed().toLower();
+    m_prefSubtitleLang = obj.value(QStringLiteral("pref_subtitle_lang")).toString().trimmed().toLower();
 }
 
 bool AppConfigStore::save() const {
@@ -213,6 +231,8 @@ bool AppConfigStore::save() const {
     obj.insert(QStringLiteral("download_dir"), m_downloadDir);
     obj.insert(QStringLiteral("player_engine"), m_playerEngine);
     obj.insert(QStringLiteral("volume"), m_volume);
+    obj.insert(QStringLiteral("pref_audio_lang"), m_prefAudioLang);
+    obj.insert(QStringLiteral("pref_subtitle_lang"), m_prefSubtitleLang);
 
     QSaveFile f(configPath());
     if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {

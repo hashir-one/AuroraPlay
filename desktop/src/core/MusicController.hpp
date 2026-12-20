@@ -194,6 +194,7 @@ public:
     Q_INVOKABLE void clearDetail();
 
     Q_INVOKABLE void playSong(const QVariantMap& song, const QVariantList& contextQueue = QVariantList(), int startIndex = -1, double startSec = 0.0);
+    Q_INVOKABLE void playSongById(const QString& songId, double startSec = 0.0, const QString& contextLabel = QString());
     Q_INVOKABLE void playSearchSong(const QVariantMap& song, const QString& queryLabel = QString());
     Q_INVOKABLE void openOnboardingDialog(bool onlyIfNeeded = false);
     Q_INVOKABLE void loadOnboardingCatalog(const QStringList& langs, const QString& query = QString(), const QStringList& seedArtistIds = QStringList());
@@ -346,6 +347,7 @@ private:
     bool m_radioSeeded = false;
     QString m_radioMode = QStringLiteral("radio");
     QString m_prefetchedForId;
+    QString m_prebufferedNextKey;
     QString m_engagedSongId;
     int m_consecutiveEarlySkips = 0;
     QSet<QString> m_sessionSkippedIds;

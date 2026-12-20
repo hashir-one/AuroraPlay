@@ -167,6 +167,7 @@ class MusicPlaybackController(
 
     private var radioMode: String = "radio"
     private var prefetchedForSongId: String = ""
+    private var prebufferedNextPair: String = ""
     private var engagedSongId: String = ""
     private var consecutiveEarlySkips: Int = 0
     private val sessionSkippedIds = HashSet<String>()
@@ -402,6 +403,7 @@ class MusicPlaybackController(
         contextLabel: String = "",
         seedRadioIfSingle: Boolean = false,
         radioModeHint: String = "radio",
+        startPosMs: Long = 0L,
     ) {
         if (song.id.isBlank()) return
         val baseQueue = newQueue.filter { it.id.isNotBlank() }.ifEmpty { listOf(song) }
@@ -425,11 +427,32 @@ class MusicPlaybackController(
         }
         engagedSongId = ""
         prefetchedForSongId = ""
-        startCurrentTrackLoad(startPosMs = 0L, emitStartEvent = true)
+        prebufferedNextPair = ""
+        startCurrentTrackLoad(startPosMs = startPosMs.coerceAtLeast(0L), emitStartEvent = true)
         fetchLyricsFor(song.id)
 
         if (isRadioSeeded) {
             fetchRadioBatch(seedId = song.id, mode = radioMode, playNextResult = false, replaceTail = false)
+        }
+    }
+
+    fun playSongById(songId: String, startPosMs: Long = 0L, contextLabel: String = "Shared Track") {
+        val cleanId = songId.trim()
+        if (cleanId.isEmpty()) return
+        scope.launch {
+            api.getSong(cleanId).fold(
+                onSuccess = { song ->
+                    playSong(
+                        song = song,
+                        newQueue = listOf(song),
+                        contextLabel = contextLabel,
+                        seedRadioIfSingle = true,
+                        radioModeHint = "radio",
+                        startPosMs = startPosMs,
+                    )
+                },
+                onFailure = { emitToast("Unable to load track") },
+            )
         }
     }
 
@@ -556,6 +579,7 @@ class MusicPlaybackController(
             )
         }
         engagedSongId = ""
+        prebufferedNextPair = ""
         startCurrentTrackLoad(startPosMs = 0L, emitStartEvent = true)
         fetchLyricsFor(nextSong.id)
     }
@@ -1222,6 +1246,31 @@ class MusicPlaybackController(
                                 engagedSongId = cur.id
                                 consecutiveEarlySkips = 0
                                 sendServerEvent("play_engaged", cur, (pos / 1000L).toInt())
+                            }
+                        }
+                        // P6: pre-warm next queued song audio range 15s before EOF
+                        val stNow = _uiState.value
+                        val remMs = dur - pos
+                        if (mc.isPlaying && cur != null && !stNow.shuffle && stNow.repeatMode != MusicRepeatMode.ONE &&
+                            dur > 18_000L && remMs in 1_500L..15_000L && stNow.queue.size > 1
+                        ) {
+                            val nxtIdx = if (stNow.queueIndex + 1 in stNow.queue.indices) stNow.queueIndex + 1
+                            else if (stNow.repeatMode == MusicRepeatMode.ALL) 0 else -1
+                            if (nxtIdx in stNow.queue.indices) {
+                                val nxtSong = stNow.queue[nxtIdx]
+                                val pairKey = "${cur.id}->${nxtSong.id}"
+                                if (nxtSong.id.isNotBlank() && nxtSong.id != cur.id && prebufferedNextPair != pairKey) {
+                                    prebufferedNextPair = pairKey
+                                    val cands = nxtSong.candidateStreamUrls(
+                                        coreClient.activeServerUrl(),
+                                        prefs.current.bitrate,
+                                        prefs.current.preferProxy,
+                                        offlineManager.localPathFor(nxtSong.id),
+                                    )
+                                    cands.firstOrNull { !it.startsWith("file://") }?.let { url ->
+                                        coreClient.prefetchRange(url, 524_288L)
+                                    }
+                                }
                             }
                         }
                     }

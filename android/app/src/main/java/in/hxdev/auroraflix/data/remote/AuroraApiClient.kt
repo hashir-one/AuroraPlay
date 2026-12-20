@@ -11,7 +11,10 @@ import `in`.hxdev.auroraflix.data.model.CatalogSearchResponse
 import `in`.hxdev.auroraflix.data.model.CatalogTitleDetailDto
 import `in`.hxdev.auroraflix.data.model.ChangePasswordRequest
 import `in`.hxdev.auroraflix.data.model.CreateProfileRequest
+import `in`.hxdev.auroraflix.data.model.HandoffEnvelopeDto
+import `in`.hxdev.auroraflix.data.model.HandoffStatusResponse
 import `in`.hxdev.auroraflix.data.model.LiveChannelsResponse
+import `in`.hxdev.auroraflix.data.model.LiveEpgResponseDto
 import `in`.hxdev.auroraflix.data.model.LiveFavoriteResponse
 import `in`.hxdev.auroraflix.data.model.LiveFiltersResponse
 import `in`.hxdev.auroraflix.data.model.LoginRequest
@@ -24,7 +27,13 @@ import `in`.hxdev.auroraflix.data.model.SyncResponse
 import `in`.hxdev.auroraflix.data.model.UpdateProfileRequest
 import `in`.hxdev.auroraflix.data.model.UserProfileDto
 import `in`.hxdev.auroraflix.data.model.VerifyPinRequest
+import `in`.hxdev.auroraflix.data.model.WatchPartyRoomResponse
 import `in`.hxdev.auroraflix.data.model.WatchlistResponse
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.Response
+import org.json.JSONArray
+import org.json.JSONObject
 import `in`.hxdev.auroraflix.util.normalizeServerUrl
 import java.io.IOException
 import java.net.URLEncoder
@@ -336,6 +345,136 @@ class AuroraApiClient(
             method = if (add) "POST" else "DELETE",
             path = "/api/app/live/favorites/${Uri.encode(channelId)}",
         ).map { it.isFavorite }
+
+    suspend fun getLiveEpg(channelId: String): Result<LiveEpgResponseDto> =
+        authedCall("GET", "/api/app/live/epg/${Uri.encode(channelId)}")
+
+    fun prefetchRange(url: String, maxBytes: Long = 524_288L) {
+        val clean = url.trim()
+        if (clean.isEmpty() || maxBytes <= 0L) return
+        val fullUrl = if (clean.startsWith("/")) {
+            val base = authStorage.load()?.serverUrl ?: authStorage.lastServerUrl()
+            "${base.trimEnd('/')}$clean"
+        } else {
+            clean
+        }
+        val req = Request.Builder()
+            .url(fullUrl)
+            .header("Range", "bytes=0-${maxBytes - 1L}")
+            .build()
+        streamClient.newCall(req).enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) = Unit
+            override fun onResponse(call: Call, response: Response) {
+                runCatching { response.use { it.body?.byteStream()?.use { bs ->
+                    val buf = ByteArray(16384)
+                    var rem = maxBytes
+                    while (rem > 0L) {
+                        val n = bs.read(buf, 0, minOf(buf.size.toLong(), rem).toInt())
+                        if (n <= 0) break
+                        rem -= n
+                    }
+                } } }
+            }
+        })
+    }
+
+    suspend fun createWatchParty(
+        title: String,
+        titleId: Long,
+        streamUrl: String,
+        mediaType: String,
+        clientId: String,
+        positionMs: Long,
+        playing: Boolean,
+    ): Result<WatchPartyRoomResponse> {
+        val body = JSONObject().apply {
+            put("title", title)
+            put("title_id", titleId)
+            put("stream_url", streamUrl)
+            put("media_type", mediaType)
+            put("client_id", clientId)
+            put("position_ms", positionMs.coerceAtLeast(0L))
+            put("playing", playing)
+        }.toString()
+        return authedCall("POST", "/api/app/party/rooms", bodyJson = body)
+    }
+
+    suspend fun getWatchParty(code: String): Result<WatchPartyRoomResponse> =
+        authedCall("GET", "/api/app/party/${Uri.encode(code.trim().uppercase())}")
+
+    suspend fun sendPartyControl(
+        code: String,
+        clientId: String,
+        senderName: String,
+        action: String,
+        positionMs: Long = 0L,
+        playing: Boolean = true,
+        speed: Double = 1.0,
+        message: String = "",
+    ): Result<Unit> {
+        val body = JSONObject().apply {
+            put("client_id", clientId)
+            put("sender_name", senderName)
+            put("action", action)
+            put("position_ms", positionMs.coerceAtLeast(0L))
+            put("playing", playing)
+            put("speed", speed)
+            if (message.isNotBlank()) put("message", message)
+        }.toString()
+        return authedCall<GenericOkResponse>("POST", "/api/app/party/${Uri.encode(code.trim().uppercase())}/control", bodyJson = body).map { Unit }
+    }
+
+    suspend fun getHandoff(): Result<HandoffStatusResponse> =
+        authedCall("GET", "/api/app/handoff")
+
+    suspend fun postHandoff(
+        sourceDevice: String,
+        kind: String,
+        title: String,
+        subtitle: String = "",
+        titleId: Long = 0L,
+        msgId: Int = 0,
+        songId: String = "",
+        liveChannelId: String = "",
+        streamUrl: String = "",
+        coverUrl: String = "",
+        positionMs: Long = 0L,
+        queueSongIds: List<String> = emptyList(),
+    ): Result<HandoffStatusResponse> {
+        val body = JSONObject().apply {
+            put("source_device", sourceDevice)
+            put("kind", kind)
+            put("title", title)
+            if (subtitle.isNotBlank()) put("subtitle", subtitle)
+            if (titleId > 0L) put("title_id", titleId)
+            if (msgId > 0) put("msg_id", msgId)
+            if (songId.isNotBlank()) put("song_id", songId)
+            if (liveChannelId.isNotBlank()) put("live_channel_id", liveChannelId)
+            if (streamUrl.isNotBlank()) put("stream_url", streamUrl)
+            if (coverUrl.isNotBlank()) put("cover_url", coverUrl)
+            put("position_ms", positionMs.coerceAtLeast(0L))
+            if (queueSongIds.isNotEmpty()) put("queue_song_ids", JSONArray(queueSongIds))
+        }.toString()
+        return authedCall("POST", "/api/app/handoff", bodyJson = body)
+    }
+
+    suspend fun deleteHandoff(): Result<Unit> =
+        authedCall<GenericOkResponse>("DELETE", "/api/app/handoff").map { Unit }
+
+    fun buildAuthedWsRequest(pathWithQuery: String): Request? {
+        val sess = authStorage.load() ?: return null
+        val wsBase = sess.serverUrl
+            .trimEnd('/')
+            .replaceFirst("https://", "wss://", ignoreCase = true)
+            .replaceFirst("http://", "ws://", ignoreCase = true)
+        val sep = if (pathWithQuery.contains('?')) "&" else "?"
+        val pid = userPreferences.current.activeProfileId
+        return Request.Builder()
+            .url("$wsBase$pathWithQuery${sep}token=${Uri.encode(sess.token)}")
+            .header("Authorization", "Bearer ${sess.token}")
+            .apply { if (pid > 0L) header("X-Profile-Id", pid.toString()) }
+            .build()
+    }
 
     private suspend inline fun <reified T> authedCall(
         method: String,

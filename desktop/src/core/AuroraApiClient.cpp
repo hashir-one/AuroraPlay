@@ -612,6 +612,22 @@ void AuroraApiClient::fetchLiveChannels(const QString& category, const QString& 
     });
 }
 
+void AuroraApiClient::fetchLiveEpg(const QString& channelId) {
+    const QString encoded = QString::fromUtf8(QUrl::toPercentEncoding(channelId));
+    QNetworkReply* reply = m_nam.get(makeRequest(QStringLiteral("/api/app/live/epg/") + encoded));
+    connect(reply, &QNetworkReply::finished, this, [this, reply, channelId]() {
+        const QByteArray body = reply->readAll();
+        const QJsonDocument doc = QJsonDocument::fromJson(body);
+        if (reply->error() != QNetworkReply::NoError || !doc.isObject()) {
+            emit liveEpgReceived(channelId, {}, extractError(body, reply));
+            reply->deleteLater();
+            return;
+        }
+        emit liveEpgReceived(channelId, doc.object().toVariantMap(), QString());
+        reply->deleteLater();
+    });
+}
+
 void AuroraApiClient::setLiveFavorite(const QString& channelId, bool add) {
     const QString encoded = QString::fromUtf8(QUrl::toPercentEncoding(channelId));
     const QNetworkRequest req = makeRequest(QStringLiteral("/api/app/live/favorites/") + encoded);
@@ -659,6 +675,30 @@ QNetworkReply* AuroraApiClient::getMusicFile(const QString& urlOrPath) {
     const QString trimmed = urlOrPath.trimmed();
     const bool isServerRelative = trimmed.startsWith('/') || trimmed.startsWith(currentBaseUrl(), Qt::CaseInsensitive);
     QNetworkRequest req = makeRequest(trimmed, isServerRelative);
+    return m_nam.get(req);
+}
+
+void AuroraApiClient::prefetchRange(const QString& urlOrPath, qint64 maxBytes) {
+    const QString trimmed = urlOrPath.trimmed();
+    if (trimmed.isEmpty() || maxBytes <= 0) return;
+    const bool isServerRelative = trimmed.startsWith('/') || trimmed.startsWith(currentBaseUrl(), Qt::CaseInsensitive);
+    QNetworkRequest req = makeRequest(trimmed, isServerRelative);
+    req.setRawHeader("Range", QStringLiteral("bytes=0-%1").arg(maxBytes - 1).toUtf8());
+    QNetworkReply* reply = m_nam.get(req);
+    connect(reply, &QNetworkReply::readyRead, reply, [reply, maxBytes]() {
+        if (reply->bytesAvailable() >= maxBytes) {
+            reply->readAll();
+            reply->abort();
+        }
+    });
+    connect(reply, &QNetworkReply::finished, reply, &QObject::deleteLater);
+}
+
+QNetworkReply* AuroraApiClient::openEventStream(const QString& pathAndQuery) {
+    QNetworkRequest req = makeRequest(pathAndQuery, true);
+    req.setRawHeader("Accept", "text/event-stream");
+    req.setRawHeader("Cache-Control", "no-cache");
+    req.setTransferTimeout(0);
     return m_nam.get(req);
 }
 

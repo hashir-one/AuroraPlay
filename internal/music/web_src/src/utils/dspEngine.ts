@@ -149,4 +149,16 @@ export class WebAudioDSP {
   isAttached(): boolean {
     return this.connectedEl !== null && this.source !== null && this.gainNode !== null
   }
+
+  rampFadeIn(durationSec = 0.14): void {
+    if (!this.ctx || !this.gainNode) return
+    const now = this.ctx.currentTime
+    try {
+      this.gainNode.gain.cancelScheduledValues(now)
+      this.gainNode.gain.setValueAtTime(0.22, now)
+      this.gainNode.gain.linearRampToValueAtTime(1.0, now + Math.max(0.04, durationSec))
+    } catch {
+      // Ignore GainNode automation errors on suspended contexts.
+    }
+  }
 }

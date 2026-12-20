@@ -285,6 +285,27 @@ data class LiveStreamDto(
     @SerialName("user_agent") val userAgent: String = "",
     val referrer: String = "",
     val languages: List<String> = emptyList(),
+    @SerialName("health_status") val healthStatus: String = "unknown",
+    @SerialName("latency_ms") val latencyMs: Int = 0,
+)
+
+@Serializable
+data class LiveEpgProgramDto(
+    @SerialName("channel_id") val channelId: String = "",
+    val title: String = "",
+    val description: String = "",
+    val category: String = "",
+    @SerialName("start_time") val startTime: String = "",
+    @SerialName("end_time") val endTime: String = "",
+)
+
+@Serializable
+data class LiveEpgResponseDto(
+    val enabled: Boolean = true,
+    @SerialName("channel_id") val channelId: String = "",
+    @SerialName("now_showing") val nowShowing: LiveEpgProgramDto? = null,
+    @SerialName("up_next") val upNext: LiveEpgProgramDto? = null,
+    val programs: List<LiveEpgProgramDto> = emptyList(),
 )
 
 @Serializable
@@ -302,10 +323,13 @@ data class LiveChannelDto(
     @SerialName("is_kids_safe") val isKidsSafe: Boolean = false,
     @SerialName("is_geo_blocked") val isGeoBlocked: Boolean = false,
     @SerialName("stream_count") val streamCount: Int = 0,
+    @SerialName("alive_stream_count") val aliveStreamCount: Int = 0,
     @SerialName("primary_quality") val primaryQuality: String = "",
     @SerialName("is_favorite") val isFavorite: Boolean = false,
     val source: String = "iptv_org",
     val streams: List<LiveStreamDto> = emptyList(),
+    @SerialName("now_showing") val nowShowing: LiveEpgProgramDto? = null,
+    @SerialName("up_next") val upNext: LiveEpgProgramDto? = null,
 )
 
 @Serializable
@@ -355,4 +379,93 @@ data class LiveFavoriteResponse(
     @SerialName("channel_id") val channelId: String = "",
     @SerialName("is_favorite") val isFavorite: Boolean = false,
     val error: String? = null,
+)
+
+@Serializable
+data class WatchPartyChatDto(
+    @SerialName("sender_name") val senderName: String = "",
+    @SerialName("client_id") val clientId: String = "",
+    val action: String = "chat",
+    val message: String = "",
+    @SerialName("created_at") val createdAt: String = "",
+)
+
+@Serializable
+data class WatchPartyRoomDto(
+    val code: String = "",
+    val title: String = "",
+    @SerialName("title_id") val titleId: Long = 0,
+    @SerialName("stream_url") val streamUrl: String = "",
+    @SerialName("media_type") val mediaType: String = "movie",
+    @SerialName("host_client_id") val hostClientId: String = "",
+    @SerialName("position_ms") val positionMs: Long = 0,
+    val playing: Boolean = false,
+    val speed: Double = 1.0,
+    @SerialName("member_count") val memberCount: Int = 1,
+    @SerialName("updated_at") val updatedAt: String = "",
+    val chat: List<WatchPartyChatDto> = emptyList(),
+)
+
+@Serializable
+data class WatchPartyRoomResponse(
+    val ok: Boolean = false,
+    val room: WatchPartyRoomDto? = null,
+    @SerialName("ws_url") val wsUrl: String = "",
+    @SerialName("sse_url") val sseUrl: String = "",
+    val error: String? = null,
+)
+
+@Serializable
+data class WatchPartyEventDto(
+    val type: String = "",
+    val action: String = "",
+    @SerialName("sender_client_id") val senderClientId: String = "",
+    @SerialName("sender_name") val senderName: String = "",
+    val message: String = "",
+    val room: WatchPartyRoomDto? = null,
+    val timestamp: String = "",
+)
+
+@Serializable
+data class HandoffDeviceDto(
+    @SerialName("device_id") val deviceId: String = "",
+    @SerialName("device_name") val deviceName: String = "",
+    val platform: String = "",
+    @SerialName("last_seen") val lastSeen: String = "",
+)
+
+@Serializable
+data class HandoffEnvelopeDto(
+    val id: String = "",
+    @SerialName("source_device") val sourceDevice: String = "",
+    @SerialName("target_device_id") val targetDeviceId: String = "",
+    val kind: String = "video",
+    val title: String = "",
+    val subtitle: String = "",
+    @SerialName("title_id") val titleId: Long = 0,
+    @SerialName("msg_id") val msgId: Int = 0,
+    @SerialName("channel_id") val channelId: Long = 0,
+    @SerialName("song_id") val songId: String = "",
+    @SerialName("live_channel_id") val liveChannelId: String = "",
+    @SerialName("stream_url") val streamUrl: String = "",
+    @SerialName("cover_url") val coverUrl: String = "",
+    @SerialName("position_ms") val positionMs: Long = 0,
+    @SerialName("queue_song_ids") val queueSongIds: List<String> = emptyList(),
+    @SerialName("updated_at") val updatedAt: String = "",
+)
+
+@Serializable
+data class HandoffStatusResponse(
+    val ok: Boolean = false,
+    val pending: HandoffEnvelopeDto? = null,
+    val devices: List<HandoffDeviceDto> = emptyList(),
+    val error: String? = null,
+)
+
+@Serializable
+data class HandoffEventDto(
+    val type: String = "",
+    val pending: HandoffEnvelopeDto? = null,
+    val devices: List<HandoffDeviceDto> = emptyList(),
+    val timestamp: String = "",
 )

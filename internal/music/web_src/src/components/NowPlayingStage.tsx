@@ -13,6 +13,7 @@ import {
   Maximize,
   MicVocal,
   Minimize,
+  MonitorSmartphone,
   Moon,
   Pause,
   Play,
@@ -90,6 +91,7 @@ export function NowPlayingStage({ onNavigate }: { onNavigate: (hash: string) => 
     toggleLikeCurrentOrSong,
     toggleOfflineSong,
     startSongRadio,
+    handoffCurrentSong,
     refreshPlaylists,
     triggerHaptic,
     showToast,
@@ -423,6 +425,14 @@ export function NowPlayingStage({ onNavigate }: { onNavigate: (hash: string) => 
                   aria-label={isOffline ? 'Remove offline copy' : 'Download offline'}
                 >
                   {isOffline ? <Check size={16} color="var(--emerald)" /> : <Download size={16} className={isSavingOffline ? 'spin' : ''} />}
+                </button>
+                <button
+                  className="btn-glass stage-icon-btn"
+                  onClick={() => void handoffCurrentSong()}
+                  title="Continue on Another Device"
+                  aria-label="Continue on Another Device"
+                >
+                  <MonitorSmartphone size={16} />
                 </button>
                 <button className="btn-glass stage-icon-btn" onClick={() => void handleShare()} title="Copy Share Link" aria-label="Copy Share Link">
                   <Share2 size={16} />

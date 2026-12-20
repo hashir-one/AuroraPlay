@@ -117,15 +117,34 @@ func streamJSONArray[T any](ctx context.Context, r io.Reader, fn func(T) error) 
 
 // ParseCustomM3U parses an M3U/M3U8 playlist supporting #EXTINF metadata and #EXTVLCOPT headers.
 func ParseCustomM3U(r io.Reader) ([]ParsedM3UEntry, error) {
+	entries, _, err := ParseCustomM3UWithMeta(r)
+	return entries, err
+}
+
+// ParseCustomM3UWithMeta parses an M3U/M3U8 playlist and extracts optional #EXTM3U x-tvg-url / url-tvg EPG URL.
+func ParseCustomM3UWithMeta(r io.Reader) ([]ParsedM3UEntry, string, error) {
 	scanner := bufio.NewScanner(io.LimitReader(r, 16<<20))
 	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 
 	var entries []ParsedM3UEntry
 	var cur *ParsedM3UEntry
+	var tvgURL string
 
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
-		if line == "" || strings.HasPrefix(line, "#EXTM3U") {
+		if line == "" {
+			continue
+		}
+		if strings.HasPrefix(line, "#EXTM3U") {
+			if tvgURL == "" {
+				for _, m := range reM3UAttr.FindAllStringSubmatch(line, -1) {
+					k := strings.ToLower(strings.TrimSpace(m[1]))
+					if (k == "x-tvg-url" || k == "url-tvg") && isHTTPStreamURL(m[2]) {
+						tvgURL = strings.TrimSpace(m[2])
+						break
+					}
+				}
+			}
 			continue
 		}
 		if strings.HasPrefix(line, "#EXTINF:") {
@@ -212,9 +231,9 @@ func ParseCustomM3U(r io.Reader) ([]ParsedM3UEntry, error) {
 		cur = nil
 	}
 	if err := scanner.Err(); err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	return entries, nil
+	return entries, tvgURL, nil
 }
 
 func isHTTPStreamURL(u string) bool {

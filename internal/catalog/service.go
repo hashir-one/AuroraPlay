@@ -97,6 +97,31 @@ type Service struct {
 	pubUpdatesMu    sync.Mutex
 	pubUpdatesCache []db.CatalogPublicUpdate
 	pubUpdatesExp   time.Time
+
+	onChangeMu sync.RWMutex
+	onChangeFn func()
+}
+
+// SetOnChangeHook registers a callback triggered whenever indexed catalog entries change.
+func (s *Service) SetOnChangeHook(fn func()) {
+	if s == nil {
+		return
+	}
+	s.onChangeMu.Lock()
+	s.onChangeFn = fn
+	s.onChangeMu.Unlock()
+}
+
+func (s *Service) notifyChanged() {
+	if s == nil {
+		return
+	}
+	s.onChangeMu.RLock()
+	fn := s.onChangeFn
+	s.onChangeMu.RUnlock()
+	if fn != nil {
+		fn()
+	}
 }
 
 // NewService constructs a catalog Service wired to PostgreSQL, Telegram Pool, and disk thumbnail cache.
@@ -177,6 +202,7 @@ func (s *Service) AttachDispatcher(dispatcher tg.UpdateDispatcher) {
 				_ = s.db.MarkCatalogFileDeletedInChannel(dCtx, chID, id)
 				s.removeCachedThumbInChannel(chID, id)
 			}
+			s.notifyChanged()
 		}()
 		return nil
 	})
@@ -378,6 +404,7 @@ func (s *Service) IndexChannelMessageInChannel(ctx context.Context, channelID in
 	if fastBulk && res.Inserted {
 		s.TriggerTMDBEnricher()
 	}
+	s.notifyChanged()
 
 	return &res, nil
 }

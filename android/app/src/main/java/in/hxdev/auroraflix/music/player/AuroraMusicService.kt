@@ -13,6 +13,7 @@ import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.audio.AudioSink
@@ -99,7 +100,12 @@ class AuroraMusicService : MediaSessionService() {
             }
         }.setEnableDecoderFallback(true)
 
+        val audioLoadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(15_000, 60_000, 400, 1_000)
+            .build()
+
         val exo = ExoPlayer.Builder(this, renderersFactory)
+            .setLoadControl(audioLoadControl)
             .setMediaSourceFactory(DefaultMediaSourceFactory(dsFactory))
             .setAudioAttributes(
                 AudioAttributes.Builder()

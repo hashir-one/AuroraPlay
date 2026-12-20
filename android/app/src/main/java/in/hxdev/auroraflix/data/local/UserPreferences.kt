@@ -12,6 +12,7 @@ data class PlaybackPreferences(
     val activeProfileAvatar: String = "gold_crown",
     val activeProfileKids: Boolean = false,
     val preferredAudioLang: String = "",
+    val preferredSubtitleLang: String = "",
     val skipSeconds: Int = 10,
     val autoPlayNextEpisode: Boolean = true,
     val downloadThreads: Int = 4,
@@ -60,6 +61,11 @@ class UserPreferences(context: Context) {
 
     fun setPreferredAudioLang(lang: String) {
         prefs.edit().putString(KEY_AUDIO_LANG, lang.trim().lowercase()).apply()
+        _state.value = readState()
+    }
+
+    fun setPreferredSubtitleLang(lang: String) {
+        prefs.edit().putString(KEY_SUBTITLE_LANG, lang.trim().lowercase()).apply()
         _state.value = readState()
     }
 
@@ -140,6 +146,7 @@ class UserPreferences(context: Context) {
         activeProfileAvatar = prefs.getString(KEY_PROFILE_AVATAR, "gold_crown").orEmpty().ifBlank { "gold_crown" },
         activeProfileKids = prefs.getBoolean(KEY_PROFILE_KIDS, false),
         preferredAudioLang = prefs.getString(KEY_AUDIO_LANG, "").orEmpty(),
+        preferredSubtitleLang = prefs.getString(KEY_SUBTITLE_LANG, "").orEmpty(),
         skipSeconds = prefs.getInt(KEY_SKIP_SEC, 10),
         autoPlayNextEpisode = prefs.getBoolean(KEY_AUTO_NEXT, true),
         downloadThreads = prefs.getInt(KEY_DL_THREADS, 4).coerceIn(2, 8),
@@ -159,6 +166,7 @@ class UserPreferences(context: Context) {
         private const val KEY_PROFILE_AVATAR = "active_profile_avatar"
         private const val KEY_PROFILE_KIDS = "active_profile_kids"
         private const val KEY_AUDIO_LANG = "preferred_audio_lang"
+        private const val KEY_SUBTITLE_LANG = "preferred_subtitle_lang"
         private const val KEY_SKIP_SEC = "skip_seconds"
         private const val KEY_AUTO_NEXT = "auto_next_episode"
         private const val KEY_DL_THREADS = "download_threads"

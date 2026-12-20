@@ -79,6 +79,30 @@ MusicController::MusicController(AppConfigStore* config, AuroraApiClient* api, Q
                     recordServerEvent(QStringLiteral("play_engaged"), m_currentTrack, static_cast<int>(pos));
                 }
             }
+            // P6: pre-buffer next queued track 15s before EOF so transition has zero TCP/cache stall
+            if (hasTrack() && m_api && !m_shuffle && m_repeatMode != QStringLiteral("one") && m_queue.size() > 1) {
+                const double pos = position();
+                const double dur = duration();
+                const double rem = dur - pos;
+                if (dur > 18.0 && rem <= 15.0 && rem > 1.5) {
+                    int nextIdx = m_queueIndex + 1;
+                    if (nextIdx >= m_queue.size()) {
+                        nextIdx = (m_repeatMode == QStringLiteral("all")) ? 0 : -1;
+                    }
+                    if (nextIdx >= 0 && nextIdx < m_queue.size()) {
+                        const QVariantMap nxtSong = m_queue.at(nextIdx).toMap();
+                        const QString nxtId = nxtSong.value(QStringLiteral("id")).toString();
+                        const QString pairKey = currentSongId() + QStringLiteral("->") + nxtId;
+                        if (!nxtId.isEmpty() && nxtId != currentSongId() && m_prebufferedNextKey != pairKey) {
+                            m_prebufferedNextKey = pairKey;
+                            const QStringList nextCands = buildCandidateUrls(nxtSong);
+                            if (!nextCands.isEmpty()) {
+                                m_api->prefetchRange(nextCands.first(), 524288);
+                            }
+                        }
+                    }
+                }
+            }
         }
     });
     connect(m_player, &MpvAudioPlayer::durationChanged, this, &MusicController::progressChanged);
@@ -1146,6 +1170,7 @@ void MusicController::playSong(const QVariantMap& song, const QVariantList& cont
     m_radioSeeded = (m_queue.size() <= 1);
     m_radioMode = QStringLiteral("radio");
     m_prefetchedForId.clear();
+    m_prebufferedNextKey.clear();
     m_engagedSongId.clear();
     m_consecutiveEarlySkips = 0;
     if (m_queue.size() > 1) {
@@ -1168,6 +1193,28 @@ void MusicController::playSong(const QVariantMap& song, const QVariantList& cont
     }
 }
 
+void MusicController::playSongById(const QString& songId, double startSec, const QString& contextLabel) {
+    const QString sid = songId.trimmed();
+    if (!m_api || sid.isEmpty()) return;
+    m_api->requestMusicJson("GET", QStringLiteral("/api/music/songs/") + QString::fromUtf8(QUrl::toPercentEncoding(sid)),
+                            QJsonValue(), nullptr, [this, startSec, contextLabel](const QVariant& data, const QString& err) {
+        if (!err.isEmpty()) {
+            emit toastRequested(err);
+            return;
+        }
+        const QVariantMap song = data.toMap();
+        if (song.isEmpty()) {
+            emit toastRequested(QStringLiteral("Track unavailable"));
+            return;
+        }
+        playSong(song, QVariantList(), 0, startSec);
+        if (!contextLabel.isEmpty()) {
+            m_playContextLabel = contextLabel;
+            emit queueChanged();
+        }
+    });
+}
+
 void MusicController::playQueueIndex(int index) {
     if (index < 0 || index >= m_queue.size()) return;
     m_queueIndex = index;
@@ -1175,6 +1222,7 @@ void MusicController::playQueueIndex(int index) {
     m_hasSavedResume = false;
     m_miniDismissed = false;
     m_restoredPosSec = 0.0;
+    m_prebufferedNextKey.clear();
     m_engagedSongId.clear();
     emit uiStateChanged();
     emit queueChanged();

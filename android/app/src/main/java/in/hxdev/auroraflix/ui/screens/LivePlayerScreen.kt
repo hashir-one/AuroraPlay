@@ -58,6 +58,7 @@ import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.AspectRatio
 import androidx.compose.material.icons.rounded.Brightness6
+import androidx.compose.material.icons.rounded.Cast
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
@@ -66,6 +67,7 @@ import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.PictureInPictureAlt
 import androidx.compose.material.icons.rounded.RadioButtonChecked
+import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material.icons.rounded.Tune
@@ -79,6 +81,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -127,7 +130,9 @@ import androidx.media3.ui.PlayerView
 import coil.Coil
 import io.github.anilbeesetti.nextlib.media3ext.ffdecoder.NextRenderersFactory
 import `in`.hxdev.auroraflix.data.model.LiveChannelDto
+import `in`.hxdev.auroraflix.data.model.LiveEpgResponseDto
 import `in`.hxdev.auroraflix.data.remote.AuroraApiClient
+import `in`.hxdev.auroraflix.player.AuroraCastManager
 import `in`.hxdev.auroraflix.player.LiveChannelSessionStore
 import `in`.hxdev.auroraflix.player.LiveStreamHelper
 import `in`.hxdev.auroraflix.ui.components.AuroraExitConfirmDialog
@@ -156,6 +161,8 @@ private enum class LiveSheetType {
     CHANNELS,
     SOURCES,
     QUALITY,
+    EPG,
+    CAST,
 }
 
 @OptIn(UnstableApi::class)
@@ -166,6 +173,7 @@ fun LivePlayerScreen(
     apiClient: AuroraApiClient,
     sessionStore: LiveChannelSessionStore,
     liveDataSourceFactoryBuilder: (headersProvider: () -> Map<String, String>) -> DataSource.Factory,
+    castManager: AuroraCastManager? = null,
     onBack: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -178,6 +186,11 @@ fun LivePlayerScreen(
         mutableStateOf(sessionStore.findChannel(channelId) ?: channelsList.firstOrNull { it.channelId == channelId })
     }
     var isFavorite by remember(channel?.channelId) { mutableStateOf(channel?.isFavorite == true) }
+    var epgData by remember(channelId) { mutableStateOf<LiveEpgResponseDto?>(null) }
+
+    LaunchedEffect(channelId) {
+        apiClient.getLiveEpg(channelId).onSuccess { epg -> epgData = epg }
+    }
 
     var streamIndex by remember(channelId) {
         mutableIntStateOf(LiveStreamHelper.pickInitialStreamIndex(channel?.streams.orEmpty()))
@@ -739,10 +752,29 @@ fun LivePlayerScreen(
                                     if (sub.isNotBlank()) {
                                         Text(sub, color = GoldBright, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     }
+                                    val nowTitle = epgData?.nowShowing?.title?.takeIf { it.isNotBlank() } ?: ch?.nowShowing?.title.orEmpty()
+                                    if (nowTitle.isNotBlank()) {
+                                        Text(
+                                            text = "Now: $nowTitle",
+                                            color = Color.White.copy(alpha = 0.85f),
+                                            fontSize = 10.5.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
                                 }
                             }
 
                             Row(verticalAlignment = Alignment.CenterVertically) {
+                                if (castManager != null) {
+                                    IconButton(onClick = {
+                                        castManager.discoverDevices()
+                                        activeSheet = LiveSheetType.CAST
+                                        hudInteractionTick++
+                                    }) {
+                                        Icon(Icons.Rounded.Cast, contentDescription = "Cast to TV", tint = Color.White)
+                                    }
+                                }
                                 IconButton(onClick = {
                                     val cur = ch ?: return@IconButton
                                     val nextFav = !isFavorite
@@ -854,6 +886,11 @@ fun LivePlayerScreen(
                                 onClick = { activeSheet = LiveSheetType.CHANNELS; hudInteractionTick++ },
                             )
                             AuroraPlayerDockButton(
+                                icon = Icons.Rounded.Schedule,
+                                label = "Guide",
+                                onClick = { activeSheet = LiveSheetType.EPG; hudInteractionTick++ },
+                            )
+                            AuroraPlayerDockButton(
                                 icon = Icons.Rounded.Tune,
                                 label = if (streams.size > 1) "Source ${streamIndex + 1}/${streams.size}" else "Source",
                                 onClick = { activeSheet = LiveSheetType.SOURCES; hudInteractionTick++ },
@@ -936,6 +973,8 @@ fun LivePlayerScreen(
                                 LiveSheetType.CHANNELS -> "Live Channels"
                                 LiveSheetType.SOURCES -> "Stream Sources"
                                 LiveSheetType.QUALITY -> "Video Bitrate"
+                                LiveSheetType.EPG -> "Program Guide"
+                                LiveSheetType.CAST -> "Cast Live TV"
                                 LiveSheetType.NONE -> ""
                             },
                             color = GoldBright,
@@ -995,8 +1034,10 @@ fun LivePlayerScreen(
                                             .padding(12.dp),
                                     ) {
                                         Text(
-                                            text = "Source #${idx + 1}" + if (st.quality.isNotBlank()) " • ${st.quality}" else "",
-                                            color = if (sel) GoldBright else TextPrimary,
+                                            text = "Source #${idx + 1}" +
+                                                (if (st.quality.isNotBlank()) " • ${st.quality}" else "") +
+                                                (if (st.healthStatus == "dead") " (Offline)" else if (st.latencyMs > 0) " • ${st.latencyMs}ms" else ""),
+                                            color = if (sel) GoldBright else if (st.healthStatus == "dead") StatusDanger else TextPrimary,
                                             fontWeight = FontWeight.Bold,
                                             fontSize = 13.5.sp,
                                         )
@@ -1052,6 +1093,92 @@ fun LivePlayerScreen(
                                                 .padding(12.dp),
                                         ) {
                                             Text(label, color = TextPrimary, fontWeight = FontWeight.Medium, fontSize = 13.sp)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        LiveSheetType.EPG -> {
+                            val progs = epgData?.programs.orEmpty()
+                            if (progs.isEmpty()) {
+                                val fallbackNow = epgData?.nowShowing ?: channel?.nowShowing
+                                Column(modifier = Modifier.weight(1f).padding(top = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    if (fallbackNow != null && fallbackNow.title.isNotBlank()) {
+                                        Text("Now Showing", color = GoldBright, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                        Text(fallbackNow.title, color = TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                                        if (fallbackNow.description.isNotBlank()) {
+                                            Text(fallbackNow.description, color = TextSecondary, fontSize = 12.sp)
+                                        }
+                                    } else {
+                                        Text("No EPG schedule published for this channel yet.", color = TextSecondary, fontSize = 13.sp)
+                                    }
+                                }
+                            } else {
+                                LazyColumn(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    items(progs.take(24)) { p ->
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(12.dp))
+                                                .background(ObsidianElevated)
+                                                .border(1.dp, GoldBorder.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+                                                .padding(10.dp),
+                                        ) {
+                                            Text(p.title.ifBlank { "Program" }, color = GoldBright, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                            if (p.startTime.isNotBlank()) {
+                                                Text("${p.startTime.take(16).replace('T', ' ')} -> ${p.endTime.take(16).replace('T', ' ')}", color = TextSecondary, fontSize = 10.5.sp)
+                                            }
+                                            if (p.description.isNotBlank()) {
+                                                Text(p.description, color = TextSecondary, fontSize = 11.5.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        LiveSheetType.CAST -> {
+                            val cm = castManager
+                            if (cm == null) {
+                                Text("Casting unavailable", color = TextSecondary, fontSize = 13.sp)
+                            } else {
+                                val targets by cm.devices.collectAsState()
+                                val scanning by cm.scanning.collectAsState()
+                                val castStatus by cm.statusMessage.collectAsState()
+                                val curUrl = channel?.streams?.getOrNull(streamIndex)?.url.orEmpty()
+                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        OutlinedButton(onClick = { cm.discoverDevices() }, border = BorderStroke(1.dp, GoldBorder)) {
+                                            Text(if (scanning) "Scanning TVs..." else "Rescan Wi-Fi TVs", color = GoldBright, fontSize = 12.sp)
+                                        }
+                                        OutlinedButton(onClick = { cm.stopCasting() }, border = BorderStroke(1.dp, GoldBorder)) {
+                                            Text("Disconnect", color = TextSecondary, fontSize = 12.sp)
+                                        }
+                                    }
+                                    if (!castStatus.isNullOrBlank()) {
+                                        Text(castStatus.orEmpty(), color = StatusEmerald, fontSize = 12.sp)
+                                    }
+                                    LazyColumn(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        if (targets.isEmpty() && !scanning) {
+                                            item {
+                                                Text("No Google Cast or DLNA Smart TVs found on Wi-Fi.", color = TextSecondary, fontSize = 12.5.sp)
+                                            }
+                                        } else {
+                                            items(targets, key = { it.id }) { dev ->
+                                                Column(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .clip(RoundedCornerShape(12.dp))
+                                                        .background(ObsidianElevated)
+                                                        .border(1.dp, GoldBorder.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
+                                                        .clickable {
+                                                            if (curUrl.isNotBlank()) cm.castMedia(dev, curUrl, channel?.name ?: "Live TV")
+                                                        }
+                                                        .padding(12.dp),
+                                                ) {
+                                                    Text(dev.name, color = GoldBright, fontWeight = FontWeight.Bold, fontSize = 13.5.sp)
+                                                    Text(dev.subtitle, color = TextSecondary, fontSize = 11.sp)
+                                                }
+                                            }
                                         }
                                     }
                                 }

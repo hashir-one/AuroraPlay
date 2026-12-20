@@ -1,6 +1,7 @@
 #include "player/MpvVideoItem.hpp"
 #include "player/PlayerMath.hpp"
 
+#include <QHash>
 #include <QMetaObject>
 #include <QOpenGLContext>
 #include <QOpenGLBuffer>
@@ -18,6 +19,32 @@
 #endif
 
 namespace {
+bool trackLangMatchesPref(const QString& trackLang, const QString& prefRaw) {
+    const QString t = trackLang.trimmed().toLower();
+    const QString p = prefRaw.trimmed().toLower();
+    if (t.isEmpty() || p.isEmpty() || p == QStringLiteral("off")) return false;
+    if (t == p || t.startsWith(p) || p.startsWith(t)) return true;
+    static const QHash<QString, QStringList> kIsoAliases = {
+        {QStringLiteral("en"), {QStringLiteral("eng")}},
+        {QStringLiteral("eng"), {QStringLiteral("en")}},
+        {QStringLiteral("ja"), {QStringLiteral("jpn")}},
+        {QStringLiteral("jpn"), {QStringLiteral("ja")}},
+        {QStringLiteral("hi"), {QStringLiteral("hin")}},
+        {QStringLiteral("hin"), {QStringLiteral("hi")}},
+        {QStringLiteral("es"), {QStringLiteral("spa")}},
+        {QStringLiteral("spa"), {QStringLiteral("es")}},
+        {QStringLiteral("fr"), {QStringLiteral("fre"), QStringLiteral("fra")}},
+        {QStringLiteral("de"), {QStringLiteral("ger"), QStringLiteral("deu")}},
+        {QStringLiteral("ko"), {QStringLiteral("kor")}},
+        {QStringLiteral("zh"), {QStringLiteral("chi"), QStringLiteral("zho")}},
+    };
+    const QStringList aliases = kIsoAliases.value(p);
+    for (const QString& a : aliases) {
+        if (t == a || t.startsWith(a)) return true;
+    }
+    return false;
+}
+
 void* mpvGetProcAddress(void* /*ctx*/, const char* name) {
     QOpenGLContext* glctx = QOpenGLContext::currentContext();
     if (!glctx) return nullptr;
@@ -335,6 +362,7 @@ MpvVideoItem::MpvVideoItem(QQuickItem* parent)
     m_api.observe_property(m_mpv, 0, "duration", MPV_FORMAT_DOUBLE);
     m_api.observe_property(m_mpv, 0, "pause", MPV_FORMAT_FLAG);
     m_api.observe_property(m_mpv, 0, "paused-for-cache", MPV_FORMAT_FLAG);
+    m_api.observe_property(m_mpv, 0, "eof-reached", MPV_FORMAT_FLAG);
     m_api.observe_property(m_mpv, 0, "aid", MPV_FORMAT_INT64);
     m_api.observe_property(m_mpv, 0, "sid", MPV_FORMAT_INT64);
     m_api.observe_property(m_mpv, 0, "track-list", MPV_FORMAT_NODE);
@@ -401,6 +429,9 @@ void MpvVideoItem::loadMedia(const QString& url, double resumeSec, const QVarian
     m_seekChainClock.invalidate();
     m_pendingResumeSec = isLive ? 0.0 : (resumeSec > 1.0 ? resumeSec : 0.0);
     m_pendingSubtitles = isLive ? QVariantList{} : sidecarSubtitles;
+    m_eofEmitted = false;
+    m_audioPrefApplied = false;
+    m_subPrefApplied = false;
     const bool wasPaused = m_paused;
     m_paused = false;
     m_position = 0.0;
@@ -469,6 +500,9 @@ void MpvVideoItem::stopMedia() {
     m_seekPendingTarget = -1.0;
     m_seekChainClock.invalidate();
     m_pendingResumeSec = 0.0;
+    m_eofEmitted = false;
+    m_audioPrefApplied = false;
+    m_subPrefApplied = false;
     m_pendingSubtitles.clear();
     m_deferredUrl.clear();
     m_deferredUA.clear();
@@ -624,6 +658,46 @@ void MpvVideoItem::setSubtitleTrack(int id) {
     }
 }
 
+void MpvVideoItem::setAudioDelay(double sec) {
+    const double clamped = qBound(-5.0, qRound(sec * 20.0) / 20.0, 5.0);
+    if (!qFuzzyCompare(m_audioDelay, clamped)) {
+        m_audioDelay = clamped;
+        emit delayChanged();
+    }
+    if (m_mpv) {
+        double v = m_audioDelay;
+        m_api.set_property_async(m_mpv, 0, "audio-delay", MPV_FORMAT_DOUBLE, &v);
+    }
+}
+
+void MpvVideoItem::setSubDelay(double sec) {
+    const double clamped = qBound(-10.0, qRound(sec * 10.0) / 10.0, 10.0);
+    if (!qFuzzyCompare(m_subDelay, clamped)) {
+        m_subDelay = clamped;
+        emit delayChanged();
+    }
+    if (m_mpv) {
+        double v = m_subDelay;
+        m_api.set_property_async(m_mpv, 0, "sub-delay", MPV_FORMAT_DOUBLE, &v);
+    }
+}
+
+void MpvVideoItem::setPreferredAudioLang(const QString& lang) {
+    const QString norm = lang.trimmed().toLower();
+    if (m_preferredAudioLang != norm) {
+        m_preferredAudioLang = norm;
+        emit trackPrefsChanged();
+    }
+}
+
+void MpvVideoItem::setPreferredSubtitleLang(const QString& lang) {
+    const QString norm = lang.trimmed().toLower();
+    if (m_preferredSubtitleLang != norm) {
+        m_preferredSubtitleLang = norm;
+        emit trackPrefsChanged();
+    }
+}
+
 void MpvVideoItem::addExternalSubtitle(const QString& url, const QString& title, const QString& lang) {
     if (!m_mpv || url.trimmed().isEmpty()) return;
     const QByteArray u = url.trimmed().toUtf8();
@@ -709,8 +783,13 @@ void MpvVideoItem::onMpvEvents() {
                 update();
                 err = m_api.error_string ? QString::fromUtf8(m_api.error_string(ef->error)) : QStringLiteral("Playback error");
                 qWarning("[MPV] Playback error: %s", qPrintable(err));
+                emit playbackFinished(false, err);
+            } else if (eof && !m_eofEmitted) {
+                m_eofEmitted = true;
+                emit playbackFinished(true, QString());
+            } else if (!eof) {
+                emit playbackFinished(false, err);
             }
-            emit playbackFinished(eof, err);
             break;
         }
         case MPV_EVENT_LOG_MESSAGE: {
@@ -760,6 +839,19 @@ void MpvVideoItem::handlePropertyChange(mpv_event_property* prop) {
         if (m_buffering != nextBuf) {
             m_buffering = nextBuf;
             emit bufferingChanged();
+        }
+    } else if (name == "eof-reached" && prop->format == MPV_FORMAT_FLAG) {
+        const bool reached = (*static_cast<int*>(prop->data)) != 0;
+        if (reached && !m_eofEmitted) {
+            m_eofEmitted = true;
+            if (m_buffering) {
+                m_buffering = false;
+                emit bufferingChanged();
+            }
+            emit playbackFinished(true, QString());
+        } else if (!reached) {
+            // Seeking back clears eof-reached so completion can still fire later
+            m_eofEmitted = false;
         }
     } else if (name == "aid" && prop->format == MPV_FORMAT_INT64) {
         m_currentAid = static_cast<int>(*static_cast<int64_t*>(prop->data));
@@ -874,4 +966,35 @@ void MpvVideoItem::updateTracksFromNode(const mpv_node& node) {
     m_audioTracks = audio;
     m_subtitleTracks = subs;
     emit tracksChanged();
+
+    // Auto-apply saved audio & subtitle language preference once per loaded item
+    if (!m_audioPrefApplied && !m_preferredAudioLang.isEmpty() && !m_audioTracks.isEmpty()) {
+        for (const QVariant& av : m_audioTracks) {
+            const QVariantMap am = av.toMap();
+            if (trackLangMatchesPref(am.value(QStringLiteral("lang")).toString(), m_preferredAudioLang)) {
+                m_audioPrefApplied = true;
+                const int targetAid = am.value(QStringLiteral("id")).toInt();
+                if (targetAid > 0 && targetAid != m_currentAid) setAudioTrack(targetAid);
+                break;
+            }
+        }
+        m_audioPrefApplied = true;
+    }
+    if (!m_subPrefApplied && !m_preferredSubtitleLang.isEmpty() && (!m_subtitleTracks.isEmpty() || m_preferredSubtitleLang == QStringLiteral("off"))) {
+        if (m_preferredSubtitleLang == QStringLiteral("off")) {
+            m_subPrefApplied = true;
+            if (m_currentSid > 0) setSubtitleTrack(0);
+        } else {
+            for (const QVariant& sv : m_subtitleTracks) {
+                const QVariantMap sm = sv.toMap();
+                if (trackLangMatchesPref(sm.value(QStringLiteral("lang")).toString(), m_preferredSubtitleLang)) {
+                    m_subPrefApplied = true;
+                    const int targetSid = sm.value(QStringLiteral("id")).toInt();
+                    if (targetSid > 0 && targetSid != m_currentSid) setSubtitleTrack(targetSid);
+                    break;
+                }
+            }
+            if (!m_subtitleTracks.isEmpty()) m_subPrefApplied = true;
+        }
+    }
 }

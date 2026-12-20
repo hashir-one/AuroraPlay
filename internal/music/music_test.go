@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -473,12 +474,18 @@ func TestHandlersAuthAndProfileIsolation(t *testing.T) {
 
 type stubCatalogProvider struct {
 	CatalogProvider
-	suggestions  []Song
-	artistsByID  map[string]*Artist
-	searchArtist *SearchArtistsResult
+	suggestions    []Song
+	artistsByID    map[string]*Artist
+	searchArtist   *SearchArtistsResult
+	songsByID      []Song
+	songsByIDCalls atomic.Int32
 }
 
 func (s *stubCatalogProvider) GetSongsByID(_ context.Context, _ []string) ([]Song, error) {
+	s.songsByIDCalls.Add(1)
+	if len(s.songsByID) > 0 {
+		return s.songsByID, nil
+	}
 	return nil, ErrSongNotFound
 }
 func (s *stubCatalogProvider) GetBrowseModules(_ context.Context) (*BrowseModules, error) {
@@ -707,5 +714,111 @@ func TestLiveSessionTasteSignalsSearchHygieneAndExclude(t *testing.T) {
 	}
 	if !foundMulti {
 		t.Fatalf("expected multi-credit Followed artist recognition on s_multi, got %+v", multiOut)
+	}
+}
+
+func TestStreamProxyCacheBitrateCascadeAndRefresh(t *testing.T) {
+	payload := bytes.Repeat([]byte("AURORAMUSIC12345"), 256) // 4096 bytes
+	var cdnHits atomic.Int32
+	var fail320 atomic.Bool
+	var staleMode atomic.Bool
+	fail320.Store(true)
+
+	cdnSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		cdnHits.Add(1)
+		if staleMode.Load() && strings.Contains(r.URL.Path, "stale") {
+			http.Error(w, "expired token", http.StatusForbidden)
+			return
+		}
+		if fail320.Load() && strings.Contains(r.URL.Path, "320.mp4") {
+			http.Error(w, "edge 503", http.StatusServiceUnavailable)
+			return
+		}
+		http.ServeContent(w, r, "track.mp4", time.Unix(1700000000, 0), bytes.NewReader(payload))
+	}))
+	defer cdnSrv.Close()
+
+	store := NewMemoryStore()
+	ctx := context.Background()
+	_ = store.UpsertSongs(ctx, []Song{{
+		ID:   "trk_cascade",
+		Name: "Cascade Track",
+		DownloadURL: []QualityURL{
+			{Quality: "320kbps", URL: cdnSrv.URL + "/320.mp4"},
+			{Quality: "160kbps", URL: cdnSrv.URL + "/160.mp4"},
+			{Quality: "96kbps", URL: cdnSrv.URL + "/96.mp4"},
+		},
+	}})
+
+	prov := &stubCatalogProvider{
+		songsByID: []Song{{
+			ID:          "trk_stale",
+			Name:        "Refreshed Track",
+			DownloadURL: []QualityURL{{Quality: "320kbps", URL: cdnSrv.URL + "/fresh_320.mp4"}},
+		}},
+	}
+
+	proxy := NewStreamProxy(store, prov, cdnSrv.Client())
+	proxy.SetAllowLoopbacksForTest(true)
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/music/stream/{id}", proxy.ServeStream)
+
+	// 1. 320kbps 503s -> cascades automatically to 160kbps and caches block in 6 MiB LRU.
+	req1 := httptest.NewRequest(http.MethodGet, "/api/music/stream/trk_cascade?quality=320", nil)
+	req1.Header.Set("Range", "bytes=0-511")
+	rec1 := httptest.NewRecorder()
+	mux.ServeHTTP(rec1, req1)
+	if rec1.Code != http.StatusPartialContent || !bytes.Equal(rec1.Body.Bytes(), payload[:512]) {
+		t.Fatalf("expected 206 cascade fallback payload, got code=%d bodyLen=%d", rec1.Code, rec1.Body.Len())
+	}
+	if rec1.Header().Get("X-Aurora-Audio-Bitrate") != "160kbps" {
+		t.Fatalf("expected X-Aurora-Audio-Bitrate=160kbps, got %q", rec1.Header().Get("X-Aurora-Audio-Bitrate"))
+	}
+
+	// 2. Subsequent Range request inside the same 256 KiB block hits RAM cleanly with zero upstream HTTP calls.
+	hitsAfterFirst := cdnHits.Load()
+	req2 := httptest.NewRequest(http.MethodGet, "/api/music/stream/trk_cascade?quality=320", nil)
+	req2.Header.Set("Range", "bytes=600-999")
+	rec2 := httptest.NewRecorder()
+	mux.ServeHTTP(rec2, req2)
+	if rec2.Code != http.StatusPartialContent || !bytes.Equal(rec2.Body.Bytes(), payload[600:1000]) {
+		t.Fatalf("cached block follow-up mismatch: code=%d", rec2.Code)
+	}
+	if cdnHits.Load() != hitsAfterFirst {
+		t.Fatalf("expected cached block hit without upstream HTTP call: hitsBefore=%d hitsAfter=%d", hitsAfterFirst, cdnHits.Load())
+	}
+
+	// 3. Stale stored CDN URL 403 triggers single provider refresh and recovers cleanly.
+	staleMode.Store(true)
+	fail320.Store(false)
+	_ = store.UpsertSongs(ctx, []Song{{
+		ID:          "trk_stale",
+		Name:        "Stale Track",
+		DownloadURL: []QualityURL{{Quality: "320kbps", URL: cdnSrv.URL + "/stale_320.mp4"}},
+	}})
+	req3 := httptest.NewRequest(http.MethodGet, "/api/music/stream/trk_stale?quality=320", nil)
+	req3.Header.Set("Range", "bytes=0-255")
+	rec3 := httptest.NewRecorder()
+	mux.ServeHTTP(rec3, req3)
+	if rec3.Code != http.StatusPartialContent || !bytes.Equal(rec3.Body.Bytes(), payload[:256]) {
+		t.Fatalf("expected stale URL refresh recovery, got code=%d", rec3.Code)
+	}
+	if prov.songsByIDCalls.Load() != 1 {
+		t.Fatalf("expected exactly 1 provider refresh on stale URLs, got %d", prov.songsByIDCalls.Load())
+	}
+
+	// 4. Verify 6 MiB byte-bounded LRU ceiling is never exceeded.
+	bigBlk := make([]byte, 1024*1024)
+	for i := 0; i < 9; i++ {
+		proxy.blockCache.Add(audioBlockKey{SongID: "ev", Quality: "320kbps", Offset: int64(i) * musicBlockSize}, cachedAudioBlock{
+			data:        bigBlk,
+			contentType: "audio/mp4",
+			totalSize:   10 * 1024 * 1024,
+			quality:     "320kbps",
+		})
+	}
+	_, bytesUsed, _, _ := proxy.BlockCacheStats()
+	if bytesUsed > musicChunkCacheBytes {
+		t.Fatalf("expected block cache bounded <= %d bytes, got %d", musicChunkCacheBytes, bytesUsed)
 	}
 }

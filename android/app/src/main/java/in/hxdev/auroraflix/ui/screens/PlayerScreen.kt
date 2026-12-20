@@ -65,8 +65,11 @@ import androidx.compose.material.icons.rounded.AspectRatio
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.BookmarkBorder
 import androidx.compose.material.icons.rounded.Brightness6
+import androidx.compose.material.icons.rounded.Cast
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.Forward10
+import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.HighQuality
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
@@ -83,6 +86,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
@@ -152,8 +157,10 @@ import `in`.hxdev.auroraflix.data.model.CatalogEpisodeGroupDto
 import `in`.hxdev.auroraflix.data.model.CatalogFileDto
 import `in`.hxdev.auroraflix.data.model.CatalogTitleDetailDto
 import `in`.hxdev.auroraflix.data.remote.AuroraApiClient
+import `in`.hxdev.auroraflix.player.AuroraCastManager
 import `in`.hxdev.auroraflix.player.ClusterRangeDataSource
 import `in`.hxdev.auroraflix.player.MultiTapSeekCalculator
+import `in`.hxdev.auroraflix.player.RealtimeSyncManager
 import `in`.hxdev.auroraflix.ui.components.AuroraExitConfirmDialog
 import `in`.hxdev.auroraflix.ui.components.AuroraPlayerDockButton
 import `in`.hxdev.auroraflix.ui.components.AuroraPosterImage
@@ -190,6 +197,8 @@ private enum class PlayerSheetType {
     EPISODES,
     QUALITY,
     SPEED,
+    PARTY,
+    CAST,
 }
 
 @kotlin.OptIn(ExperimentalMaterial3Api::class)
@@ -204,6 +213,8 @@ fun PlayerScreen(
     userPreferences: UserPreferences,
     downloadManager: OfflineDownloadManager,
     dataSourceFactory: DataSource.Factory,
+    syncManager: RealtimeSyncManager? = null,
+    castManager: AuroraCastManager? = null,
     onBack: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -247,6 +258,8 @@ fun PlayerScreen(
 
     var currentTracks by remember { mutableStateOf(Tracks.EMPTY) }
     var appliedPreferredAudioForMsg by remember { mutableIntStateOf(0) }
+    var appliedPreferredSubForMsg by remember { mutableIntStateOf(0) }
+    var applyingRemoteSync by remember { mutableStateOf(false) }
 
     var meterType by remember { mutableStateOf<String?>(null) } // "brightness" or "volume"
     var meterPercent by remember { mutableIntStateOf(50) }
@@ -483,6 +496,14 @@ fun PlayerScreen(
 
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
                 playWhenReadyState = playWhenReady
+                if (!applyingRemoteSync) {
+                    syncManager?.sendPartyControl(
+                        action = if (playWhenReady) "play" else "pause",
+                        positionMs = exoPlayer.currentPosition.coerceAtLeast(0L),
+                        playing = playWhenReady,
+                        speed = playbackSpeed.toDouble(),
+                    )
+                }
             }
 
             override fun onTracksChanged(tracks: Tracks) {
@@ -502,12 +523,43 @@ fun PlayerScreen(
                                     .buildUpon()
                                     .setOverrideForType(TrackSelectionOverride(grp.mediaTrackGroup, i))
                                     .build()
-                                appliedPreferredAudioForMsg = currentMsgId
                                 break@outer
                             }
                         }
                     }
                     appliedPreferredAudioForMsg = currentMsgId
+                }
+
+                // F4: auto-apply remembered subtitle language or "off" preference
+                val prefSub = prefs.preferredSubtitleLang.trim().lowercase()
+                if (prefSub.isNotBlank() && appliedPreferredSubForMsg != currentMsgId) {
+                    val textGroups = tracks.groups.filter { it.type == C.TRACK_TYPE_TEXT }
+                    if (prefSub == "off") {
+                        exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+                            .buildUpon()
+                            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                            .build()
+                        appliedPreferredSubForMsg = currentMsgId
+                    } else if (textGroups.isNotEmpty()) {
+                        subOuter@ for (grp in textGroups) {
+                            for (i in 0 until grp.length) {
+                                val fmt = grp.getTrackFormat(i)
+                                val code = fmt.language?.lowercase().orEmpty()
+                                val label = fmt.label?.lowercase().orEmpty()
+                                if (code.startsWith(prefSub) || label.contains(prefSub) ||
+                                    formatLanguageDisplay(code).lowercase().contains(prefSub)
+                                ) {
+                                    exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+                                        .buildUpon()
+                                        .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                                        .setOverrideForType(TrackSelectionOverride(grp.mediaTrackGroup, i))
+                                        .build()
+                                    break@subOuter
+                                }
+                            }
+                        }
+                        appliedPreferredSubForMsg = currentMsgId
+                    }
                 }
             }
 
@@ -547,6 +599,7 @@ fun PlayerScreen(
                     pendingSeekMs = if (keepPos > 2000L) keepPos else 0L
                     currentMsgId = altEdition.msgId
                     appliedPreferredAudioForMsg = 0
+                    appliedPreferredSubForMsg = 0
                     return
                 }
                 errorMsg = error.cause?.localizedMessage ?: error.localizedMessage ?: "Playback failed"
@@ -676,8 +729,32 @@ fun PlayerScreen(
         pendingSeekMs = startPosMs
         currentMsgId = epFile.msgId
         appliedPreferredAudioForMsg = 0
+        appliedPreferredSubForMsg = 0
         nextPromptDismissedForMsg = 0
         activeSheet = PlayerSheetType.NONE
+    }
+
+    LaunchedEffect(syncManager) {
+        syncManager?.remoteSyncEvents?.collect { room ->
+            applyingRemoteSync = true
+            try {
+                if (kotlin.math.abs(exoPlayer.currentPosition - room.positionMs) > 2200L) {
+                    exoPlayer.seekTo(room.positionMs.coerceAtLeast(0L))
+                    positionMs = room.positionMs.coerceAtLeast(0L)
+                }
+                if (exoPlayer.playWhenReady != room.playing) {
+                    exoPlayer.playWhenReady = room.playing
+                }
+                val spd = room.speed.toFloat().coerceIn(0.5f, 2.5f)
+                if (kotlin.math.abs(playbackSpeed - spd) > 0.02f) {
+                    playbackSpeed = spd
+                    exoPlayer.playbackParameters = PlaybackParameters(spd)
+                }
+            } finally {
+                delay(450L)
+                applyingRemoteSync = false
+            }
+        }
     }
 
     // 8-second auto-advance timer
@@ -1271,6 +1348,36 @@ fun PlayerScreen(
                         }
 
                         Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (syncManager != null) {
+                                IconButton(onClick = {
+                                    val titleTxt = detail?.title?.title ?: offlineRecord?.title ?: "AuroraPlay"
+                                    val subTxt = activeFile?.let {
+                                        if (it.season > 0 && it.episode > 0) "S%02dE%02d".format(it.season, it.episode) else it.qualityLabel
+                                    }.orEmpty()
+                                    syncManager.sendHandoff(
+                                        kind = "video",
+                                        title = titleTxt,
+                                        subtitle = subTxt,
+                                        titleId = titleId,
+                                        msgId = currentMsgId,
+                                        streamUrl = activeFile?.streamUrl.orEmpty(),
+                                        coverUrl = detail?.title?.artworkPoster().orEmpty(),
+                                        positionMs = exoPlayer.currentPosition.coerceAtLeast(0L),
+                                    )
+                                    hudInteractionTick++
+                                }) {
+                                    Icon(Icons.Rounded.Devices, contentDescription = "Continue on Another Device", tint = GoldBright)
+                                }
+                            }
+                            if (castManager != null) {
+                                IconButton(onClick = {
+                                    castManager.discoverDevices()
+                                    activeSheet = PlayerSheetType.CAST
+                                    hudInteractionTick++
+                                }) {
+                                    Icon(Icons.Rounded.Cast, contentDescription = "Cast to TV", tint = Color.White)
+                                }
+                            }
                             IconButton(onClick = {
                                 val next = !inMyList
                                 inMyList = next
@@ -1445,6 +1552,7 @@ fun PlayerScreen(
                                     exoPlayer.seekTo(target)
                                     positionMs = target
                                     seekDragPos = null
+                                    syncManager?.sendPartyControl("seek", target, playWhenReadyState, playbackSpeed.toDouble())
                                 },
                                 interactionSource = sliderInteraction,
                                 colors = sliderColors,
@@ -1505,6 +1613,14 @@ fun PlayerScreen(
                                 label = if (playbackSpeed == 1.0f) "1.0x" else "${playbackSpeed}x",
                                 onClick = { activeSheet = PlayerSheetType.SPEED; hudInteractionTick++ },
                             )
+                            if (syncManager != null) {
+                                val partyRoom by syncManager.partyRoom.collectAsState()
+                                AuroraPlayerDockButton(
+                                    icon = Icons.Rounded.Groups,
+                                    label = if (partyRoom != null) "Party (${partyRoom!!.memberCount})" else "Party",
+                                    onClick = { activeSheet = PlayerSheetType.PARTY; hudInteractionTick++ },
+                                )
+                            }
                             AuroraPlayerDockButton(
                                 icon = Icons.Rounded.AspectRatio,
                                 label = when (resizeMode) {
@@ -1583,6 +1699,8 @@ fun PlayerScreen(
                             TrackPickerSheetContent(
                                 tracks = currentTracks,
                                 exoPlayer = exoPlayer,
+                                onRememberAudioLang = { userPreferences.setPreferredAudioLang(it) },
+                                onRememberSubLang = { userPreferences.setPreferredSubtitleLang(it) },
                                 onClose = { activeSheet = PlayerSheetType.NONE },
                             )
                         }
@@ -1612,9 +1730,153 @@ fun PlayerScreen(
                                     onPickSpeed = { spd ->
                                         playbackSpeed = spd
                                         exoPlayer.playbackParameters = PlaybackParameters(spd)
+                                        syncManager?.sendPartyControl("speed", exoPlayer.currentPosition.coerceAtLeast(0L), playWhenReadyState, spd.toDouble())
                                         activeSheet = PlayerSheetType.NONE
                                     },
                                 )
+                            }
+                        }
+                        PlayerSheetType.PARTY -> {
+                            val sm = syncManager
+                            if (sm == null) {
+                                Text("Watch Party unavailable", color = TextSecondary, fontSize = 13.sp, modifier = Modifier.padding(20.dp))
+                            } else {
+                                val partyRoom by sm.partyRoom.collectAsState()
+                                val partyBusy by sm.partyBusy.collectAsState()
+                                var joinInput by remember { mutableStateOf("") }
+                                var chatInput by remember { mutableStateOf("") }
+                                Column(
+                                    modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Text("Watch Party Sync", color = GoldBright, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                                    val room = partyRoom
+                                    if (room == null) {
+                                        Button(
+                                            onClick = {
+                                                sm.hostWatchParty(
+                                                    title = detail?.title?.title ?: "Watch Party",
+                                                    titleId = titleId,
+                                                    streamUrl = activeFile?.streamUrl.orEmpty(),
+                                                    mediaType = detail?.title?.mediaType ?: "movie",
+                                                    positionMs = exoPlayer.currentPosition.coerceAtLeast(0L),
+                                                    playing = playWhenReadyState,
+                                                )
+                                            },
+                                            enabled = !partyBusy,
+                                            colors = ButtonDefaults.buttonColors(containerColor = GoldPrimary, contentColor = GoldInk),
+                                            modifier = Modifier.fillMaxWidth(),
+                                        ) {
+                                            Text(if (partyBusy) "Starting Room..." else "Host Watch Party", fontWeight = FontWeight.Bold)
+                                        }
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                            OutlinedTextField(
+                                                value = joinInput,
+                                                onValueChange = { joinInput = it.uppercase().take(8) },
+                                                placeholder = { Text("Room Code", color = TextSecondary, fontSize = 12.sp) },
+                                                singleLine = true,
+                                                colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = GoldBright, unfocusedBorderColor = GoldBorder, focusedTextColor = TextPrimary, unfocusedTextColor = TextPrimary),
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                            OutlinedButton(onClick = { sm.joinWatchParty(joinInput) }, border = BorderStroke(1.dp, GoldBorder)) {
+                                                Text("Join", color = GoldBright, fontWeight = FontWeight.Bold)
+                                            }
+                                        }
+                                    } else {
+                                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                            Column {
+                                                Text("ROOM ${room.code}", color = GoldBright, fontWeight = FontWeight.Black, fontSize = 16.sp)
+                                                Text("${room.memberCount} watching synced", color = StatusEmerald, fontSize = 11.5.sp)
+                                            }
+                                            OutlinedButton(onClick = { sm.leaveWatchParty() }, border = BorderStroke(1.dp, StatusDanger)) {
+                                                Text("Leave", color = StatusDanger, fontSize = 12.sp)
+                                            }
+                                        }
+                                        LazyColumn(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            items(room.chat) { m ->
+                                                Column(
+                                                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(ObsidianElevated).padding(8.dp),
+                                                ) {
+                                                    Text(m.senderName, color = GoldBright, fontWeight = FontWeight.Bold, fontSize = 11.sp)
+                                                    Text(m.message, color = TextPrimary, fontSize = 12.5.sp)
+                                                }
+                                            }
+                                        }
+                                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                            OutlinedTextField(
+                                                value = chatInput,
+                                                onValueChange = { chatInput = it },
+                                                placeholder = { Text("Chat...", color = TextSecondary, fontSize = 12.sp) },
+                                                singleLine = true,
+                                                colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = GoldBright, unfocusedBorderColor = GoldBorder, focusedTextColor = TextPrimary, unfocusedTextColor = TextPrimary),
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                            Button(
+                                                onClick = {
+                                                    if (chatInput.isNotBlank()) {
+                                                        sm.sendPartyChat(chatInput)
+                                                        chatInput = ""
+                                                    }
+                                                },
+                                                colors = ButtonDefaults.buttonColors(containerColor = GoldPrimary, contentColor = GoldInk),
+                                            ) {
+                                                Text("Send", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        PlayerSheetType.CAST -> {
+                            val cm = castManager
+                            if (cm == null) {
+                                Text("Casting unavailable", color = TextSecondary, fontSize = 13.sp, modifier = Modifier.padding(20.dp))
+                            } else {
+                                val targets by cm.devices.collectAsState()
+                                val scanning by cm.scanning.collectAsState()
+                                val castStatus by cm.statusMessage.collectAsState()
+                                val fullStream = activeFile?.streamUrl?.let { u ->
+                                    if (u.startsWith("/")) "${apiClient.activeServerUrl().trimEnd('/')}$u" else u
+                                }.orEmpty()
+                                Column(
+                                    modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Text("Cast to TV / Renderer", color = GoldBright, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        OutlinedButton(onClick = { cm.discoverDevices() }, border = BorderStroke(1.dp, GoldBorder)) {
+                                            Text(if (scanning) "Scanning..." else "Scan Wi-Fi TVs", color = GoldBright, fontSize = 12.sp)
+                                        }
+                                        OutlinedButton(onClick = { cm.stopCasting() }, border = BorderStroke(1.dp, GoldBorder)) {
+                                            Text("Stop Cast", color = TextSecondary, fontSize = 12.sp)
+                                        }
+                                    }
+                                    if (!castStatus.isNullOrBlank()) {
+                                        Text(castStatus.orEmpty(), color = StatusEmerald, fontSize = 12.sp)
+                                    }
+                                    LazyColumn(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        if (targets.isEmpty() && !scanning) {
+                                            item { Text("No Google Cast or DLNA Smart TVs discovered on Wi-Fi.", color = TextSecondary, fontSize = 12.5.sp) }
+                                        } else {
+                                            items(targets, key = { it.id }) { dev ->
+                                                Column(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .clip(RoundedCornerShape(12.dp))
+                                                        .background(ObsidianElevated)
+                                                        .border(1.dp, GoldBorder.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
+                                                        .clickable {
+                                                            if (fullStream.isNotBlank()) cm.castMedia(dev, fullStream, detail?.title?.title ?: "AuroraPlay")
+                                                        }
+                                                        .padding(12.dp),
+                                                ) {
+                                                    Text(dev.name, color = GoldBright, fontWeight = FontWeight.Bold, fontSize = 13.5.sp)
+                                                    Text(dev.subtitle, color = TextSecondary, fontSize = 11.sp)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                         PlayerSheetType.NONE -> Unit
@@ -1782,6 +2044,8 @@ private fun SpeedPickerSheet(
 private fun TrackPickerSheetContent(
     tracks: Tracks,
     exoPlayer: ExoPlayer,
+    onRememberAudioLang: (String) -> Unit,
+    onRememberSubLang: (String) -> Unit,
     onClose: () -> Unit,
 ) {
     val audioGroups = tracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO }
@@ -1815,6 +2079,7 @@ private fun TrackPickerSheetContent(
                             .buildUpon()
                             .setOverrideForType(TrackSelectionOverride(grp.mediaTrackGroup, i))
                             .build()
+                        fmt.language?.takeIf { it.isNotBlank() }?.let { onRememberAudioLang(it) }
                         onClose()
                     }
                 }
@@ -1832,6 +2097,7 @@ private fun TrackPickerSheetContent(
                     .buildUpon()
                     .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
                     .build()
+                onRememberSubLang("off")
                 onClose()
             }
         }
@@ -1847,6 +2113,7 @@ private fun TrackPickerSheetContent(
                             .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
                             .setOverrideForType(TrackSelectionOverride(grp.mediaTrackGroup, i))
                             .build()
+                        fmt.language?.takeIf { it.isNotBlank() }?.let { onRememberSubLang(it) }
                         onClose()
                     }
                 }

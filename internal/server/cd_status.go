@@ -432,7 +432,8 @@ func (s *Server) buildCDFleetMatrix(ctx context.Context, mainBuild version.Info)
 				botsTotal:     st.BotTotal,
 				activeStreams: st.ActiveStreams,
 			}
-			if strings.EqualFold(strings.TrimSpace(st.ElasticState), "standby") {
+			es := strings.ToLower(strings.TrimSpace(st.ElasticState))
+			if st.Standby || es == "standby" || es == "standby_idle" || es == "standby_prearmed" {
 				snap.status = "standby"
 			}
 			liveByURL[u] = snap
@@ -523,8 +524,8 @@ func (s *Server) handleAdminCDStatus(w http.ResponseWriter, r *http.Request) {
 			Arch:              runtime.GOARCH,
 			GitHubRepo:        repo,
 			GitHubTokenSet:    tok != "",
-			AutoUpdateEnabled: parseBoolEnvDefault("AUTO_UPDATE_ENABLED", true),
-			AutoUpdateFleet:   parseBoolEnvDefault("AUTO_UPDATE_FLEET", true),
+			AutoUpdateEnabled: s.cfg.GetAutoUpdateEnabled(),
+			AutoUpdateFleet:   s.cfg.GetAutoUpdateFleet(),
 			AutoUpdateNotify:  parseBoolEnvDefault("AUTO_UPDATE_NOTIFY", true),
 			RollbackAvailable: rollbackOK,
 			LocalSHA256:       localSHA,

@@ -71,6 +71,7 @@ type Handler struct {
 	db       BotDatabase
 	catalog  CatalogIndexer
 	searcher CatalogSearcher
+	music    MusicInlineSearcher
 
 	limitersMu    sync.Mutex
 	limiters      *lru.Cache[int64, *rate.Limiter]
@@ -137,6 +138,7 @@ func NewHandler(
 
 	dispatcher.OnNewMessage(h.onNewMessage)
 	dispatcher.OnBotCallbackQuery(h.onBotCallbackQuery)
+	dispatcher.OnBotInlineQuery(h.onBotInlineQuery)
 	return h
 }
 

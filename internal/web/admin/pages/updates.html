@@ -40,6 +40,16 @@
       This instance is running in <strong>Worker Node</strong> mode. Automatic 50/50 wave updates and rollback orchestration are pushed from the Main Coordinator over SSH cleanly.
       <div class="mono" id="cdWorkerMasterMeta" style="margin-top:6px;color:var(--text);"></div>
     </div>
+    <div id="cdPolicyToggles" data-main-only="1" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:10px;margin-top:10px;padding-top:10px;border-top:1px solid var(--border);">
+      <label class="toggle-row">
+        <span>Auto-Update Main on Release (<code>AUTO_UPDATE_ENABLED</code>)</span>
+        <input id="cdToggleAutoMain" type="checkbox">
+      </label>
+      <label class="toggle-row">
+        <span>Auto-Update 50/50 Fleet After Main (<code>AUTO_UPDATE_FLEET</code>)</span>
+        <input id="cdToggleAutoFleet" type="checkbox">
+      </label>
+    </div>
     <div id="cdUpstreamWarn" class="hidden" style="margin-top:8px;padding:8px 10px;border-radius:8px;border:1px solid rgba(245,158,11,0.4);background:rgba(245,158,11,0.1);color:var(--warn);font-size:0.82rem;"></div>
   </div>
 

@@ -2,6 +2,7 @@ package bot
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	"github.com/gotd/td/telegram/message/entity"
 	"github.com/gotd/td/telegram/message/styling"
 	"github.com/gotd/td/tg"
+	"go.uber.org/zap"
 
 	"tg-dirl/internal/config"
 	tgcrypto "tg-dirl/internal/crypto"
@@ -207,7 +209,7 @@ type fakeCatalogSearcher struct {
 	details map[int64]*db.CatalogTitleDetail
 }
 
-func (f *fakeCatalogSearcher) Search(_ context.Context, q, _, _, _ string, _, _ int) ([]db.CatalogTitle, int, error) {
+func (f *fakeCatalogSearcher) Search(_ context.Context, q, _, _, _ string, limit, offset int) ([]db.CatalogTitle, int, error) {
 	f.mu.Lock()
 	f.queries = append(f.queries, q)
 	f.mu.Unlock()
@@ -218,7 +220,17 @@ func (f *fakeCatalogSearcher) Search(_ context.Context, q, _, _, _ string, _, _ 
 			out = append(out, t)
 		}
 	}
-	return out, len(out), nil
+	total := len(out)
+	if offset > 0 {
+		if offset >= len(out) {
+			return nil, total, nil
+		}
+		out = out[offset:]
+	}
+	if limit > 0 && len(out) > limit {
+		out = out[:limit]
+	}
+	return out, total, nil
 }
 
 func (f *fakeCatalogSearcher) Detail(_ context.Context, titleID int64, _ string) (*db.CatalogTitleDetail, error) {
@@ -399,5 +411,84 @@ func TestSelectReleaseAnnounceTargetsFiltersOwnersAndDedupes(t *testing.T) {
 	allUsers := selectReleaseAnnounceTargets(cfg, targets, false, true)
 	if len(allUsers) != 2 || allUsers[0].UserID != 100 || allUsers[1].UserID != 200 {
 		t.Fatalf("expected deduplicated valid-hash users [100, 200], got %+v", allUsers)
+	}
+}
+
+type fakeInlineMusic struct {
+	songs []InlineSongResult
+}
+
+func (f *fakeInlineMusic) SearchInlineSongs(_ context.Context, _ string, limit int) ([]InlineSongResult, error) {
+	if len(f.songs) > limit {
+		return f.songs[:limit], nil
+	}
+	return f.songs, nil
+}
+
+func TestBotInlineSearchCatalogMusicPaginationAndGuards(t *testing.T) {
+	cfg := &config.Config{
+		BaseURL:           "https://play.example.com",
+		EnableWatchPlayer: true,
+		AllowedUsers:      map[int64]struct{}{777: {}},
+		OwnerIDs:          map[int64]struct{}{1: {}},
+	}
+	signer := tgcrypto.NewSigner([]byte("0123456789abcdef0123456789abcdef"))
+	h := NewHandler(cfg, zap.NewNop(), nil, nil, signer, nil, nil, nil, tg.NewUpdateDispatcher())
+
+	items := make([]db.CatalogTitle, 12)
+	for i := range items {
+		items[i] = db.CatalogTitle{
+			ID:               int64(i + 1),
+			MediaType:        "movie",
+			Title:            fmt.Sprintf("Dune Part %d", i+1),
+			Year:             2021 + (i % 3),
+			Rating:           8.3,
+			BestChannelID:    10055,
+			BestMsgID:        900 + i,
+			BestFileName:     fmt.Sprintf("Dune.Part.%d.1080p.mkv", i+1),
+			BestQualityLabel: "1080p",
+			BestSize:         2 << 30,
+			PosterURL:        "https://image.tmdb.org/t/p/w500/dune.jpg",
+		}
+	}
+	h.AttachSearcher(&fakeCatalogSearcher{titles: items})
+	h.AttachMusic(&fakeInlineMusic{songs: []InlineSongResult{
+		{ID: "trk99", Title: "Dune Theme", Artist: "Hans Zimmer", Album: "Dune OST", Duration: 245, Year: "2021", ImageURL: "https://c.saavncdn.com/dune.jpg"},
+	}})
+
+	// 1. Unauthorized user receives empty private SwitchPm prompt.
+	unauth := h.buildInlineResults(context.Background(), 999, "Dune", "")
+	if len(unauth.Results) != 0 || !unauth.Private {
+		t.Fatalf("expected private empty results for unauthorized user, got %+v", unauth)
+	}
+	if sw, ok := unauth.GetSwitchPm(); !ok || sw.StartParam != "auth" {
+		t.Fatalf("expected auth SwitchPm button, got %+v ok=%v", sw, ok)
+	}
+
+	// 2. Authorized user searches mixed query: returns catalog + music hits and NextOffset pagination.
+	mixed := h.buildInlineResults(context.Background(), 777, "Dune", "")
+	if len(mixed.Results) != 8 { // 7 catalog + 1 music
+		t.Fatalf("expected 8 mixed inline results (7 catalog + 1 music), got %d", len(mixed.Results))
+	}
+	if nxt, ok := mixed.GetNextOffset(); !ok || nxt != "7" {
+		t.Fatalf("expected NextOffset=7, got %q ok=%v", nxt, ok)
+	}
+	firstCat := mixed.Results[0].(*tg.InputBotInlineResult)
+	if !strings.HasPrefix(firstCat.ID, "cat:1:") || !strings.Contains(firstCat.URL, "/watch/") {
+		t.Fatalf("unexpected first catalog inline item: %+v", firstCat)
+	}
+	sendTxt := firstCat.SendMessage.(*tg.InputBotInlineMessageText)
+	if !strings.Contains(sendTxt.Message, "/dl/") || sendTxt.ReplyMarkup == nil {
+		t.Fatalf("expected signed download text and reply markup on inline result, got %+v", sendTxt)
+	}
+
+	// 3. Explicit music: prefix skips movies and surfaces music results.
+	musOnly := h.buildInlineResults(context.Background(), 777, "music: Dune", "")
+	if len(musOnly.Results) != 1 {
+		t.Fatalf("expected 1 music-only inline result, got %d", len(musOnly.Results))
+	}
+	musItem := musOnly.Results[0].(*tg.InputBotInlineResult)
+	if !strings.HasPrefix(musItem.ID, "mus:trk99:") || !strings.Contains(musItem.URL, "/music/?track=trk99") {
+		t.Fatalf("unexpected music inline item: %+v", musItem)
 	}
 }

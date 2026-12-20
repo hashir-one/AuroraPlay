@@ -36,6 +36,8 @@ type Config struct {
 	MinAnchorBots   int    // Minimum warm Anchor bots requested by this node from Central Bot Pool
 	minAnchorSet    bool
 	DatabaseURL     string
+	DBMaxConns      int
+	DBMinConns      int
 	SessionDir      string
 	DataDir         string
 	// DefaultGitHubRepo hosts AuroraPlay binary & updater releases when GITHUB_REPO is unset.
@@ -66,8 +68,12 @@ type Config struct {
 	EnableLiveTV          bool
 	IPTVSourceMode        string // "iptv_org" (default), "merged", or "custom_only"
 	IPTVCustomM3UURL      string
+	IPTVEPGURL            string
 	IPTVSyncIntervalHours int
 	IPTVIncludeUnlisted   bool
+	AutoUpdateEnabled     bool
+	AutoUpdateFleet       bool
+	autoUpdateConfigured  bool
 
 	// AuroraPlay Android app release & APK delivery configuration
 	AppVersion      string
@@ -200,8 +206,12 @@ func Load(envFile string) (*Config, error) {
 		EnableLiveTV:               getEnvBool("ENABLE_LIVE_TV", true),
 		IPTVSourceMode:             strings.ToLower(getEnvDefault("IPTV_SOURCE_MODE", "iptv_org")),
 		IPTVCustomM3UURL:           strings.TrimSpace(os.Getenv("IPTV_CUSTOM_M3U_URL")),
+		IPTVEPGURL:                 strings.TrimSpace(os.Getenv("IPTV_EPG_URL")),
 		IPTVSyncIntervalHours:      clampInt(getEnvInt("IPTV_SYNC_INTERVAL_HOURS", 12), 1, 168),
 		IPTVIncludeUnlisted:        getEnvBool("IPTV_INCLUDE_UNLISTED", false),
+		AutoUpdateEnabled:          getEnvBool("AUTO_UPDATE_ENABLED", true),
+		AutoUpdateFleet:            getEnvBool("AUTO_UPDATE_FLEET", true),
+		autoUpdateConfigured:       true,
 		AppVersion:                 getEnvDefault("APP_VERSION", "1.0.0"),
 		AppAPKMsgID:                getEnvInt("APP_APK_MSG_ID", 0),
 		AppAPKURL:                  strings.TrimSpace(os.Getenv("APP_APK_URL")),
@@ -244,6 +254,16 @@ func Load(envFile string) (*Config, error) {
 		KeepAliveURLs:              NormalizeWorkerNodes(splitList(os.Getenv("KEEPALIVE_URLS"))),
 	}
 	cfg.KeepAliveEnabled = getEnvBool("KEEPALIVE_ENABLED", !strings.EqualFold(cfg.BotMode, "worker"))
+
+	isWorker := strings.EqualFold(cfg.BotMode, "worker")
+	defMaxDB := 16
+	defMinDB := 2
+	if isWorker {
+		defMaxDB = 4
+		defMinDB = 1
+	}
+	cfg.DBMaxConns = clampInt(getEnvInt("DB_MAX_CONNS", defMaxDB), 1, 64)
+	cfg.DBMinConns = clampInt(getEnvInt("DB_MIN_CONNS", defMinDB), 0, cfg.DBMaxConns)
 
 	if cfg.StandbySpillPct < cfg.StandbyPrearmPct {
 		cfg.StandbySpillPct = cfg.StandbyPrearmPct

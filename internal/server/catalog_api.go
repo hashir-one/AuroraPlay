@@ -75,6 +75,28 @@ type appAuthContext struct {
 // AttachCatalog wires the automated catalog & thumbnail provider onto Server.
 func (s *Server) AttachCatalog(c CatalogProvider) {
 	s.catalog = c
+	if hookable, ok := c.(interface{ SetOnChangeHook(func()) }); ok {
+		hookable.SetOnChangeHook(s.invalidateCatalogCache)
+	}
+}
+
+func (s *Server) invalidateCatalogCache() {
+	if s != nil && s.catalogCache != nil {
+		s.catalogCache.Invalidate()
+	}
+}
+
+func (s *Server) invalidateLiveCache() {
+	if s != nil && s.liveCache != nil {
+		s.liveCache.Invalidate()
+	}
+}
+
+func (s *Server) isStandbyWorker(ready bool) bool {
+	if ready || s == nil || s.cfg == nil {
+		return false
+	}
+	return s.cfg.IsWorkerMode() && s.cfg.IsBotPoolEnabled() && strings.TrimSpace(s.cfg.BotToken) == ""
 }
 
 type catalogTitleDTO struct {
@@ -380,64 +402,73 @@ func (s *Server) handleAppLogin(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (s *Server) resolveAppAuth(r *http.Request) (appAuthContext, bool) {
+	tok := ""
+	if authHdr := strings.TrimSpace(r.Header.Get("Authorization")); len(authHdr) > 7 && strings.EqualFold(authHdr[:7], "Bearer ") {
+		tok = strings.TrimSpace(authHdr[7:])
+	}
+	if tok == "" {
+		tok = strings.TrimSpace(r.URL.Query().Get("token"))
+	}
+
+	ownerKey := ""
+	if tok != "" {
+		if sub, err := s.signer.VerifyAppSession(tok); err == nil {
+			ownerKey = sub
+		} else if sub, err := s.signer.VerifyAdminSession(tok); err == nil {
+			ownerKey = sub
+		}
+	}
+	if ownerKey == "" {
+		if c, cErr := r.Cookie(adminCookieName); cErr == nil && c.Value != "" {
+			if sub, err := s.signer.VerifyAdminSession(c.Value); err == nil {
+				ownerKey = sub
+				tok = c.Value
+			}
+		}
+	}
+	if ownerKey == "" {
+		return appAuthContext{}, false
+	}
+
+	effKey := ownerKey
+	kidsOnly := false
+	var profileID int64
+	if rawPID := strings.TrimSpace(r.Header.Get("X-Profile-Id")); rawPID != "" {
+		if pid, pErr := strconv.ParseInt(rawPID, 10, 64); pErr == nil && pid > 0 {
+			profileID = pid
+		}
+	} else if rawPID := strings.TrimSpace(r.URL.Query().Get("profile_id")); rawPID != "" {
+		if pid, pErr := strconv.ParseInt(rawPID, 10, 64); pErr == nil && pid > 0 {
+			profileID = pid
+		}
+	}
+	if profileID > 0 && s.appDB != nil {
+		if resolved, kids, rErr := s.appDB.ResolveEffectiveUserKey(r.Context(), ownerKey, profileID); rErr == nil && resolved != "" {
+			effKey = resolved
+			kidsOnly = kids
+		}
+	}
+
+	return appAuthContext{
+		OwnerKey:  ownerKey,
+		UserKey:   effKey,
+		RawToken:  tok,
+		ProfileID: profileID,
+		KidsOnly:  kidsOnly,
+	}, true
+}
+
 func (s *Server) requireApp(next func(w http.ResponseWriter, r *http.Request, auth appAuthContext)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		tok := ""
-		if authHdr := strings.TrimSpace(r.Header.Get("Authorization")); len(authHdr) > 7 && strings.EqualFold(authHdr[:7], "Bearer ") {
-			tok = strings.TrimSpace(authHdr[7:])
-		}
-		if tok == "" {
-			tok = strings.TrimSpace(r.URL.Query().Get("token"))
-		}
-
-		ownerKey := ""
-		if tok != "" {
-			if sub, err := s.signer.VerifyAppSession(tok); err == nil {
-				ownerKey = sub
-			} else if sub, err := s.signer.VerifyAdminSession(tok); err == nil {
-				ownerKey = sub
-			}
-		}
-		if ownerKey == "" {
-			if c, cErr := r.Cookie(adminCookieName); cErr == nil && c.Value != "" {
-				if sub, err := s.signer.VerifyAdminSession(c.Value); err == nil {
-					ownerKey = sub
-					tok = c.Value
-				}
-			}
-		}
-		if ownerKey == "" {
+		auth, ok := s.resolveAppAuth(r)
+		if !ok {
 			writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "unauthorized"})
 			return
 		}
 
-		effKey := ownerKey
-		kidsOnly := false
-		var profileID int64
-		if rawPID := strings.TrimSpace(r.Header.Get("X-Profile-Id")); rawPID != "" {
-			if pid, pErr := strconv.ParseInt(rawPID, 10, 64); pErr == nil && pid > 0 {
-				profileID = pid
-			}
-		} else if rawPID := strings.TrimSpace(r.URL.Query().Get("profile_id")); rawPID != "" {
-			if pid, pErr := strconv.ParseInt(rawPID, 10, 64); pErr == nil && pid > 0 {
-				profileID = pid
-			}
-		}
-		if profileID > 0 && s.appDB != nil {
-			if resolved, kids, rErr := s.appDB.ResolveEffectiveUserKey(r.Context(), ownerKey, profileID); rErr == nil && resolved != "" {
-				effKey = resolved
-				kidsOnly = kids
-			}
-		}
-
 		w.Header().Set("Cache-Control", "no-store")
-		next(w, r, appAuthContext{
-			OwnerKey:  ownerKey,
-			UserKey:   effKey,
-			RawToken:  tok,
-			ProfileID: profileID,
-			KidsOnly:  kidsOnly,
-		})
+		next(w, r, auth)
 	}
 }
 
@@ -446,40 +477,45 @@ func (s *Server) handleAppHome(w http.ResponseWriter, r *http.Request, auth appA
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "Catalog requires full mode with PostgreSQL enabled"})
 		return
 	}
-	data, err := s.catalog.HomeScoped(r.Context(), auth.UserKey, auth.KidsOnly)
-	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
-		return
-	}
-
 	baseURL := s.requestBaseURL(r)
-	var mirrorURLs, tier1URLs, tier2URLs []string
-	if s.nodes != nil {
-		tier1URLs, tier2URLs = s.nodes.AppStreamMirrorTiers(s.cfg.GetStreamOverflowPct())
-		mirrorURLs = make([]string, 0, len(tier1URLs)+len(tier2URLs))
-		mirrorURLs = append(mirrorURLs, tier1URLs...)
-		mirrorURLs = append(mirrorURLs, tier2URLs...)
-	}
-	resp := catalogHomeDTO{
-		BrandName:        s.cfg.GetBrandName(),
-		LiveTVEnabled:    s.cfg.IsLiveTVEnabled() && s.iptv != nil,
-		ClusterWorkers:   s.totalClusterBots(),
-		ClusterNodes:     s.healthyClusterHostLabels(),
-		MirrorURLs:       mirrorURLs,
-		StreamTier1URLs:  tier1URLs,
-		StreamOverflow:   tier2URLs,
-		ContinueWatching: s.toTitleDTOs(baseURL, auth.RawToken, data.ContinueWatching),
-		MyList:           s.toTitleDTOs(baseURL, auth.RawToken, data.MyList),
-		RecentlyAdded:    s.toTitleDTOs(baseURL, auth.RawToken, data.RecentlyAdded),
-		Movies:           s.toTitleDTOs(baseURL, auth.RawToken, data.Movies),
-		Series:           s.toTitleDTOs(baseURL, auth.RawToken, data.Series),
-		Genres:           data.Genres,
-	}
-	if data.Featured != nil {
-		f := s.toTitleDTO(baseURL, auth.RawToken, *data.Featured)
-		resp.Featured = &f
-	}
-	writeJSON(w, http.StatusOK, resp)
+	cacheKey := fmt.Sprintf("home|%s|%t|%s|%s", auth.UserKey, auth.KidsOnly, baseURL, tokenCacheFingerprint(auth.RawToken))
+	s.catalogCache.serveJSON(w, r, cacheKey, 20*time.Second, 15, false, func() (any, int, error) {
+		data, err := s.catalog.HomeScoped(r.Context(), auth.UserKey, auth.KidsOnly)
+		if err != nil {
+			return nil, http.StatusInternalServerError, err
+		}
+		if data == nil {
+			data = &db.CatalogHomeData{}
+		}
+
+		var mirrorURLs, tier1URLs, tier2URLs []string
+		if s.nodes != nil {
+			tier1URLs, tier2URLs = s.nodes.AppStreamMirrorTiers(s.cfg.GetStreamOverflowPct())
+			mirrorURLs = make([]string, 0, len(tier1URLs)+len(tier2URLs))
+			mirrorURLs = append(mirrorURLs, tier1URLs...)
+			mirrorURLs = append(mirrorURLs, tier2URLs...)
+		}
+		resp := catalogHomeDTO{
+			BrandName:        s.cfg.GetBrandName(),
+			LiveTVEnabled:    s.cfg.IsLiveTVEnabled() && s.iptv != nil,
+			ClusterWorkers:   s.totalClusterBots(),
+			ClusterNodes:     s.healthyClusterHostLabels(),
+			MirrorURLs:       mirrorURLs,
+			StreamTier1URLs:  tier1URLs,
+			StreamOverflow:   tier2URLs,
+			ContinueWatching: s.toTitleDTOs(baseURL, auth.RawToken, data.ContinueWatching),
+			MyList:           s.toTitleDTOs(baseURL, auth.RawToken, data.MyList),
+			RecentlyAdded:    s.toTitleDTOs(baseURL, auth.RawToken, data.RecentlyAdded),
+			Movies:           s.toTitleDTOs(baseURL, auth.RawToken, data.Movies),
+			Series:           s.toTitleDTOs(baseURL, auth.RawToken, data.Series),
+			Genres:           data.Genres,
+		}
+		if data.Featured != nil {
+			f := s.toTitleDTO(baseURL, auth.RawToken, *data.Featured)
+			resp.Featured = &f
+		}
+		return resp, http.StatusOK, nil
+	})
 }
 
 func (s *Server) handleAppCatalog(w http.ResponseWriter, r *http.Request, auth appAuthContext) {
@@ -493,26 +529,28 @@ func (s *Server) handleAppCatalog(w http.ResponseWriter, r *http.Request, auth a
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
 	offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
 
-	items, total, err := s.catalog.Search(r.Context(), q, mediaType, genre, auth.UserKey, limit, offset)
-	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
-		return
-	}
-	if auth.KidsOnly {
-		filtered := make([]db.CatalogTitle, 0, len(items))
-		for _, item := range items {
-			gl := strings.ToLower(item.Genres)
-			if strings.Contains(gl, "animation") || strings.Contains(gl, "family") || strings.Contains(gl, "kids") || strings.Contains(gl, "adventure") {
-				filtered = append(filtered, item)
-			}
-		}
-		items = filtered
-		total = len(filtered)
-	}
 	baseURL := s.requestBaseURL(r)
-	writeJSON(w, http.StatusOK, map[string]any{
-		"items": s.toTitleDTOs(baseURL, auth.RawToken, items),
-		"total": total,
+	cacheKey := fmt.Sprintf("cat|%s|%t|%s|%s|%s|%d|%d|%s|%s", auth.UserKey, auth.KidsOnly, q, mediaType, genre, limit, offset, baseURL, tokenCacheFingerprint(auth.RawToken))
+	s.catalogCache.serveJSON(w, r, cacheKey, 25*time.Second, 20, false, func() (any, int, error) {
+		items, total, err := s.catalog.Search(r.Context(), q, mediaType, genre, auth.UserKey, limit, offset)
+		if err != nil {
+			return nil, http.StatusInternalServerError, err
+		}
+		if auth.KidsOnly {
+			filtered := make([]db.CatalogTitle, 0, len(items))
+			for _, item := range items {
+				gl := strings.ToLower(item.Genres)
+				if strings.Contains(gl, "animation") || strings.Contains(gl, "family") || strings.Contains(gl, "kids") || strings.Contains(gl, "adventure") {
+					filtered = append(filtered, item)
+				}
+			}
+			items = filtered
+			total = len(filtered)
+		}
+		return map[string]any{
+			"items": s.toTitleDTOs(baseURL, auth.RawToken, items),
+			"total": total,
+		}, http.StatusOK, nil
 	})
 }
 
@@ -526,103 +564,104 @@ func (s *Server) handleAppTitleDetail(w http.ResponseWriter, r *http.Request, au
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid title id"})
 		return
 	}
-	extras, err := s.catalog.DetailWithExtras(r.Context(), id, auth.UserKey)
-	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
-		return
-	}
-	if extras == nil || extras.Detail == nil {
-		writeJSON(w, http.StatusNotFound, map[string]any{"error": "title not found"})
-		return
-	}
-	detail := extras.Detail
-
 	baseURL := s.requestBaseURL(r)
-	ttl := s.cfg.GetLinkTTL()
-	filesDTO := make([]catalogFileDTO, 0, len(detail.Files))
-	for _, f := range detail.Files {
-		tok, sErr := s.signMsgToken(f.ChannelID, f.MsgID, ttl)
-		if sErr != nil {
-			continue
+	cacheKey := fmt.Sprintf("detail|%d|%s|%s|%s", id, auth.UserKey, baseURL, tokenCacheFingerprint(auth.RawToken))
+	s.catalogCache.serveJSON(w, r, cacheKey, 25*time.Second, 20, false, func() (any, int, error) {
+		extras, err := s.catalog.DetailWithExtras(r.Context(), id, auth.UserKey)
+		if err != nil {
+			return nil, http.StatusInternalServerError, err
 		}
-		escaped := url.PathEscape(f.FileName)
-		var thumbURL string
-		if f.HasTGThumb {
-			thumbURL = s.buildThumbURLInChannel(baseURL, f.ChannelID, f.MsgID, auth.RawToken)
+		if extras == nil || extras.Detail == nil {
+			return nil, http.StatusNotFound, errors.New("title not found")
 		}
-		filesDTO = append(filesDTO, catalogFileDTO{
-			ChannelID:    f.ChannelID,
-			MsgID:        f.MsgID,
-			TitleID:      f.TitleID,
-			FileName:     f.FileName,
-			Size:         f.Size,
-			MimeType:     f.MimeType,
-			DurationSec:  f.DurationSec,
-			Width:        f.Width,
-			Height:       f.Height,
-			Resolution:   f.Resolution,
-			QualityLabel: f.QualityLabel,
-			QualityScore: f.QualityScore,
-			Season:       f.Season,
-			Episode:      f.Episode,
-			StreamURL:    fmt.Sprintf("%s/stream/%s/%s", baseURL, tok, escaped),
-			DownloadURL:  fmt.Sprintf("%s/dl/%s/%s", baseURL, tok, escaped),
-			WatchURL:     fmt.Sprintf("%s/watch/%s/%s", baseURL, tok, escaped),
-			ThumbURL:     thumbURL,
-			CreatedAt:    f.CreatedAt,
-		})
-	}
+		detail := extras.Detail
 
-	subtitlesDTO := make([]catalogSubtitleDTO, 0, len(detail.Subtitles))
-	for _, sub := range detail.Subtitles {
-		tok, sErr := s.signMsgToken(sub.ChannelID, sub.MsgID, ttl)
-		if sErr != nil {
-			continue
-		}
-		escaped := url.PathEscape(sub.FileName)
-		subtitlesDTO = append(subtitlesDTO, catalogSubtitleDTO{
-			ChannelID: sub.ChannelID,
-			MsgID:     sub.MsgID,
-			Language:  sub.Language,
-			FileName:  sub.FileName,
-			Season:    sub.Season,
-			Episode:   sub.Episode,
-			StreamURL: fmt.Sprintf("%s/stream/%s/%s", baseURL, tok, escaped),
-		})
-	}
-
-	seasonsDTO := buildEpisodeSeasons(filesDTO, detail.Episodes, detail.EpisodeProgress)
-
-	// Asynchronously pre-warm Telegram FileMeta for the top playable files while user reads detail view.
-	if warmer, ok := s.metaLookup.(interface {
-		WarmInChannel(context.Context, int64, int)
-	}); ok && len(detail.Files) > 0 {
-		limit := 2
-		if len(detail.Files) < limit {
-			limit = len(detail.Files)
-		}
-		targets := append([]db.CatalogFile(nil), detail.Files[:limit]...)
-		go func() {
-			wCtx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
-			defer cancel()
-			for _, f := range targets {
-				if wCtx.Err() != nil {
-					break
-				}
-				warmer.WarmInChannel(wCtx, f.ChannelID, f.MsgID)
+		ttl := s.cfg.GetLinkTTL()
+		filesDTO := make([]catalogFileDTO, 0, len(detail.Files))
+		for _, f := range detail.Files {
+			tok, sErr := s.signMsgToken(f.ChannelID, f.MsgID, ttl)
+			if sErr != nil {
+				continue
 			}
-		}()
-	}
+			escaped := url.PathEscape(f.FileName)
+			var thumbURL string
+			if f.HasTGThumb {
+				thumbURL = s.buildThumbURLInChannel(baseURL, f.ChannelID, f.MsgID, auth.RawToken)
+			}
+			filesDTO = append(filesDTO, catalogFileDTO{
+				ChannelID:    f.ChannelID,
+				MsgID:        f.MsgID,
+				TitleID:      f.TitleID,
+				FileName:     f.FileName,
+				Size:         f.Size,
+				MimeType:     f.MimeType,
+				DurationSec:  f.DurationSec,
+				Width:        f.Width,
+				Height:       f.Height,
+				Resolution:   f.Resolution,
+				QualityLabel: f.QualityLabel,
+				QualityScore: f.QualityScore,
+				Season:       f.Season,
+				Episode:      f.Episode,
+				StreamURL:    fmt.Sprintf("%s/stream/%s/%s", baseURL, tok, escaped),
+				DownloadURL:  fmt.Sprintf("%s/dl/%s/%s", baseURL, tok, escaped),
+				WatchURL:     fmt.Sprintf("%s/watch/%s/%s", baseURL, tok, escaped),
+				ThumbURL:     thumbURL,
+				CreatedAt:    f.CreatedAt,
+			})
+		}
 
-	writeJSON(w, http.StatusOK, map[string]any{
-		"title":          s.toTitleDTO(baseURL, auth.RawToken, detail.Title),
-		"files":          filesDTO,
-		"seasons":        seasonsDTO,
-		"subtitles":      subtitlesDTO,
-		"cast":           extras.Cast,
-		"trailer_url":    extras.TrailerURL,
-		"similar_titles": s.toTitleDTOs(baseURL, auth.RawToken, extras.SimilarTitles),
-		"progress":       detail.Progress,
+		subtitlesDTO := make([]catalogSubtitleDTO, 0, len(detail.Subtitles))
+		for _, sub := range detail.Subtitles {
+			tok, sErr := s.signMsgToken(sub.ChannelID, sub.MsgID, ttl)
+			if sErr != nil {
+				continue
+			}
+			escaped := url.PathEscape(sub.FileName)
+			subtitlesDTO = append(subtitlesDTO, catalogSubtitleDTO{
+				ChannelID: sub.ChannelID,
+				MsgID:     sub.MsgID,
+				Language:  sub.Language,
+				FileName:  sub.FileName,
+				Season:    sub.Season,
+				Episode:   sub.Episode,
+				StreamURL: fmt.Sprintf("%s/stream/%s/%s", baseURL, tok, escaped),
+			})
+		}
+
+		seasonsDTO := buildEpisodeSeasons(filesDTO, detail.Episodes, detail.EpisodeProgress)
+
+		// Asynchronously pre-warm Telegram FileMeta for the top playable files while user reads detail view.
+		if warmer, ok := s.metaLookup.(interface {
+			WarmInChannel(context.Context, int64, int)
+		}); ok && len(detail.Files) > 0 {
+			limit := 2
+			if len(detail.Files) < limit {
+				limit = len(detail.Files)
+			}
+			targets := append([]db.CatalogFile(nil), detail.Files[:limit]...)
+			go func() {
+				wCtx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+				defer cancel()
+				for _, f := range targets {
+					if wCtx.Err() != nil {
+						break
+					}
+					warmer.WarmInChannel(wCtx, f.ChannelID, f.MsgID)
+				}
+			}()
+		}
+
+		return map[string]any{
+			"title":          s.toTitleDTO(baseURL, auth.RawToken, detail.Title),
+			"files":          filesDTO,
+			"seasons":        seasonsDTO,
+			"subtitles":      subtitlesDTO,
+			"cast":           extras.Cast,
+			"trailer_url":    extras.TrailerURL,
+			"similar_titles": s.toTitleDTOs(baseURL, auth.RawToken, extras.SimilarTitles),
+			"progress":       detail.Progress,
+		}, http.StatusOK, nil
 	})
 }
 
@@ -685,6 +724,7 @@ func (s *Server) handleAppProgress(w http.ResponseWriter, r *http.Request, auth 
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
+	s.invalidateCatalogCache()
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
@@ -702,6 +742,7 @@ func (s *Server) handleAppDeleteProgress(w http.ResponseWriter, r *http.Request,
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
+	s.invalidateCatalogCache()
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
@@ -720,6 +761,7 @@ func (s *Server) handleAppSetWatchlist(w http.ResponseWriter, r *http.Request, a
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
+	s.invalidateCatalogCache()
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "in_my_list": add})
 }
 
@@ -930,6 +972,7 @@ func (s *Server) handleAppSync(w http.ResponseWriter, r *http.Request, _ appAuth
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
+	s.invalidateCatalogCache()
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "summary": sum})
 }
 

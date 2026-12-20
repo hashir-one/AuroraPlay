@@ -16,6 +16,7 @@
 #include "core/DownloadManager.hpp"
 #include "core/LocalFailoverProxy.hpp"
 #include "core/MusicController.hpp"
+#include "core/RealtimeSyncClient.hpp"
 #include "core/ThumbnailImageProvider.hpp"
 #include "player/AudioSpectrumAnalyzer.hpp"
 #include "player/MpvAudioPlayer.hpp"
@@ -1060,6 +1061,108 @@ void AuroraCoreTests::audioSpectrumFftAndBandIsolation() {
     QCOMPARE(liveAnalyzer.active(), false);
     QCOMPARE(liveAnalyzer.bands10().size(), 10);
     QCOMPARE(liveAnalyzer.bars36().size(), 36);
+}
+
+void AuroraCoreTests::proxyPrefetchRamHitAnd416RangeHandling() {
+    QByteArray fullBody = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+    int upstreamHitCount = 0;
+
+    QTcpServer srv;
+    QVERIFY(srv.listen(QHostAddress::LocalHost, 0));
+    connect(&srv, &QTcpServer::newConnection, &srv, [&]() {
+        QTcpSocket* s = srv.nextPendingConnection();
+        auto* buf = new QByteArray();
+        connect(s, &QTcpSocket::readyRead, s, [&, s, buf]() {
+            buf->append(s->readAll());
+            if (!buf->contains("\r\n\r\n")) return;
+            ++upstreamHitCount;
+            const QString reqStr = QString::fromUtf8(*buf);
+            delete buf;
+
+            qint64 start = 0;
+            qint64 end = fullBody.size() - 1;
+            bool hasEnd = false;
+            for (const QString& line : reqStr.split("\r\n")) {
+                if (line.startsWith(QStringLiteral("Range:"), Qt::CaseInsensitive)) {
+                    LocalFailoverProxy::parseHttpRange(line.mid(6).trimmed(), &start, &end, &hasEnd);
+                }
+            }
+            if (start >= fullBody.size()) {
+                s->write("HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */" +
+                         QByteArray::number(fullBody.size()) + "\r\nConnection: close\r\n\r\n");
+                s->disconnectFromHost();
+                return;
+            }
+            if (!hasEnd || end >= fullBody.size()) end = fullBody.size() - 1;
+            const QByteArray chunk = fullBody.mid(static_cast<int>(start), static_cast<int>(end - start + 1));
+            QByteArray hdr = "HTTP/1.1 206 Partial Content\r\nAccept-Ranges: bytes\r\nContent-Type: video/mp4\r\n";
+            hdr += "Content-Range: bytes " + QByteArray::number(start) + "-" + QByteArray::number(end) + "/" +
+                   QByteArray::number(fullBody.size()) + "\r\n";
+            hdr += "Content-Length: " + QByteArray::number(chunk.size()) + "\r\nConnection: close\r\n\r\n";
+            s->write(hdr + chunk);
+            s->disconnectFromHost();
+        });
+        connect(s, &QTcpSocket::disconnected, s, &QObject::deleteLater);
+    });
+
+    LocalFailoverProxy proxy;
+    QVERIFY(proxy.start());
+    const QString mirrorRoot = QStringLiteral("http://127.0.0.1:%1").arg(srv.serverPort());
+    proxy.setMirrorNodes({mirrorRoot}, {}, {});
+    const QString proxyUrl = proxy.registerStream(mirrorRoot + QStringLiteral("/stream/99?token=t"), {}, QStringLiteral("clip.mp4"));
+
+    // 1. Pre-warm bytes [0, ...) into LocalFailoverProxy RAM cache
+    proxy.prefetchStream(proxyUrl, 65536);
+    QTRY_COMPARE_WITH_TIMEOUT(upstreamHitCount, 1, 3000);
+    QTest::qWait(50);
+
+    // 2. Request sub-range [4, 15] -> must serve 206 from RAM with zero additional upstream fetches
+    QTcpSocket client1;
+    client1.connectToHost(QHostAddress::LocalHost, static_cast<quint16>(proxy.port()));
+    QVERIFY(client1.waitForConnected(2000));
+    const QByteArray path1 = QUrl(proxyUrl).path(QUrl::FullyEncoded).toUtf8();
+    client1.write("GET " + path1 + " HTTP/1.1\r\nHost: 127.0.0.1\r\nRange: bytes=4-15\r\nConnection: close\r\n\r\n");
+    QTRY_VERIFY_WITH_TIMEOUT(client1.state() == QAbstractSocket::UnconnectedState, 3000);
+    const QByteArray raw1 = client1.readAll();
+    QVERIFY(raw1.startsWith("HTTP/1.1 206 Partial Content"));
+    QCOMPARE(raw1.mid(raw1.indexOf("\r\n\r\n") + 4), fullBody.mid(4, 12));
+    QCOMPARE(upstreamHitCount, 1);
+
+    // 3. Request past EOF -> must return 416 Range Not Satisfiable (not 502)
+    QTcpSocket client2;
+    client2.connectToHost(QHostAddress::LocalHost, static_cast<quint16>(proxy.port()));
+    QVERIFY(client2.waitForConnected(2000));
+    client2.write("GET " + path1 + " HTTP/1.1\r\nHost: 127.0.0.1\r\nRange: bytes=9999-\r\nConnection: close\r\n\r\n");
+    QTRY_VERIFY_WITH_TIMEOUT(client2.state() == QAbstractSocket::UnconnectedState, 3000);
+    const QByteArray raw2 = client2.readAll();
+    QVERIFY(raw2.startsWith("HTTP/1.1 416 Range Not Satisfiable"));
+}
+
+void AuroraCoreTests::realtimeSseParserAndTrackPrefsAndHandoff() {
+    // 1. SSE multi-frame & CRLF framing
+    QByteArray sseBuf =
+        "event: state\r\ndata: {\"type\":\"state\",\"room\":{\"code\":\"ABC123\"}}\r\n\r\n"
+        ": keepalive\r\n\r\n"
+        "event: chat\ndata: {\"type\":\"chat\",\"message\":\"hi\"}\n";
+    const QList<QByteArray> firstPass = RealtimeSyncClient::extractSsePayloads(&sseBuf);
+    QCOMPARE(firstPass.size(), 1);
+    QVERIFY(firstPass.first().contains("ABC123"));
+    sseBuf.append("\n");
+    const QList<QByteArray> secondPass = RealtimeSyncClient::extractSsePayloads(&sseBuf);
+    QCOMPARE(secondPass.size(), 1);
+    QVERIFY(secondPass.first().contains("\"chat\""));
+
+    // 2. AppConfigStore persists audio & subtitle track language preferences
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    {
+        AppConfigStore cfg(tmp.path());
+        cfg.setPrefAudioLang(QStringLiteral("JA"));
+        cfg.setPrefSubtitleLang(QStringLiteral("EN"));
+    }
+    AppConfigStore reloaded(tmp.path());
+    QCOMPARE(reloaded.prefAudioLang(), QStringLiteral("ja"));
+    QCOMPARE(reloaded.prefSubtitleLang(), QStringLiteral("en"));
 }
 
 QTEST_MAIN(AuroraCoreTests)

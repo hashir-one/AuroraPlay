@@ -866,6 +866,27 @@
     }
     ::-webkit-scrollbar { width: 6px; height: 6px; }
     ::-webkit-scrollbar-thumb { background: rgba(212, 175, 55, 0.32); border-radius: 999px; }
+    .party-bar {
+      display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
+      padding: 10px 14px; border-top: 1px solid rgba(212, 175, 55, 0.16);
+      background: rgba(14, 14, 20, 0.94); color: #ece6da; font-size: 0.78rem;
+    }
+    .party-chip {
+      display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px;
+      border-radius: 999px; background: rgba(212, 175, 55, 0.16);
+      border: 1px solid rgba(212, 175, 55, 0.38); color: #f6df8a; font-weight: 700;
+    }
+    .party-input {
+      background: rgba(255, 255, 255, 0.06); border: 1px solid rgba(212, 175, 55, 0.28);
+      color: #f4ebd0; border-radius: 8px; padding: 6px 10px; font-size: 0.78rem; outline: none;
+      min-width: 110px;
+    }
+    .party-chat-feed {
+      width: 100%; max-height: 110px; overflow-y: auto; display: flex; flex-direction: column;
+      gap: 4px; margin-top: 6px; padding-top: 6px; border-top: 1px solid rgba(255,255,255,0.08);
+    }
+    .party-chat-line { font-size: 0.75rem; color: #dcd4c2; }
+    .party-chat-line b { color: #f3d37a; }
   </style>
 </head>
 <body>
@@ -917,6 +938,16 @@
     </div>
 
     __MEDIA_BLOCK__
+    <section class="party-bar hidden" id="watchPartyPanel" aria-label="Watch Party Sync">
+      <button type="button" class="mini-btn" id="wpCreateBtn">Create Watch Party</button>
+      <input type="text" class="party-input" id="wpCodeInput" placeholder="Room code (e.g. A7K9P2)" maxlength="12" aria-label="Watch Party room code">
+      <button type="button" class="mini-btn" id="wpJoinBtn">Join Room</button>
+      <span class="party-chip hidden" id="wpStatusChip">Synced • 1 viewer</span>
+      <button type="button" class="mini-btn hidden" id="wpCopyInviteBtn">Copy Invite Link</button>
+      <button type="button" class="mini-btn hidden" id="wpLeaveBtn">Leave</button>
+      <input type="text" class="party-input hidden" id="wpChatInput" placeholder="Chat with room & press Enter..." maxlength="240" style="flex:1 1 200px;">
+      <div class="party-chat-feed hidden" id="wpChatFeed"></div>
+    </section>
 
     <div class="__DECK_CLASS__">
       <section class="deck-card">
@@ -1018,6 +1049,7 @@
       const m3uEndpointURL = __JS_M3U_URL__;
       const apkURL = __JS_APK_URL__;
       const fileName = __JS_FILENAME__;
+      const watchToken = (typeof __JS_WATCH_TOKEN__ === 'string' ? __JS_WATCH_TOKEN__ : '') || '';
       const isMKV = /\.(mkv|avi|ts|flv)$/i.test(fileName);
       const codecNote = document.getElementById('codecNote');
       const showCodecTip = () => {
@@ -1412,6 +1444,203 @@
         blockContextMenu(document.getElementById('audioCard'));
         if (plyrInstance && plyrInstance.elements && plyrInstance.elements.container) {
           blockContextMenu(plyrInstance.elements.container);
+        }
+
+        // Watch Party toggle + real-time WebSocket / SSE sync controller
+        const quickControls = document.querySelector('.quick-controls');
+        const wpPanel = document.getElementById('watchPartyPanel');
+        if (wpPanel) {
+          if (quickControls && !document.getElementById('watchPartyToggleBtn')) {
+            const tog = document.createElement('button');
+            tog.type = 'button';
+            tog.className = 'mini-btn';
+            tog.id = 'watchPartyToggleBtn';
+            tog.textContent = 'Watch Party';
+            quickControls.appendChild(tog);
+            tog.addEventListener('click', () => wpPanel.classList.toggle('hidden'));
+          } else {
+            wpPanel.classList.remove('hidden');
+          }
+
+          const wpCreateBtn = document.getElementById('wpCreateBtn');
+          const wpJoinBtn = document.getElementById('wpJoinBtn');
+          const wpCodeInput = document.getElementById('wpCodeInput');
+          const wpStatusChip = document.getElementById('wpStatusChip');
+          const wpCopyInviteBtn = document.getElementById('wpCopyInviteBtn');
+          const wpLeaveBtn = document.getElementById('wpLeaveBtn');
+          const wpChatInput = document.getElementById('wpChatInput');
+          const wpChatFeed = document.getElementById('wpChatFeed');
+
+          const clientId = 'web-' + Math.random().toString(36).slice(2, 9);
+          const myName = 'Web Viewer';
+          let activeCode = '';
+          let wpWS = null;
+          let wpSSE = null;
+          let applyingRemote = false;
+
+          const setPartyActiveUI = (on, code, members) => {
+            activeCode = on ? code : '';
+            if (wpStatusChip) {
+              wpStatusChip.classList.toggle('hidden', !on);
+              if (on) wpStatusChip.textContent = `${code} • ${Math.max(1, members || 1)} viewers`;
+            }
+            if (wpCopyInviteBtn) wpCopyInviteBtn.classList.toggle('hidden', !on);
+            if (wpLeaveBtn) wpLeaveBtn.classList.toggle('hidden', !on);
+            if (wpChatInput) wpChatInput.classList.toggle('hidden', !on);
+            if (wpChatFeed) wpChatFeed.classList.toggle('hidden', !on);
+            if (wpCreateBtn) wpCreateBtn.classList.toggle('hidden', on);
+          };
+
+          const appendChat = (sender, text) => {
+            if (!wpChatFeed || !text) return;
+            const row = document.createElement('div');
+            row.className = 'party-chat-line';
+            const b = document.createElement('b');
+            b.textContent = `${sender}: `;
+            row.appendChild(b);
+            row.appendChild(document.createTextNode(text));
+            wpChatFeed.appendChild(row);
+            wpChatFeed.scrollTop = wpChatFeed.scrollHeight;
+          };
+
+          const handlePartyEvent = (ev) => {
+            if (!ev || !ev.room) return;
+            setPartyActiveUI(true, ev.room.code, ev.room.member_count);
+            if ((ev.type === 'chat' || ev.type === 'react') && ev.message) {
+              appendChat(ev.sender_name || 'Guest', ev.message);
+              return;
+            }
+            if (ev.sender_client_id && ev.sender_client_id === clientId) return;
+            if (ev.type === 'state') {
+              applyingRemote = true;
+              const targetSec = (ev.room.position_ms || 0) / 1000;
+              if (Math.abs((mediaEl.currentTime || 0) - targetSec) > 1.2) {
+                try { mediaEl.currentTime = targetSec; } catch (_) {}
+              }
+              if (ev.room.speed && Math.abs((mediaEl.playbackRate || 1) - ev.room.speed) > 0.05) {
+                mediaEl.playbackRate = ev.room.speed;
+              }
+              if (ev.room.playing && mediaEl.paused) {
+                const p = mediaEl.play();
+                if (p && p.catch) p.catch(() => {});
+              } else if (!ev.room.playing && !mediaEl.paused) {
+                mediaEl.pause();
+              }
+              setTimeout(() => { applyingRemote = false; }, 350);
+            }
+          };
+
+          const sendPartyAction = (action, extra) => {
+            if (!activeCode) return;
+            const payload = Object.assign({
+              client_id: clientId,
+              sender_name: myName,
+              action,
+              position_ms: Math.round((mediaEl.currentTime || 0) * 1000),
+              speed: mediaEl.playbackRate || 1,
+              watch_token: watchToken,
+            }, extra || {});
+            if (wpWS && wpWS.readyState === WebSocket.OPEN) {
+              wpWS.send(JSON.stringify(payload));
+              return;
+            }
+            fetch(`/api/app/party/${encodeURIComponent(activeCode)}/control`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(payload),
+            }).catch(() => {});
+          };
+
+          const disconnectParty = () => {
+            if (wpWS) { try { wpWS.close(); } catch (_) {} wpWS = null; }
+            if (wpSSE) { try { wpSSE.close(); } catch (_) {} wpSSE = null; }
+            setPartyActiveUI(false, '', 0);
+          };
+
+          const connectRoom = (code) => {
+            disconnectParty();
+            const clean = String(code || '').trim().toUpperCase();
+            if (!clean) return;
+            wpPanel.classList.remove('hidden');
+            if (wpCodeInput) wpCodeInput.value = clean;
+            const q = `?client_id=${encodeURIComponent(clientId)}&name=${encodeURIComponent(myName)}&watch_token=${encodeURIComponent(watchToken)}`;
+            const wsProto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+            let wsConnected = false;
+            try {
+              wpWS = new WebSocket(`${wsProto}//${location.host}/api/app/party/${encodeURIComponent(clean)}/ws${q}`);
+              wpWS.onopen = () => { wsConnected = true; };
+              wpWS.onmessage = (m) => { try { handlePartyEvent(JSON.parse(m.data)); } catch (_) {} };
+              wpWS.onerror = () => {
+                if (!wsConnected && typeof EventSource !== 'undefined') {
+                  wpSSE = new EventSource(`/api/app/party/${encodeURIComponent(clean)}/events${q}`);
+                  wpSSE.addEventListener('state', (e) => { try { handlePartyEvent(JSON.parse(e.data)); } catch (_) {} });
+                  wpSSE.addEventListener('chat', (e) => { try { handlePartyEvent(JSON.parse(e.data)); } catch (_) {} });
+                  wpSSE.addEventListener('presence', (e) => { try { handlePartyEvent(JSON.parse(e.data)); } catch (_) {} });
+                }
+              };
+            } catch (_) {}
+          };
+
+          if (wpCreateBtn) {
+            wpCreateBtn.addEventListener('click', async () => {
+              try {
+                const res = await fetch('/api/app/party/rooms', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({
+                    title: fileName,
+                    stream_url: activeStreamURL,
+                    media_type: mediaEl.tagName.toLowerCase(),
+                    client_id: clientId,
+                    position_ms: Math.round((mediaEl.currentTime || 0) * 1000),
+                    playing: !mediaEl.paused,
+                    watch_token: watchToken,
+                  }),
+                });
+                const data = await res.json();
+                if (data && data.room && data.room.code) {
+                  connectRoom(data.room.code);
+                  showToast(`Watch Party ${data.room.code} ready`);
+                } else {
+                  showToast('Unable to start Watch Party');
+                }
+              } catch (_) {
+                showToast('Watch Party connection error');
+              }
+            });
+          }
+
+          if (wpJoinBtn && wpCodeInput) {
+            wpJoinBtn.addEventListener('click', () => connectRoom(wpCodeInput.value));
+          }
+          if (wpLeaveBtn) {
+            wpLeaveBtn.addEventListener('click', disconnectParty);
+          }
+          if (wpCopyInviteBtn) {
+            wpCopyInviteBtn.addEventListener('click', () => {
+              const u = new URL(location.href);
+              u.searchParams.set('party', activeCode);
+              copyText(u.toString(), `Copied invite link (${activeCode})`);
+            });
+          }
+          if (wpChatInput) {
+            wpChatInput.addEventListener('keydown', (e) => {
+              if (e.key === 'Enter' && wpChatInput.value.trim()) {
+                e.preventDefault();
+                const txt = wpChatInput.value.trim();
+                wpChatInput.value = '';
+                sendPartyAction('chat', { message: txt });
+              }
+            });
+          }
+
+          mediaEl.addEventListener('play', () => { if (!applyingRemote && activeCode) sendPartyAction('play'); });
+          mediaEl.addEventListener('pause', () => { if (!applyingRemote && activeCode) sendPartyAction('pause'); });
+          mediaEl.addEventListener('seeked', () => { if (!applyingRemote && activeCode) sendPartyAction('seek', { playing: !mediaEl.paused }); });
+          mediaEl.addEventListener('ratechange', () => { if (!applyingRemote && activeCode) sendPartyAction('speed', { speed: mediaEl.playbackRate }); });
+
+          const urlParty = new URLSearchParams(location.search).get('party');
+          if (urlParty) connectRoom(urlParty);
         }
       });
     })();

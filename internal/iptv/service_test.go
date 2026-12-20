@@ -22,6 +22,9 @@ type memIPTVStore struct {
 	countries []db.IPTVCountryFacet
 	channels  []db.IPTVChannelRecord
 	streams   []db.IPTVStreamRecord
+	programs  []db.IPTVProgramDTO
+	targets   []db.IPTVStreamProbeTarget
+	probedRes []db.IPTVStreamProbeResult
 }
 
 func (m *memIPTVStore) ReplaceIPTVSnapshot(_ context.Context, ts time.Time, cats []db.IPTVCategoryFacet, countries []db.IPTVCountryFacet, channels []db.IPTVChannelRecord, streams []db.IPTVStreamRecord) error {
@@ -65,6 +68,38 @@ func (m *memIPTVStore) QueryIPTVChannels(_ context.Context, _ string, _ db.IPTVQ
 }
 
 func (m *memIPTVStore) SetIPTVFavorite(_ context.Context, _, _ string, _ bool) error {
+	return nil
+}
+
+func (m *memIPTVStore) ReplaceIPTVEPGPrograms(_ context.Context, _ time.Time, programs []db.IPTVProgramDTO) error {
+	m.mu.Lock()
+	m.programs = append([]db.IPTVProgramDTO(nil), programs...)
+	m.mu.Unlock()
+	return nil
+}
+
+func (m *memIPTVStore) GetIPTVChannelEPG(_ context.Context, channelID string, from, to time.Time) ([]db.IPTVProgramDTO, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []db.IPTVProgramDTO
+	for _, p := range m.programs {
+		if p.ChannelID == channelID && p.EndAt.After(from) && p.StartAt.Before(to) {
+			out = append(out, p)
+		}
+	}
+	return out, nil
+}
+
+func (m *memIPTVStore) ListStaleIPTVStreamsForProbe(_ context.Context, _ int, _ time.Duration) ([]db.IPTVStreamProbeTarget, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]db.IPTVStreamProbeTarget(nil), m.targets...), nil
+}
+
+func (m *memIPTVStore) RecordIPTVStreamProbes(_ context.Context, results []db.IPTVStreamProbeResult) error {
+	m.mu.Lock()
+	m.probedRes = append([]db.IPTVStreamProbeResult(nil), results...)
+	m.mu.Unlock()
 	return nil
 }
 
@@ -188,5 +223,69 @@ func TestIPTVSyncFilteringRankingAndCustomM3U(t *testing.T) {
 	}
 	if newsStreams[2].URL != "http://cdn.example.com/geo.m3u8" {
 		t.Fatalf("expected geo-blocked stream ranked last, got %+v", newsStreams[2])
+	}
+}
+
+func TestIPTVXMLTVEPGAndDeadStreamSweeper(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Minute)
+	startPast := now.Add(-15 * time.Minute).Format("20060102150405 -0000")
+	stopPast := now.Add(45 * time.Minute).Format("20060102150405 -0000")
+	startNext := now.Add(45 * time.Minute).Format("20060102150405 -0000")
+	stopNext := now.Add(105 * time.Minute).Format("20060102150405 -0000")
+
+	var mux http.ServeMux
+	mux.HandleFunc("/epg.xml", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/xml")
+		_, _ = w.Write([]byte(`<?xml version="1.0" encoding="UTF-8"?>
+<tv>
+  <programme start="` + startPast + `" stop="` + stopPast + `" channel="NewsOne.in@HD">
+    <title>Evening News</title>
+    <desc>Live coverage</desc>
+    <category>News</category>
+  </programme>
+  <programme start="` + startNext + `" stop="` + stopNext + `" channel="NewsOne.in">
+    <title>Late Documentary</title>
+    <desc>Science special</desc>
+  </programme>
+  <programme start="20200101000000 +0000" stop="20200101010000 +0000" channel="NewsOne.in">
+    <title>Expired Old Show</title>
+  </programme>
+</tv>`))
+	})
+	mux.HandleFunc("/live.m3u8", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
+		_, _ = w.Write([]byte("#EXTM3U\n#EXT-X-VERSION:3\n"))
+	})
+	mux.HandleFunc("/dead.m3u8", func(w http.ResponseWriter, _ *http.Request) {
+		http.NotFound(w, nil)
+	})
+	ts := httptest.NewServer(&mux)
+	defer ts.Close()
+
+	cfg := &config.Config{
+		EnableLiveTV: true,
+		IPTVEPGURL:   ts.URL + "/epg.xml",
+	}
+	store := &memIPTVStore{
+		targets: []db.IPTVStreamProbeTarget{
+			{ID: 1, ChannelID: "NewsOne.in", URL: ts.URL + "/live.m3u8"},
+			{ID: 2, ChannelID: "NewsOne.in", URL: ts.URL + "/dead.m3u8"},
+		},
+	}
+	svc := NewService(cfg, zap.NewNop(), store)
+	svc.SetAllowLoopbackProbesForTest(true)
+
+	count, err := svc.SyncEPGNow(context.Background())
+	if err != nil || count != 2 {
+		t.Fatalf("expected 2 active EPG programs imported (skipping expired), got count=%d err=%v", count, err)
+	}
+	epgList, err := svc.GetChannelEPG(context.Background(), "NewsOne.in", now.Add(-time.Hour), now.Add(3*time.Hour))
+	if err != nil || len(epgList) != 2 || epgList[0].Title != "Evening News" || epgList[1].Title != "Late Documentary" {
+		t.Fatalf("unexpected EPG results: %+v err=%v", epgList, err)
+	}
+
+	probed, alive, dead, pErr := svc.ProbeStaleStreams(context.Background(), 10)
+	if pErr != nil || probed != 2 || alive != 1 || dead != 1 {
+		t.Fatalf("expected probed=2 alive=1 dead=1, got probed=%d alive=%d dead=%d err=%v", probed, alive, dead, pErr)
 	}
 }

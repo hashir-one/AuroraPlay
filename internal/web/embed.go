@@ -849,6 +849,7 @@ type WatchViewData struct {
 	DesktopVersion     string
 	TelegramBotURL     string
 	BotUsername        string
+	WatchToken         string
 	IsVideo            bool
 	IsAudio            bool
 	IsImage            bool
@@ -939,6 +940,7 @@ func RenderWatchHTML(d WatchViewData) string {
 	jsM3U, _ := json.Marshal(strings.TrimSpace(d.M3UURL))
 	jsAPK, _ := json.Marshal(strings.TrimSpace(d.APKDownloadURL))
 	jsFile, _ := json.Marshal(d.FileName)
+	jsWatchTok, _ := json.Marshal(strings.TrimSpace(d.WatchToken))
 	backSearch := strings.TrimSpace(d.BackSearchURL)
 	if backSearch == "" {
 		backSearch = "/"
@@ -994,6 +996,7 @@ func RenderWatchHTML(d WatchViewData) string {
 		"__JS_M3U_URL__", string(jsM3U),
 		"__JS_APK_URL__", string(jsAPK),
 		"__JS_FILENAME__", string(jsFile),
+		"__JS_WATCH_TOKEN__", string(jsWatchTok),
 	)
 	return replacer.Replace(watchTemplateHTML)
 }

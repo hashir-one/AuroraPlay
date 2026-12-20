@@ -706,3 +706,37 @@ func TestNodePoolStandbyZeroRequestsUntil85Pct(t *testing.T) {
 	}
 }
 
+func TestHybridWorkerStandbyClassification(t *testing.T) {
+	standbyHybrid := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"status":"standby","standby":true,"ready":false,"mode":"worker","bot_total":0,"bot_ready":0}`))
+	}))
+	defer standbyHybrid.Close()
+
+	np := NewElasticNodePool(nil, nil, []string{standbyHybrid.URL}, nil, true, 15*time.Second, 75, 85)
+	np.ProbeAll(context.Background())
+	statuses := np.Statuses()
+	if len(statuses) != 1 {
+		t.Fatalf("expected 1 node status, got %d", len(statuses))
+	}
+	if !statuses[0].Standby || statuses[0].Healthy || statuses[0].Error != "" || statuses[0].ElasticState != "standby" {
+		t.Fatalf("expected hybrid standby node cleanly classified (standby=true, healthy=false, error=\"\", elastic_state=standby), got %+v", statuses[0])
+	}
+
+	// Verify HeartbeatPayload push preserves Standby flag cleanly too.
+	accepted := np.ApplyHeartbeat(HeartbeatPayload{
+		URL:      standbyHybrid.URL,
+		Ready:    false,
+		Standby:  true,
+		Mode:     "worker",
+		BotTotal: 0,
+	})
+	if !accepted {
+		t.Fatalf("expected ApplyHeartbeat to accept standby payload")
+	}
+	statuses = np.Statuses()
+	if !statuses[0].Standby || statuses[0].ElasticState != "standby" || statuses[0].Error != "" {
+		t.Fatalf("expected push heartbeat standby preserved, got %+v", statuses[0])
+	}
+}
+

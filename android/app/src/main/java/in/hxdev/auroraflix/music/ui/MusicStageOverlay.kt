@@ -42,6 +42,7 @@ import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
@@ -133,6 +134,7 @@ fun MusicStageOverlay(
     controller: MusicPlaybackController,
     onOpenAlbum: (String) -> Unit,
     onOpenArtist: (String) -> Unit,
+    onHandoffSong: ((SongDto, Long) -> Unit)? = null,
 ) {
     val song = uiState.currentTrack
     val visible = uiState.expandedStage && song != null
@@ -251,11 +253,19 @@ fun MusicStageOverlay(
                             )
                         }
 
-                        // Web Header Right Circles: Taste Radio + Offline Vault (cleanly separated!)
+                        // Web Header Right Circles: Taste Radio + Offline Vault + Cross-Device Handoff
                         Row(
                             modifier = Modifier.align(Alignment.CenterEnd),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
+                            if (onHandoffSong != null) {
+                                AuroraGlassCircleButton(
+                                    onClick = { onHandoffSong(song, uiState.positionMs) },
+                                    size = 38.dp,
+                                ) {
+                                    Icon(Icons.Rounded.Devices, contentDescription = "Continue on Another Device", tint = GoldBright, modifier = Modifier.size(18.dp))
+                                }
+                            }
                             AuroraGlassCircleButton(
                                 onClick = { controller.startRadioFromSong(song) },
                                 size = 38.dp,

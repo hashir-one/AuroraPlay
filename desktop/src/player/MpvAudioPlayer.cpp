@@ -29,6 +29,18 @@ void onMpvAudioWakeup(void* ctx) {
 MpvAudioPlayer::MpvAudioPlayer(QObject* parent)
     : QObject(parent),
       m_alive(std::make_shared<std::atomic<bool>>(true)) {
+    m_fadeTimer.setInterval(18);
+    connect(&m_fadeTimer, &QTimer::timeout, this, [this]() {
+        m_fadeGain = qMin(1.0, m_fadeGain + 0.14);
+        if (m_mpv) {
+            double effectiveVol = qBound(0.0, m_volume * m_fadeGain, 150.0);
+            m_api.set_property_async(m_mpv, 0, "volume", MPV_FORMAT_DOUBLE, &effectiveVol);
+        }
+        if (m_fadeGain >= 0.999) {
+            m_fadeGain = 1.0;
+            m_fadeTimer.stop();
+        }
+    });
 }
 
 MpvAudioPlayer::~MpvAudioPlayer() {
@@ -126,7 +138,9 @@ bool MpvAudioPlayer::ensureEngine() {
     m_api.set_option_string(raw, "osc", "no");
     m_api.set_option_string(raw, "osd-level", "0");
     m_api.set_option_string(raw, "cache", "yes");
-    m_api.set_option_string(raw, "cache-secs", "30");
+    m_api.set_option_string(raw, "cache-secs", "35");
+    m_api.set_option_string(raw, "demuxer-readahead-secs", "20");
+    m_api.set_option_string(raw, "gapless-audio", "yes");
     m_api.set_option_string(raw, "demuxer-max-bytes", "16777216");
     m_api.set_option_string(raw, "demuxer-max-back-bytes", "4194304");
     m_api.set_option_string(raw, "network-timeout", "15");
@@ -183,7 +197,14 @@ void MpvAudioPlayer::loadAndPlay(const QString& url, double startPositionSec, bo
     emit pausedChanged();
     int pauseFlag = startPaused ? 1 : 0;
     m_api.set_property_async(m_mpv, 0, "pause", MPV_FORMAT_FLAG, &pauseFlag);
-    m_api.set_property_async(m_mpv, 0, "volume", MPV_FORMAT_DOUBLE, &m_volume);
+    m_fadeGain = startPaused ? 1.0 : 0.28;
+    double initialVol = qBound(0.0, m_volume * m_fadeGain, 150.0);
+    m_api.set_property_async(m_mpv, 0, "volume", MPV_FORMAT_DOUBLE, &initialVol);
+    if (!startPaused) {
+        m_fadeTimer.start();
+    } else {
+        m_fadeTimer.stop();
+    }
     m_api.set_property_async(m_mpv, 0, "speed", MPV_FORMAT_DOUBLE, &m_speed);
     applyEqualizerProperty();
 
@@ -252,7 +273,8 @@ void MpvAudioPlayer::setVolume(double vol) {
         emit volumeChanged();
     }
     if (m_mpv) {
-        m_api.set_property_async(m_mpv, 0, "volume", MPV_FORMAT_DOUBLE, &m_volume);
+        double effectiveVol = qBound(0.0, m_volume * m_fadeGain, 150.0);
+        m_api.set_property_async(m_mpv, 0, "volume", MPV_FORMAT_DOUBLE, &effectiveVol);
     }
 }
 

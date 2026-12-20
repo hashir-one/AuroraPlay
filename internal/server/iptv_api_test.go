@@ -95,6 +95,17 @@ func (f *fakeIPTVProvider) SyncNow(_ context.Context) (db.IPTVSyncStatus, error)
 
 func (f *fakeIPTVProvider) IsSyncing() bool { return false }
 func (f *fakeIPTVProvider) WakeScheduler()  {}
+func (f *fakeIPTVProvider) GetChannelEPG(_ context.Context, channelID string, _, _ time.Time) ([]db.IPTVProgramDTO, error) {
+	now := time.Now().UTC()
+	return []db.IPTVProgramDTO{
+		{ChannelID: channelID, Title: "Now Show", StartAt: now.Add(-15 * time.Minute), EndAt: now.Add(45 * time.Minute)},
+		{ChannelID: channelID, Title: "Next Show", StartAt: now.Add(45 * time.Minute), EndAt: now.Add(90 * time.Minute)},
+	}, nil
+}
+func (f *fakeIPTVProvider) SyncEPGNow(_ context.Context) (int, error) { return 2, nil }
+func (f *fakeIPTVProvider) ProbeStaleStreams(_ context.Context, _ int) (int, int, int, error) {
+	return 2, 1, 1, nil
+}
 
 func TestAppAndAdminLiveTVEndpoints(t *testing.T) {
 	cfg := &config.Config{
@@ -234,5 +245,27 @@ func TestAppAndAdminLiveTVEndpoints(t *testing.T) {
 	_ = syncResp.Body.Close()
 	if fakeLive.synced != 1 {
 		t.Fatalf("expected SyncNow invoked once, got %d", fakeLive.synced)
+	}
+
+	// 5. Re-enable Live TV and verify EPG schedule endpoint returns now_showing + up_next cleanly.
+	enabled := true
+	_, _ = cfg.ApplyRuntimePatch(config.RuntimePatch{EnableLiveTV: &enabled})
+	epgReq, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/app/live/epg/Cartoon.in", nil)
+	epgReq.Header.Set("Authorization", "Bearer "+appTok)
+	epgResp, err := http.DefaultClient.Do(epgReq)
+	if err != nil || epgResp.StatusCode != http.StatusOK {
+		t.Fatalf("EPG GET failed: %v", err)
+	}
+	var epgBody struct {
+		NowShowing *db.IPTVProgramDTO  `json:"now_showing"`
+		UpNext     *db.IPTVProgramDTO  `json:"up_next"`
+		Programs   []db.IPTVProgramDTO `json:"programs"`
+	}
+	if dErr := json.NewDecoder(epgResp.Body).Decode(&epgBody); dErr != nil {
+		t.Fatal(dErr)
+	}
+	_ = epgResp.Body.Close()
+	if epgBody.NowShowing == nil || epgBody.NowShowing.Title != "Now Show" || epgBody.UpNext == nil || epgBody.UpNext.Title != "Next Show" || len(epgBody.Programs) != 2 {
+		t.Fatalf("unexpected EPG payload: %+v", epgBody)
 	}
 }

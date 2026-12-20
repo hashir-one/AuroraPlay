@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(AuroraPlayDesktop VERSION 1.2.0 LANGUAGES CXX)
+project(AuroraPlayDesktop VERSION 1.3.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -55,6 +55,8 @@ add_library(auroraplay_core STATIC
     src/player/AudioSpectrumAnalyzer.cpp
     src/core/MusicController.hpp
     src/core/MusicController.cpp
+    src/core/RealtimeSyncClient.hpp
+    src/core/RealtimeSyncClient.cpp
     src/core/AppController.hpp
     src/core/AppController.cpp
 )

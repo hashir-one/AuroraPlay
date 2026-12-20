@@ -19,6 +19,7 @@ public:
     Q_INVOKABLE void applyThemeChrome(bool dark);
     Q_INVOKABLE void startSystemDrag();
     Q_INVOKABLE void toggleMaximizeRestore();
+    Q_INVOKABLE void setAlwaysOnTop(bool topMost);
     Q_INVOKABLE void releaseGpuResources();
 
     int titleBarHeight() const { return m_titleBarHeight; }

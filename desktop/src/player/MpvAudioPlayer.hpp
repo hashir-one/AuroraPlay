@@ -3,6 +3,7 @@
 #include <QList>
 #include <QObject>
 #include <QString>
+#include <QTimer>
 #include <atomic>
 #include <memory>
 
@@ -76,10 +77,12 @@ private:
     double m_position = 0.0;
     double m_duration = 0.0;
     double m_volume = 100.0;
+    double m_fadeGain = 1.0;
     double m_speed = 1.0;
     double m_pendingStartSeekSec = 0.0;
     bool m_eqEnabled = false;
     bool m_deepBassMode = false;
     QList<double> m_eqGains = QList<double>(10, 0.0);
     QString m_engineError;
+    QTimer m_fadeTimer;
 };

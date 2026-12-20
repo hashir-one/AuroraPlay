@@ -75,6 +75,20 @@ func (a streamerAdapter) TransferTelemetry() stream.TransferTelemetry {
 	return stream.TransferTelemetry{}
 }
 
+func (a streamerAdapter) CacheByteStats() (int64, int64, int64, int64) {
+	if a.s != nil {
+		return a.s.CacheByteStats()
+	}
+	return 0, 0, 0, 0
+}
+
+func (a streamerAdapter) CacheStats() (int, int, int64, int64) {
+	if a.s != nil {
+		return a.s.CacheStats()
+	}
+	return 0, 0, 0, 0
+}
+
 // Server serves health endpoints and high-speed RFC 9110 Range download/stream endpoints.
 type Server struct {
 	cfg        *config.Config
@@ -105,6 +119,8 @@ type Server struct {
 	cdGitHubBaseURL string
 	cdHTTPClient    *http.Client
 	cdSysInspectFn  func(ctx context.Context, cfg *config.Config) (cdTimerStatus, string, bool)
+	cdTimerSyncFn   func(ctx context.Context, enabled bool)
+	monitor         *healthMonitorState
 
 	httpServer *http.Server
 	startedAt  time.Time
@@ -118,12 +134,16 @@ type Server struct {
 	onboardStore       OnboardingStore
 	promoter           PromoterClient
 	provisioner        VPSProvisionerClient
-	iptv               IPTVProvider
-	music              *music.Service
-	musicMux           *http.ServeMux
-	musicSPA           http.Handler
-	bytesServed        atomic.Int64
-	totalRequests   atomic.Int64
+	iptv         IPTVProvider
+	music        *music.Service
+	musicMux     *http.ServeMux
+	musicSPA     http.Handler
+	catalogCache *etagCacheBucket
+	liveCache    *etagCacheBucket
+	party        *partyHub
+	handoff      *handoffHub
+	bytesServed  atomic.Int64
+	totalRequests atomic.Int64
 
 	ipMu      sync.Mutex
 	ipStreams map[string]int
@@ -157,16 +177,22 @@ func NewServerWithStreamer(
 		metaLookup: metaLookup,
 		streamer:   streamer,
 		readyFn:    readyFn,
-		loginLim:   newLoginLimiter(),
-		publicLim:  newIPWindowLimiter(60, time.Minute),
-		startedAt:  time.Now(),
-		ipStreams:  make(map[string]int),
+		loginLim:     newLoginLimiter(),
+		publicLim:    newIPWindowLimiter(60, time.Minute),
+		catalogCache: newETagCacheBucket(256),
+		liveCache:    newETagCacheBucket(256),
+		party:        newPartyHub(),
+		handoff:      newHandoffHub(),
+		monitor:      newHealthMonitorState(),
+		startedAt:    time.Now(),
+		ipStreams:    make(map[string]int),
 	}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /", s.handleRoot)
 	mux.HandleFunc("GET /health", s.handleHealth)
 	mux.HandleFunc("GET /healthz", s.handleHealth)
+	mux.HandleFunc("GET /metrics", s.handleMetrics)
 	mux.HandleFunc("GET /dl/{token}", s.handleDownload("attachment"))
 	mux.HandleFunc("GET /dl/{token}/{filename}", s.handleDownload("attachment"))
 	mux.HandleFunc("GET /stream/{token}", s.handleDownload("inline"))
@@ -251,6 +277,8 @@ func NewServerWithStreamer(
 	adminMux.HandleFunc("POST /api/app-users/{username}/toggle", s.requireAdmin(s.handleAdminToggleAppUser))
 	adminMux.HandleFunc("GET /api/live/status", s.requireAdmin(s.handleAdminLiveStatus))
 	adminMux.HandleFunc("POST /api/live/sync", s.requireAdmin(s.handleAdminLiveSync))
+	adminMux.HandleFunc("POST /api/live/epg-sync", s.requireAdmin(s.handleAdminLiveEPGSync))
+	adminMux.HandleFunc("POST /api/live/probe", s.requireAdmin(s.handleAdminLiveProbe))
 	s.registerBotPoolRoutes(mux, adminMux)
 	s.registerOnboardingRoutes(adminMux)
 	s.adminMux = adminMux
@@ -276,8 +304,21 @@ func NewServerWithStreamer(
 	mux.HandleFunc("POST /api/app/sync", s.requireApp(s.handleAppSync))
 	mux.HandleFunc("GET /api/app/live/filters", s.requireApp(s.handleAppLiveFilters))
 	mux.HandleFunc("GET /api/app/live/channels", s.requireApp(s.handleAppLiveChannels))
+	mux.HandleFunc("GET /api/app/live/epg/{channelId}", s.requireApp(s.handleAppLiveEPG))
 	mux.HandleFunc("POST /api/app/live/favorites/{channelId}", s.requireApp(s.handleAppLiveFavorite))
 	mux.HandleFunc("DELETE /api/app/live/favorites/{channelId}", s.requireApp(s.handleAppLiveFavorite))
+
+	// Watch Party synchronized rooms & Cross-Device Handoff hub
+	mux.HandleFunc("POST /api/app/party/rooms", s.handleCreatePartyRoom)
+	mux.HandleFunc("GET /api/app/party/{code}", s.handleGetPartyRoom)
+	mux.HandleFunc("POST /api/app/party/{code}/control", s.handlePartyControl)
+	mux.HandleFunc("GET /api/app/party/{code}/events", s.handlePartySSE)
+	mux.HandleFunc("GET /api/app/party/{code}/ws", s.handlePartyWS)
+	mux.HandleFunc("POST /api/app/handoff", s.requireApp(s.handlePostHandoff))
+	mux.HandleFunc("GET /api/app/handoff", s.requireApp(s.handleGetHandoff))
+	mux.HandleFunc("DELETE /api/app/handoff", s.requireApp(s.handleDeleteHandoff))
+	mux.HandleFunc("GET /api/app/handoff/events", s.requireApp(s.handleHandoffSSE))
+	mux.HandleFunc("GET /api/app/handoff/ws", s.requireApp(s.handleHandoffWS))
 
 	// Aurora Music web studio (SPA served cleanly at /music/; /api/music/* dispatched below)
 	mux.HandleFunc("GET /music", s.handleMusicRedirect)
@@ -555,7 +596,7 @@ func (s *Server) buildPublicClusterStatus(now time.Time) web.PublicClusterStatus
 				remoteOnline++
 				healthyBots += bReady
 				capPct = computeCapacityPct(rn.ActiveStreams, rn.MaxConcurrentStreams, rn.LoadScore)
-			} else if tierKey == state.NodeTierStandby && rn.Error == "" {
+			} else if rn.Standby || rn.ElasticState == "standby" || rn.ElasticState == "standby_idle" || rn.ElasticState == "standby_prearmed" || (tierKey == state.NodeTierStandby && rn.Error == "") {
 				status = "standby"
 				stLabel = "Warm Standby"
 				standbyNodes++
@@ -907,10 +948,14 @@ func (s *Server) BuildHeartbeatPayload() state.HeartbeatPayload {
 		leasedIDs = dynPool.ManagedBotIDs()
 	}
 
+	ready := s.isReady()
+	standby := s.isStandbyWorker(ready)
+
 	return state.HeartbeatPayload{
 		URL:                  strings.TrimRight(s.cfg.GetBaseURL(), "/"),
 		NodeID:               s.cfg.NodeKey(),
-		Ready:                s.isReady(),
+		Ready:                ready,
+		Standby:              standby,
 		Mode:                 mode,
 		NodeRole:             nodeRole,
 		Version:              buildInfo.Version,
@@ -977,7 +1022,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("X-Aurora-Version", hb.VersionLabel)
 	statusText := "ok"
 	if !hb.Ready {
-		if s.cfg.IsWorkerMode() && s.cfg.IsBotPoolEnabled() && strings.TrimSpace(s.cfg.BotToken) == "" {
+		if hb.Standby || s.isStandbyWorker(hb.Ready) {
 			statusText = "standby"
 			w.WriteHeader(http.StatusOK)
 		} else {
@@ -989,7 +1034,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
 	}
 	_ = json.NewEncoder(w).Encode(map[string]any{
 		"status":                 statusText,
-		"standby":                statusText == "standby",
+		"standby":                hb.Standby || statusText == "standby",
 		"ready":                  hb.Ready,
 		"mode":                   hb.Mode,
 		"node_id":                hb.NodeID,

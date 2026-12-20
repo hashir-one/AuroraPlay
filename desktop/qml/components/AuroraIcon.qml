@@ -423,6 +423,33 @@ Item {
                 ctx.beginPath();
                 ctx.arc(12, 12, 4.5, 0, Math.PI * 2);
                 ctx.fill();
+            } else if (n === "device") {
+                ctx.beginPath();
+                ctx.roundedRect(3.2, 5.2, 13.0, 9.5, 1.8, 1.8);
+                ctx.moveTo(7.2, 18.0);
+                ctx.lineTo(12.2, 18.0);
+                ctx.moveTo(9.7, 14.7);
+                ctx.lineTo(9.7, 18.0);
+                ctx.roundedRect(15.2, 10.2, 5.6, 8.8, 1.2, 1.2);
+                ctx.stroke();
+            } else if (n === "users") {
+                ctx.beginPath();
+                ctx.arc(9.2, 8.2, 3.1, 0, Math.PI * 2);
+                ctx.moveTo(3.5, 19.0);
+                ctx.quadraticCurveTo(3.5, 14.4, 9.2, 14.4);
+                ctx.quadraticCurveTo(14.9, 14.4, 14.9, 19.0);
+                ctx.moveTo(16.0, 6.4);
+                ctx.arc(16.0, 8.8, 2.4, -Math.PI / 2, Math.PI * 1.5);
+                ctx.moveTo(16.5, 14.6);
+                ctx.quadraticCurveTo(20.5, 14.8, 20.5, 19.0);
+                ctx.stroke();
+            } else if (n === "pip") {
+                ctx.beginPath();
+                ctx.roundedRect(3.2, 4.8, 17.6, 14.4, 2.2, 2.2);
+                ctx.stroke();
+                ctx.beginPath();
+                ctx.roundedRect(11.4, 11.4, 7.2, 5.4, 1.2, 1.2);
+                ctx.fill();
             }
 
             ctx.restore();

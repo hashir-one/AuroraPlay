@@ -6,11 +6,14 @@ import {
   Heart,
   Home,
   Library,
+  MonitorSmartphone,
   Moon,
+  Play,
   Plus,
   Search,
   Sun,
   UserCircle2,
+  X,
 } from 'lucide-react'
 import { AuthModal } from './components/AuthModal'
 import { BrandMark } from './components/BrandMark'
@@ -49,7 +52,16 @@ function parseHash(): RouteView {
 
 function MusicWorkspace() {
   const { activeProfile, displayName, isAuthenticated, theme, toggleTheme, setAuthModalOpen } = useAuth()
-  const { currentSong, userPlaylists, refreshPlaylists, toastMsg, showToast } = usePlayer()
+  const {
+    currentSong,
+    userPlaylists,
+    refreshPlaylists,
+    toastMsg,
+    showToast,
+    pendingHandoff,
+    acceptPendingHandoff,
+    dismissPendingHandoff,
+  } = usePlayer()
   const [route, setRoute] = useState<RouteView>(parseHash)
 
   useEffect(() => {
@@ -292,6 +304,55 @@ function MusicWorkspace() {
           </nav>
         </div>
       </div>
+
+      {pendingHandoff && pendingHandoff.kind === 'music' && pendingHandoff.song_id && (
+        <div
+          className="glass-strong"
+          role="region"
+          aria-label="Cross-device handoff"
+          style={{
+            position: 'fixed',
+            top: 72,
+            right: 18,
+            zIndex: 82,
+            display: 'flex',
+            alignItems: 'center',
+            gap: 10,
+            padding: '10px 12px',
+            borderRadius: 16,
+            borderColor: 'var(--border-gold)',
+            boxShadow: 'var(--shadow)',
+            maxWidth: 'min(360px, calc(100vw - 32px))',
+          }}
+        >
+          <MonitorSmartphone size={18} color="var(--gold-bright)" style={{ flexShrink: 0 }} />
+          <div style={{ minWidth: 0, flex: 1 }}>
+            <div style={{ fontSize: 11, fontWeight: 700, color: 'var(--gold-bright)', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+              Continue from {pendingHandoff.source_device || 'Another Device'}
+            </div>
+            <div className="clamp-1" style={{ fontSize: 13, fontWeight: 600 }}>
+              {pendingHandoff.title}
+            </div>
+          </div>
+          <button
+            type="button"
+            className="btn-gold"
+            style={{ padding: '6px 11px', fontSize: 12, display: 'inline-flex', alignItems: 'center', gap: 5, flexShrink: 0 }}
+            onClick={() => void acceptPendingHandoff()}
+          >
+            <Play size={13} /> Resume
+          </button>
+          <button
+            type="button"
+            className="btn-glass"
+            style={{ padding: 6, minWidth: 28, minHeight: 28 }}
+            aria-label="Dismiss handoff"
+            onClick={() => void dismissPendingHandoff()}
+          >
+            <X size={14} />
+          </button>
+        </div>
+      )}
 
       {toastMsg && (
         <div

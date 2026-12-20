@@ -22,7 +22,7 @@ import (
 
 const (
 	settingsFileName       = "settings.json"
-	currentSettingsVersion = 6
+	currentSettingsVersion = 8
 	// DefaultAdminPath relocates the Admin Panel away from the legacy /admin endpoint.
 	DefaultAdminPath = "/ops"
 )
@@ -92,8 +92,11 @@ type RuntimeSettings struct {
 	EnableLiveTV            bool     `json:"enable_live_tv"`
 	IPTVSourceMode          string   `json:"iptv_source_mode"`
 	IPTVCustomM3UURL        string   `json:"iptv_custom_m3u_url"`
+	IPTVEPGURL              string   `json:"iptv_epg_url"`
 	IPTVSyncIntervalHours   int      `json:"iptv_sync_interval_hours"`
 	IPTVIncludeUnlisted     bool     `json:"iptv_include_unlisted"`
+	AutoUpdateEnabled       bool     `json:"auto_update_enabled"`
+	AutoUpdateFleet         bool     `json:"auto_update_fleet"`
 	GitHubRepo              string   `json:"github_repo,omitempty"`
 }
 
@@ -156,8 +159,11 @@ type RuntimePatch struct {
 	EnableLiveTV            *bool     `json:"enable_live_tv,omitempty"`
 	IPTVSourceMode          *string   `json:"iptv_source_mode,omitempty"`
 	IPTVCustomM3UURL        *string   `json:"iptv_custom_m3u_url,omitempty"`
+	IPTVEPGURL              *string   `json:"iptv_epg_url,omitempty"`
 	IPTVSyncIntervalHours   *int      `json:"iptv_sync_interval_hours,omitempty"`
 	IPTVIncludeUnlisted     *bool     `json:"iptv_include_unlisted,omitempty"`
+	AutoUpdateEnabled       *bool     `json:"auto_update_enabled,omitempty"`
+	AutoUpdateFleet         *bool     `json:"auto_update_fleet,omitempty"`
 	GitHubRepo              *string   `json:"github_repo,omitempty"`
 	AdminUser               *string   `json:"admin_user,omitempty"`
 	NewAdminPassword     *string   `json:"new_admin_password,omitempty"`
@@ -499,6 +505,16 @@ func (c *Config) applyRuntimeWithVersionLocked(rt *RuntimeSettings, version int)
 		c.DesktopSHA256 = strings.TrimSpace(rt.DesktopSHA256)
 		c.DesktopReleaseNotes = strings.TrimSpace(rt.DesktopReleaseNotes)
 	}
+	if version >= 7 {
+		c.IPTVEPGURL = strings.TrimSpace(rt.IPTVEPGURL)
+	} else if u := strings.TrimSpace(rt.IPTVEPGURL); u != "" {
+		c.IPTVEPGURL = u
+	}
+	if version >= 8 {
+		c.AutoUpdateEnabled = rt.AutoUpdateEnabled
+		c.AutoUpdateFleet = rt.AutoUpdateFleet
+		c.autoUpdateConfigured = true
+	}
 	if repo := strings.TrimSpace(rt.GitHubRepo); repo != "" {
 		if norm, err := NormalizeGitHubRepo(repo); err == nil {
 			c.GitHubRepo = norm
@@ -577,8 +593,11 @@ func (c *Config) snapshotRuntimeLocked() RuntimeSettings {
 		EnableLiveTV:            c.EnableLiveTV,
 		IPTVSourceMode:          c.effectiveIPTVSourceModeLocked(),
 		IPTVCustomM3UURL:        c.IPTVCustomM3UURL,
+		IPTVEPGURL:              c.IPTVEPGURL,
 		IPTVSyncIntervalHours:   c.effectiveIPTVSyncIntervalLocked(),
 		IPTVIncludeUnlisted:     c.IPTVIncludeUnlisted,
+		AutoUpdateEnabled:       c.effectiveAutoUpdateEnabledLocked(),
+		AutoUpdateFleet:         c.effectiveAutoUpdateFleetLocked(),
 		GitHubRepo:              c.effectiveGitHubRepoLocked(),
 	}
 }
@@ -977,6 +996,13 @@ func (c *Config) ApplyRuntimePatch(p RuntimePatch) (RuntimeSettings, error) {
 		}
 		next.IPTVCustomM3UURL = u
 	}
+	if p.IPTVEPGURL != nil {
+		u := strings.TrimSpace(*p.IPTVEPGURL)
+		if u != "" && !strings.HasPrefix(u, "https://") && !strings.HasPrefix(u, "http://") {
+			return next, errors.New("iptv_epg_url must start with http:// or https://")
+		}
+		next.IPTVEPGURL = u
+	}
 	if p.IPTVSyncIntervalHours != nil {
 		if *p.IPTVSyncIntervalHours < 1 || *p.IPTVSyncIntervalHours > 168 {
 			return next, errors.New("iptv_sync_interval_hours must be between 1 and 168")
@@ -985,6 +1011,12 @@ func (c *Config) ApplyRuntimePatch(p RuntimePatch) (RuntimeSettings, error) {
 	}
 	if p.IPTVIncludeUnlisted != nil {
 		next.IPTVIncludeUnlisted = *p.IPTVIncludeUnlisted
+	}
+	if p.AutoUpdateEnabled != nil {
+		next.AutoUpdateEnabled = *p.AutoUpdateEnabled
+	}
+	if p.AutoUpdateFleet != nil {
+		next.AutoUpdateFleet = *p.AutoUpdateFleet
 	}
 
 	if err := c.applyRuntimeLocked(&next); err != nil {
@@ -1199,6 +1231,41 @@ func (c *Config) GetIPTVCustomM3UURL() string {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	return strings.TrimSpace(c.IPTVCustomM3UURL)
+}
+
+// GetIPTVEPGURL returns the optional XMLTV EPG feed URL configured by the admin.
+func (c *Config) GetIPTVEPGURL() string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return strings.TrimSpace(c.IPTVEPGURL)
+}
+
+// GetAutoUpdateEnabled returns whether Main autonomous polling auto-updates are enabled.
+func (c *Config) GetAutoUpdateEnabled() bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.effectiveAutoUpdateEnabledLocked()
+}
+
+// GetAutoUpdateFleet returns whether 50/50 worker fleet upgrades run automatically after Main updates.
+func (c *Config) GetAutoUpdateFleet() bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.effectiveAutoUpdateFleetLocked()
+}
+
+func (c *Config) effectiveAutoUpdateEnabledLocked() bool {
+	if c.autoUpdateConfigured || c.AutoUpdateEnabled {
+		return c.AutoUpdateEnabled
+	}
+	return getEnvBool("AUTO_UPDATE_ENABLED", true)
+}
+
+func (c *Config) effectiveAutoUpdateFleetLocked() bool {
+	if c.autoUpdateConfigured || c.AutoUpdateFleet {
+		return c.AutoUpdateFleet
+	}
+	return getEnvBool("AUTO_UPDATE_FLEET", true)
 }
 
 // GetIPTVSyncIntervalHours returns the Live TV refresh interval in hours (default 12h).
@@ -1890,8 +1957,13 @@ func (c *Config) RenderEnvExport() string {
 	if rt.IPTVCustomM3UURL != "" {
 		fmt.Fprintf(&sb, "IPTV_CUSTOM_M3U_URL=%s\n", rt.IPTVCustomM3UURL)
 	}
+	if rt.IPTVEPGURL != "" {
+		fmt.Fprintf(&sb, "IPTV_EPG_URL=%s\n", rt.IPTVEPGURL)
+	}
 	fmt.Fprintf(&sb, "IPTV_SYNC_INTERVAL_HOURS=%d\n", rt.IPTVSyncIntervalHours)
 	fmt.Fprintf(&sb, "IPTV_INCLUDE_UNLISTED=%t\n", rt.IPTVIncludeUnlisted)
+	fmt.Fprintf(&sb, "AUTO_UPDATE_ENABLED=%t\n", rt.AutoUpdateEnabled)
+	fmt.Fprintf(&sb, "AUTO_UPDATE_FLEET=%t\n", rt.AutoUpdateFleet)
 	fmt.Fprintf(&sb, "ADMIN_PATH=%s\n", rt.AdminPath)
 	fmt.Fprintf(&sb, "ADMIN_STEALTH=%t\n", rt.AdminStealth)
 	fmt.Fprintf(&sb, "GITHUB_REPO=%s\n", rt.GitHubRepo)

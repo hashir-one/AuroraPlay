@@ -15,8 +15,8 @@ android {
         applicationId = "in.hxdev.auroraflix"
         minSdk = 26
         targetSdk = 35
-        versionCode = 19
-        versionName = "1.2.0"
+        versionCode = 20
+        versionName = "1.3.0"
 
         buildConfigField("String", "DEFAULT_SERVER_URL", "\"https://oracle.hxdev.in\"")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
@@ -109,6 +109,8 @@ dependencies {
     implementation("androidx.media3:media3-datasource-okhttp:1.9.3")
     implementation("androidx.media3:media3-common:1.9.3")
     implementation("androidx.media3:media3-session:1.9.3")
+    implementation("androidx.media3:media3-cast:1.9.3")
+    implementation("androidx.mediarouter:mediarouter:1.7.0")
     implementation("io.github.anilbeesetti:nextlib-media3ext:1.9.3-0.12.0")
 
     testImplementation("junit:junit:4.13.2")

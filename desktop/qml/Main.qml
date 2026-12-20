@@ -11,8 +11,8 @@ ApplicationWindow {
     visible: true
     width: 1360
     height: 860
-    minimumWidth: 1000
-    minimumHeight: 660
+    minimumWidth: pipMode ? 440 : 1000
+    minimumHeight: pipMode ? 250 : 660
     flags: Qt.Window | Qt.FramelessWindowHint
     title: App.brandName + " Desktop"
     color: Theme.bg
@@ -21,8 +21,40 @@ ApplicationWindow {
     property string lastPage: "home"
     property string prevPageBeforeDetail: "home"
     property bool fullscreenTheater: false
+    property bool pipMode: false
+    property var savedPrePipRect: ({})
     property bool wasMaximizedBeforeFullscreen: false
     property bool sidebarUserCollapsed: false
+
+    function setPipMode(enable) {
+        if (enable === win.pipMode) return;
+        if (enable) {
+            if (win.fullscreenTheater) {
+                win.fullscreenTheater = false;
+            }
+            if (win.visibility === Window.Maximized) {
+                win.showNormal();
+            }
+            win.savedPrePipRect = { x: win.x, y: win.y, w: win.width, h: win.height };
+            win.pipMode = true;
+            WindowHelper.setAlwaysOnTop(true);
+            win.width = 500;
+            win.height = 290;
+            if (Screen.desktopAvailableWidth > 540 && Screen.desktopAvailableHeight > 330) {
+                win.x = Math.max(24, Screen.desktopAvailableWidth - 524);
+                win.y = Math.max(24, Screen.desktopAvailableHeight - 318);
+            }
+        } else {
+            win.pipMode = false;
+            WindowHelper.setAlwaysOnTop(false);
+            if (win.savedPrePipRect && win.savedPrePipRect.w > 0) {
+                win.x = win.savedPrePipRect.x;
+                win.y = win.savedPrePipRect.y;
+                win.width = Math.max(1000, win.savedPrePipRect.w);
+                win.height = Math.max(660, win.savedPrePipRect.h);
+            }
+        }
+    }
 
     // Active catalog filter state preserved cleanly before CatalogPage initializes
     property string catalogTypeState: ""
@@ -38,6 +70,9 @@ ApplicationWindow {
 
     onCurrentPageChanged: {
         if (lastPage === "theater" && currentPage !== "theater") {
+            if (win.pipMode) {
+                win.setPipMode(false);
+            }
             if (win.fullscreenTheater) {
                 win.fullscreenTheater = false;
                 if (win.wasMaximizedBeforeFullscreen) win.showMaximized();
@@ -285,7 +320,7 @@ ApplicationWindow {
         spacing: 0
 
         TitleBar {
-            visible: !win.fullscreenTheater
+            visible: !win.fullscreenTheater && !win.pipMode
             Layout.fillWidth: true
             isTheaterMode: win.currentPage === "theater"
             theaterTitle: App.currentPlayback.title || ""
@@ -328,7 +363,7 @@ ApplicationWindow {
                 spacing: 0
 
                 SidebarRail {
-                    visible: !win.fullscreenTheater
+                    visible: !win.fullscreenTheater && !win.pipMode
                     Layout.fillHeight: true
                     currentPage: win.currentPage === "catalog"
                                  ? (win.catalogTypeState === "movie" ? "movies"
@@ -412,8 +447,12 @@ ApplicationWindow {
                         Behavior on opacity { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
                         sourceComponent: TheaterPlayerPage {
                             fullscreenActive: win.fullscreenTheater
+                            pipActive: win.pipMode
                             theaterActive: win.currentPage === "theater" && !searchModal.visible
                             onExitTheater: {
+                                if (win.pipMode) {
+                                    win.setPipMode(false);
+                                }
                                 if (win.fullscreenTheater) {
                                     win.fullscreenTheater = false;
                                     if (win.wasMaximizedBeforeFullscreen) win.showMaximized();
@@ -422,6 +461,7 @@ ApplicationWindow {
                                 win.currentPage = win.prevPageBeforeDetail === "theater" ? "home" : win.prevPageBeforeDetail;
                             }
                             onToggleFullscreen: {
+                                if (win.pipMode) win.setPipMode(false);
                                 if (!win.fullscreenTheater) {
                                     win.wasMaximizedBeforeFullscreen = (win.visibility === Window.Maximized);
                                     win.fullscreenTheater = true;
@@ -432,6 +472,7 @@ ApplicationWindow {
                                     else win.showNormal();
                                 }
                             }
+                            onTogglePip: win.setPipMode(!win.pipMode)
                         }
                     }
 
@@ -529,6 +570,76 @@ ApplicationWindow {
         id: searchModal
         onTitleSelected: function(t) { win.openDetail(t); }
         onBrowseAllRequested: function(q) { win.openCatalogWithFilters("", "", q); }
+    }
+
+    // Floating Cross-Device Handoff Pill (F1)
+    GlassPanel {
+        id: handoffBanner
+        visible: App.authenticated && App.profileSelected && App.sync && App.sync.hasPendingHandoff && !win.fullscreenTheater && !win.pipMode
+        anchors.top: parent.top
+        anchors.right: parent.right
+        anchors.topMargin: 64
+        anchors.rightMargin: 22
+        width: Math.min(390, parent.width - 44)
+        height: 64
+        panelRadius: 16
+        highlighted: true
+        strong: true
+        accentRim: true
+        z: 95
+
+        RowLayout {
+            anchors.fill: parent
+            anchors.leftMargin: 12
+            anchors.rightMargin: 10
+            spacing: 10
+
+            AuroraIcon {
+                name: "device"
+                iconSize: 18
+                color: Theme.goldBright
+                Layout.preferredWidth: 18
+                Layout.preferredHeight: 18
+            }
+
+            Column {
+                Layout.fillWidth: true
+                spacing: 2
+                Text {
+                    width: parent.width
+                    text: "CONTINUE FROM " + String(App.sync.pendingHandoff.source_device || "DEVICE").toUpperCase()
+                    font.family: Theme.fontMono
+                    font.pixelSize: 10
+                    font.weight: Font.Bold
+                    color: Theme.goldBright
+                    elide: Text.ElideRight
+                }
+                Text {
+                    width: parent.width
+                    text: App.sync.pendingHandoff.title || "Resume Playback"
+                    font.family: Theme.fontSans
+                    font.pixelSize: 13
+                    font.weight: Font.Bold
+                    color: Theme.text
+                    elide: Text.ElideRight
+                }
+            }
+
+            GoldButton {
+                text: "Resume"
+                iconName: "play"
+                compact: true
+                onClicked: App.acceptPendingHandoff()
+            }
+
+            GoldButton {
+                iconName: "close"
+                iconOnly: true
+                variant: "glass"
+                compact: true
+                onClicked: App.sync.dismissHandoff()
+            }
+        }
     }
 
     // Floating Pure Glass Toast Notification

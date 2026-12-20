@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -26,6 +27,7 @@ type fakeCatalogProvider struct {
 	thumbBytes []byte
 	lastThumbCh int64
 	sources    []db.CatalogSource
+	homeCalls   int
 	lastProg   struct {
 		userKey string
 		titleID int64
@@ -40,6 +42,7 @@ func (f *fakeCatalogProvider) Home(_ context.Context, _ string) (*db.CatalogHome
 }
 
 func (f *fakeCatalogProvider) HomeScoped(_ context.Context, _ string, _ bool) (*db.CatalogHomeData, error) {
+	f.homeCalls++
 	return f.home, nil
 }
 
@@ -663,5 +666,72 @@ func TestAppCatalogEndpointsAndAuth(t *testing.T) {
 	_ = listSrcResp.Body.Close()
 	if len(srcBody.Sources) != 1 || srcBody.TMDBPending != 12 {
 		t.Fatalf("unexpected catalog sources list payload: %+v", srcBody)
+	}
+}
+
+func TestCatalogETag304AndInvalidation(t *testing.T) {
+	cfg := &config.Config{
+		Port:         "0",
+		BrandName:    "AuroraPlay",
+		AppAccessKey: "etag-key",
+	}
+	signer := tgcrypto.NewSigner([]byte("catalog-etag-secret-key"))
+	srv := NewServerWithStreamer(cfg, zap.NewNop(), signer, fakeMetaLookup{}, &fakeRangeStreamer{}, func() bool { return true })
+	fakeCat := &fakeCatalogProvider{
+		home: &db.CatalogHomeData{Genres: []string{"Action"}},
+	}
+	appDB := &memAppUserDB{}
+	srv.AttachCatalog(fakeCat)
+	srv.AttachAppDB(appDB)
+
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	tok, _ := signer.SignAppSession("user:etag", time.Hour)
+	doHome := func(ifNoneMatch string) *http.Response {
+		req, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/app/home", nil)
+		req.Header.Set("Authorization", "Bearer "+tok)
+		if ifNoneMatch != "" {
+			req.Header.Set("If-None-Match", ifNoneMatch)
+		}
+		res, err := ts.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res
+	}
+
+	r1 := doHome("")
+	_ = r1.Body.Close()
+	etag1 := r1.Header.Get("ETag")
+	if r1.StatusCode != http.StatusOK || etag1 == "" {
+		t.Fatalf("expected 200 with ETag on first /api/app/home, got status=%d etag=%q", r1.StatusCode, etag1)
+	}
+
+	// Same ETag yields 304 Not Modified cleanly.
+	r2 := doHome(etag1)
+	raw2, _ := io.ReadAll(r2.Body)
+	_ = r2.Body.Close()
+	if r2.StatusCode != http.StatusNotModified || len(raw2) != 0 {
+		t.Fatalf("expected 304 Not Modified on matching ETag, got status=%d body=%q", r2.StatusCode, string(raw2))
+	}
+	if fakeCat.homeCalls != 1 {
+		t.Fatalf("expected 1 HomeScoped DB call across 200+304 pair, got %d", fakeCat.homeCalls)
+	}
+
+	// Watchlist mutation invalidates catalog cache immediately.
+	wlReq, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/app/watchlist/7", nil)
+	wlReq.Header.Set("Authorization", "Bearer "+tok)
+	wlRes, err := ts.Client().Do(wlReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = wlRes.Body.Close()
+	fakeCat.home.Genres = append(fakeCat.home.Genres, "Sci-Fi")
+
+	r3 := doHome(etag1)
+	_ = r3.Body.Close()
+	if r3.StatusCode != http.StatusOK || fakeCat.homeCalls != 2 {
+		t.Fatalf("expected 200 fresh response (calls=2) after watchlist invalidation, got status=%d calls=%d", r3.StatusCode, fakeCat.homeCalls)
 	}
 }

@@ -46,6 +46,12 @@ public:
     double volume() const { return m_volume; }
     void setVolume(double v);
 
+    QString prefAudioLang() const { return m_prefAudioLang; }
+    void setPrefAudioLang(const QString& lang);
+
+    QString prefSubtitleLang() const { return m_prefSubtitleLang; }
+    void setPrefSubtitleLang(const QString& lang);
+
     void clearSession();
     void load();
     void scheduleSave();
@@ -69,4 +75,6 @@ private:
     QString m_downloadDir;
     QString m_playerEngine = QStringLiteral("mpv");
     double m_volume = 100.0;
+    QString m_prefAudioLang;
+    QString m_prefSubtitleLang;
 };

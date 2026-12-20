@@ -867,6 +867,14 @@ Item {
                                 onClicked: controller.toggleDeepBass()
                             }
 
+                            GoldButton {
+                                text: "Handoff"
+                                iconName: "device"
+                                variant: "glass"
+                                compact: true
+                                onClicked: App.sendMusicHandoff()
+                            }
+
                             // Inline Volume Group
                             Rectangle {
                                 height: 34

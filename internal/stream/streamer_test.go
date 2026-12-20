@@ -433,3 +433,160 @@ func TestStreamRangeMultiBotStripingAndBoundaryWarm(t *testing.T) {
 		t.Fatalf("expected multi-bot striping across >=2 distinct workers, got hits=%v", hitsCopy)
 	}
 }
+
+func TestByteBoundedCachesEvictionAndOwned(t *testing.T) {
+	cc := NewChunkCache(2)
+	b700k := make([]byte, 700*1024)
+	for i := 1; i <= 4; i++ {
+		cc.AddOwned(ChunkKey{ChannelID: 1, MsgID: 10, Index: int64(i)}, b700k)
+	}
+	if used := cc.BytesUsed(); used > 2*ChunkSize || used != 2*int64(len(b700k)) {
+		t.Fatalf("expected 2 entries totaling %d bytes under 2MiB cap, got %d", 2*len(b700k), used)
+	}
+
+	// Replacing key with different size updates curBytes accurately.
+	b900k := make([]byte, 900*1024)
+	cc.Add(ChunkKey{ChannelID: 1, MsgID: 10, Index: 4}, b900k)
+	if used := cc.BytesUsed(); used != int64(len(b700k)+len(b900k)) {
+		t.Fatalf("expected %d bytes after key overwrite, got %d", len(b700k)+len(b900k), used)
+	}
+
+	// Resizing down evicts oldest so curBytes stays <= 1 MiB.
+	cc.Resize(1)
+	if used := cc.BytesUsed(); used > ChunkSize {
+		t.Fatalf("expected <= %d bytes after Resize(1), got %d", ChunkSize, used)
+	}
+
+	sc := NewSubChunkCache(1)
+	subBlock := make([]byte, subChunkBlockSize)
+	for i := 0; i < 6; i++ {
+		sc.AddOwned(SubChunkKey{ChannelID: 1, MsgID: 11, Offset: int64(i) * subChunkBlockSize}, subBlock)
+	}
+	if used := sc.BytesUsed(); used != ChunkSize {
+		t.Fatalf("expected SubChunkCache capped cleanly at 1 MiB (%d), got %d", ChunkSize, used)
+	}
+}
+
+type slowCoalescedSubFetcher struct {
+	*mockChunkFetcher
+	started chan struct{}
+	release chan struct{}
+	once    sync.Once
+	acqs    atomic.Int32
+	subs    atomic.Int32
+	noted   atomic.Bool
+	floodN  atomic.Int32
+}
+
+func (s *slowCoalescedSubFetcher) AcquireStreamWorker(ctx context.Context, fs int64, ex map[string]bool) (string, func(), error) {
+	s.acqs.Add(1)
+	return s.mockChunkFetcher.AcquireStreamWorker(ctx, fs, ex)
+}
+
+func (s *slowCoalescedSubFetcher) NoteFloodWait(_ string, _ time.Duration) {
+	s.noted.Store(true)
+}
+
+func (s *slowCoalescedSubFetcher) FetchSubChunk(ctx context.Context, _ string, meta *tginternal.FileMeta, offset int64, limit int, dst []byte) (int, error) {
+	s.subs.Add(1)
+	if s.floodWaitOn >= 0 && s.floodN.Add(1) == 1 {
+		return 0, tgerr.New(420, "FLOOD_PREMIUM_WAIT_0")
+	}
+	if s.started != nil {
+		s.once.Do(func() { close(s.started) })
+	}
+	if s.release != nil {
+		select {
+		case <-s.release:
+		case <-ctx.Done():
+			return 0, ctx.Err()
+		}
+	}
+	n := int64(limit)
+	if offset+n > meta.Size {
+		n = meta.Size - offset
+	}
+	for i := int64(0); i < n; i++ {
+		dst[i] = deterministicByte(offset + i)
+	}
+	return int(n), nil
+}
+
+func TestStreamRangeSubChunkCacheCoalescingAndWithoutCancel(t *testing.T) {
+	const totalSize int64 = 4 * ChunkSize
+	fetcher := &slowCoalescedSubFetcher{
+		mockChunkFetcher: &mockChunkFetcher{fileSize: totalSize, failFileRefOn: -1, floodWaitOn: -1},
+		started:          make(chan struct{}),
+		release:          make(chan struct{}),
+	}
+	s := NewStreamer(&config.Config{StreamPrefetchChunks: 3, ChunkCacheMB: 8}, zap.NewNop(), fetcher)
+	meta := &tginternal.FileMeta{ChannelID: 42, MsgID: 99, Size: totalSize}
+
+	ctx1, cancel1 := context.WithCancel(context.Background())
+	err1Ch := make(chan error, 1)
+	go func() {
+		var buf bytes.Buffer
+		_, err := s.StreamRange(ctx1, &buf, meta, 512, 8191)
+		err1Ch <- err
+	}()
+
+	<-fetcher.started
+
+	var wg sync.WaitGroup
+	var out2 bytes.Buffer
+	var err2 error
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		_, err2 = s.StreamRange(context.Background(), &out2, meta, 1024, 16383)
+	}()
+
+	time.Sleep(25 * time.Millisecond)
+	cancel1()
+	close(fetcher.release)
+
+	if err1 := <-err1Ch; !errors.Is(err1, context.Canceled) {
+		t.Fatalf("expected canceled first probe to return context.Canceled, got %v", err1)
+	}
+	wg.Wait()
+	if err2 != nil {
+		t.Fatalf("expected sibling coalesced probe to succeed despite caller 1 cancel: %v", err2)
+	}
+	if !bytes.Equal(out2.Bytes(), expectedSlice(1024, 16383)) {
+		t.Fatalf("coalesced payload mismatch")
+	}
+	if subs := fetcher.subs.Load(); subs != 1 {
+		t.Fatalf("expected exactly 1 FetchSubChunk RPC across concurrent probes, got %d", subs)
+	}
+
+	// Follow-up probe in the same 256 KiB block must hit RAM before acquiring any Telegram worker!
+	acqsBefore := fetcher.acqs.Load()
+	var out3 bytes.Buffer
+	n, err3 := s.StreamRange(context.Background(), &out3, meta, 20000, 32767)
+	if err3 != nil || n != (32767-20000+1) || !bytes.Equal(out3.Bytes(), expectedSlice(20000, 32767)) {
+		t.Fatalf("cached sub-chunk follow-up mismatch: err=%v n=%d", err3, n)
+	}
+	if fetcher.subs.Load() != 1 || fetcher.acqs.Load() != acqsBefore {
+		t.Fatalf("expected cached follow-up probe to avoid worker/RPC: subs=%d acqsBefore=%d acqsAfter=%d",
+			fetcher.subs.Load(), acqsBefore, fetcher.acqs.Load())
+	}
+}
+
+func TestStreamRangeSubChunkFloodWaitHandling(t *testing.T) {
+	const totalSize int64 = 4 * ChunkSize
+	fetcher := &slowCoalescedSubFetcher{
+		mockChunkFetcher: &mockChunkFetcher{fileSize: totalSize, failFileRefOn: -1, floodWaitOn: 1, failMetaWorker: "user-2"},
+	}
+	s := NewStreamer(&config.Config{StreamPrefetchChunks: 2, ChunkCacheMB: 4}, zap.NewNop(), fetcher)
+	var out bytes.Buffer
+	written, err := s.StreamRange(context.Background(), &out, &tginternal.FileMeta{MsgID: 55, Size: totalSize}, 0, 4095)
+	if err != nil {
+		t.Fatalf("expected inline FLOOD_WAIT recovery in fetchSubChunkWithRetry, got %v", err)
+	}
+	if written != 4096 || !bytes.Equal(out.Bytes(), expectedSlice(0, 4095)) {
+		t.Fatalf("payload mismatch after sub-chunk flood wait: written=%d", written)
+	}
+	if !fetcher.noted.Load() {
+		t.Fatalf("expected NoteFloodWait to be recorded for sub-chunk FLOOD_WAIT")
+	}
+}

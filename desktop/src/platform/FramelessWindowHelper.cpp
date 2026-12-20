@@ -75,6 +75,19 @@ void FramelessWindowHelper::toggleMaximizeRestore() {
     }
 }
 
+void FramelessWindowHelper::setAlwaysOnTop(bool topMost) {
+    if (!m_window) return;
+#ifdef Q_OS_WIN
+    HWND hwnd = reinterpret_cast<HWND>(m_window->winId());
+    if (hwnd) {
+        SetWindowPos(hwnd, topMost ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    }
+#else
+    m_window->setFlag(Qt::WindowStaysOnTopHint, topMost);
+#endif
+}
+
 void FramelessWindowHelper::releaseGpuResources() {
     if (auto* qw = qobject_cast<QQuickWindow*>(m_window)) {
         qw->releaseResources();

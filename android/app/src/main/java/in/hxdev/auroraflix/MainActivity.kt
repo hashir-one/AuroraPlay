@@ -24,13 +24,37 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.core.content.ContextCompat
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Devices
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -67,8 +91,15 @@ import `in`.hxdev.auroraflix.ui.screens.MyProfileScreen
 import `in`.hxdev.auroraflix.ui.screens.ProfilePickerScreen
 import `in`.hxdev.auroraflix.ui.screens.SearchScreen
 import `in`.hxdev.auroraflix.ui.theme.AuroraPlayTheme
+import `in`.hxdev.auroraflix.ui.theme.GoldBorder
+import `in`.hxdev.auroraflix.ui.theme.GoldBright
+import `in`.hxdev.auroraflix.ui.theme.GoldInk
+import `in`.hxdev.auroraflix.ui.theme.GoldPrimary
 import `in`.hxdev.auroraflix.ui.theme.LocalExtraBottomInset
 import `in`.hxdev.auroraflix.ui.theme.ObsidianBg
+import `in`.hxdev.auroraflix.ui.theme.ObsidianCard
+import `in`.hxdev.auroraflix.ui.theme.TextPrimary
+import `in`.hxdev.auroraflix.ui.theme.TextSecondary
 import androidx.navigation.NavHostController
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
@@ -110,6 +141,15 @@ private suspend fun syncProfilesAndRoute(
 class MainActivity : ComponentActivity() {
     private var inPipState by mutableStateOf(false)
     private var openMusicStageFromNotification by mutableStateOf(false)
+    private var pendingDeepLinkTrackId by mutableStateOf<String?>(null)
+
+    private fun extractTrackDeepLink(intent: Intent?) {
+        val data = intent?.data ?: return
+        val tid = data.getQueryParameter("track")?.trim().orEmpty()
+        if (tid.isNotBlank()) {
+            pendingDeepLinkTrackId = tid
+        }
+    }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
@@ -117,6 +157,7 @@ class MainActivity : ComponentActivity() {
         if (intent.action == AuroraMusicService.ACTION_OPEN_MUSIC_STAGE) {
             openMusicStageFromNotification = true
         }
+        extractTrackDeepLink(intent)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -130,6 +171,7 @@ class MainActivity : ComponentActivity() {
         if (intent?.action == AuroraMusicService.ACTION_OPEN_MUSIC_STAGE) {
             openMusicStageFromNotification = true
         }
+        extractTrackDeepLink(intent)
 
         val container = (application as AuroraApplication).container
         val startDest = if (container.authStorage.load()?.isValid == true) "home" else "login"
@@ -143,6 +185,14 @@ class MainActivity : ComponentActivity() {
             val musicOfflineTracks by container.musicOfflineManager.tracks.collectAsState()
             val musicOfflineIds = remember(musicOfflineTracks) { musicOfflineTracks.map { it.song.id }.toSet() }
             val musicDownloadingIds by container.musicOfflineManager.downloadingIds.collectAsState()
+            val pendingHandoff by container.syncManager.pendingHandoff.collectAsState()
+
+            LaunchedEffect(pendingDeepLinkTrackId) {
+                val tid = pendingDeepLinkTrackId ?: return@LaunchedEffect
+                pendingDeepLinkTrackId = null
+                container.musicController.playSongById(tid, 0L, "Shared Track")
+                container.musicController.setExpandedStage(true)
+            }
 
             LaunchedEffect(openMusicStageFromNotification) {
                 if (openMusicStageFromNotification) {
@@ -259,6 +309,11 @@ class MainActivity : ComponentActivity() {
                         username = sess?.userKey.orEmpty(),
                         profileId = userPrefs.activeProfileId,
                     )
+                    if (isAuthed) {
+                        container.syncManager.startHandoffMonitor()
+                    } else {
+                        container.syncManager.stopHandoffMonitor()
+                    }
                 }
 
                 LaunchedEffect(Unit) {
@@ -266,6 +321,7 @@ class MainActivity : ComponentActivity() {
                         hasCheckedProfilesOnLaunch = false
                         container.userPreferences.clearActiveProfile()
                         container.musicController.handleSessionState(false, "", 0L)
+                        container.syncManager.stopHandoffMonitor()
                         navController.navigate("login") {
                             popUpTo(0) { inclusive = true }
                         }
@@ -371,6 +427,7 @@ class MainActivity : ComponentActivity() {
                                     apiClient = container.apiClient,
                                     sessionStore = container.liveSessionStore,
                                     liveDataSourceFactoryBuilder = container::createDynamicLiveDataSourceFactory,
+                                    castManager = container.castManager,
                                     onBack = { navController.popBackStack() },
                                 )
                             }
@@ -484,6 +541,8 @@ class MainActivity : ComponentActivity() {
                                     userPreferences = container.userPreferences,
                                     downloadManager = container.downloadManager,
                                     dataSourceFactory = container.mediaDataSourceFactory,
+                                    syncManager = container.syncManager,
+                                    castManager = container.castManager,
                                     onBack = { navController.popBackStack() },
                                 )
                             }
@@ -565,7 +624,96 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
                         },
+                        onHandoffSong = { song, posMs ->
+                            container.syncManager.sendHandoff(
+                                kind = "music",
+                                title = song.name,
+                                subtitle = song.primaryArtistText(),
+                                songId = song.id,
+                                coverUrl = song.bestCoverUrl(),
+                                positionMs = posMs.coerceAtLeast(0L),
+                            )
+                        },
                     )
+
+                    // Floating Cross-Device Handoff Pill (F1)
+                    AnimatedVisibility(
+                        visible = pendingHandoff != null && !isFullVideoScreen && !isAuthScreen && !showSplashOverlay,
+                        enter = fadeIn(tween(180)) + slideInVertically(tween(220)) { -it },
+                        exit = fadeOut(tween(150)) + slideOutVertically(tween(160)) { -it },
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .statusBarsPadding()
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                    ) {
+                        pendingHandoff?.let { h ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(ObsidianCard.copy(alpha = 0.96f))
+                                    .border(1.dp, GoldBorder, RoundedCornerShape(16.dp))
+                                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Icon(Icons.Rounded.Devices, contentDescription = null, tint = GoldBright, modifier = Modifier.size(20.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "CONTINUE FROM ${h.sourceDevice.ifBlank { "DEVICE" }.uppercase()}",
+                                        color = GoldBright,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = h.title.ifBlank { "Resume Playback" },
+                                        color = TextPrimary,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                Button(
+                                    onClick = {
+                                        container.syncManager.consumeOrDismissHandoff()
+                                        when (h.kind) {
+                                            "music" -> {
+                                                if (h.songId.isNotBlank()) {
+                                                    container.musicController.playSongById(h.songId, h.positionMs, "Handoff")
+                                                    container.musicController.setExpandedStage(true)
+                                                }
+                                            }
+                                            "live" -> {
+                                                if (h.liveChannelId.isNotBlank()) {
+                                                    navController.navigate("live_player/${Uri.encode(h.liveChannelId)}")
+                                                }
+                                            }
+                                            else -> {
+                                                if (h.titleId > 0L && h.msgId > 0) {
+                                                    navController.navigate("player/${h.titleId}/${h.msgId}/${h.positionMs}")
+                                                } else if (h.titleId > 0L) {
+                                                    navController.navigate("detail/${h.titleId}")
+                                                }
+                                            }
+                                        }
+                                    },
+                                    colors = ButtonDefaults.buttonColors(containerColor = GoldPrimary, contentColor = GoldInk),
+                                ) {
+                                    Icon(Icons.Rounded.PlayArrow, null, modifier = Modifier.size(16.dp))
+                                    Text("Resume", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                }
+                                IconButton(
+                                    onClick = { container.syncManager.consumeOrDismissHandoff() },
+                                    modifier = Modifier.size(30.dp),
+                                ) {
+                                    Icon(Icons.Rounded.Close, contentDescription = "Dismiss", tint = TextSecondary, modifier = Modifier.size(16.dp))
+                                }
+                            }
+                        }
+                    }
 
                     TasteOnboardingSheet(
                         uiState = musicState,
@@ -642,6 +790,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun exitApplication(container: AppContainer) {
+        container.syncManager.stopHandoffMonitor()
         container.downloadManager.pauseAllActive()
         container.musicController.prepareForAppExit()
         AuroraMusicService.stopIfRunning(this)

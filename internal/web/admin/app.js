@@ -2333,6 +2333,7 @@
     if ($('sLiveTvEnabled')) $('sLiveTvEnabled').checked = rt.enable_live_tv !== false;
     if ($('sLiveSourceMode')) $('sLiveSourceMode').value = rt.iptv_source_mode || 'iptv_org';
     if ($('sLiveCustomM3U')) $('sLiveCustomM3U').value = rt.iptv_custom_m3u_url || '';
+    if ($('sLiveEPGURL')) $('sLiveEPGURL').value = rt.iptv_epg_url || '';
     if ($('sLiveSyncHours')) $('sLiveSyncHours').value = rt.iptv_sync_interval_hours ?? 12;
     if ($('sLiveIncludeUnlisted')) $('sLiveIncludeUnlisted').checked = !!rt.iptv_include_unlisted;
 
@@ -2636,6 +2637,8 @@
 
       if (coord.node_mode !== 'worker') {
         if ($('cdRollbackBtn')) $('cdRollbackBtn').classList.toggle('hidden', !coord.rollback_available);
+        if ($('cdToggleAutoMain')) $('cdToggleAutoMain').checked = !!coord.auto_update_enabled;
+        if ($('cdToggleAutoFleet')) $('cdToggleAutoFleet').checked = !!coord.auto_update_fleet;
 
         if ($('cdKpiPolicy')) {
           $('cdKpiPolicy').textContent = coord.auto_update_enabled
@@ -3027,6 +3030,24 @@
         showToast(err.message);
       }
     });
+
+    const saveCDPolicyToggles = async () => {
+      const mainOn = !!$('cdToggleAutoMain')?.checked;
+      const fleetOn = !!$('cdToggleAutoFleet')?.checked;
+      try {
+        await api(`${ADMIN_BASE}/api/settings`, {
+          method: 'PUT',
+          body: JSON.stringify({ auto_update_enabled: mainOn, auto_update_fleet: fleetOn }),
+        });
+        showToast(`Auto-update policy saved (${mainOn ? (fleetOn ? 'Main + 50/50 Fleet' : 'Main Only') : 'Manual Only'})`);
+        loadCDStatus(false);
+      } catch (err) {
+        showToast(`Auto-update policy: ${err.message}`);
+        loadCDStatus(false);
+      }
+    };
+    $('cdToggleAutoMain')?.addEventListener('change', saveCDPolicyToggles);
+    $('cdToggleAutoFleet')?.addEventListener('change', saveCDPolicyToggles);
 
     $('vpsFleetFilterBar')?.addEventListener('click', (e) => {
       const btn = e.target.closest('[data-vf-filter]');
@@ -3534,6 +3555,7 @@
         enable_live_tv: !!$('sLiveTvEnabled')?.checked,
         iptv_source_mode: $('sLiveSourceMode')?.value || 'iptv_org',
         iptv_custom_m3u_url: ($('sLiveCustomM3U')?.value || '').trim(),
+        iptv_epg_url: ($('sLiveEPGURL')?.value || '').trim(),
         iptv_sync_interval_hours: parseInt($('sLiveSyncHours')?.value || '12', 10) || 12,
         iptv_include_unlisted: !!$('sLiveIncludeUnlisted')?.checked,
       };

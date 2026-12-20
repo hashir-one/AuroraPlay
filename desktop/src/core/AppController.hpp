@@ -10,6 +10,7 @@
 #include "core/DownloadManager.hpp"
 #include "core/LocalFailoverProxy.hpp"
 #include "core/MusicController.hpp"
+#include "core/RealtimeSyncClient.hpp"
 #include "core/VlcLauncher.hpp"
 
 class AppConfigStore;
@@ -28,6 +29,8 @@ class AppController : public QObject {
     Q_PROPERTY(QString downloadDir READ downloadDir NOTIFY settingsChanged)
     Q_PROPERTY(QString playerEngine READ playerEngine NOTIFY settingsChanged)
     Q_PROPERTY(double volume READ volume WRITE setVolume NOTIFY settingsChanged)
+    Q_PROPERTY(QString prefAudioLang READ prefAudioLang WRITE setPrefAudioLang NOTIFY settingsChanged)
+    Q_PROPERTY(QString prefSubtitleLang READ prefSubtitleLang WRITE setPrefSubtitleLang NOTIFY settingsChanged)
 
     Q_PROPERTY(bool signupEnabled READ signupEnabled NOTIFY serverInfoChanged)
     Q_PROPERTY(bool liveTvEnabled READ liveTvEnabled NOTIFY homeDataChanged)
@@ -68,6 +71,7 @@ class AppController : public QObject {
     Q_PROPERTY(QVariantList liveChannels READ liveChannels NOTIFY liveChannelsDataChanged)
     Q_PROPERTY(int liveTotal READ liveTotal NOTIFY liveChannelsDataChanged)
     Q_PROPERTY(bool liveHasMore READ liveHasMore NOTIFY liveChannelsDataChanged)
+    Q_PROPERTY(QVariantMap liveEpgData READ liveEpgData NOTIFY liveEpgDataChanged)
 
     Q_PROPERTY(QVariantMap currentPlayback READ currentPlayback NOTIFY playbackChanged)
 
@@ -76,6 +80,7 @@ class AppController : public QObject {
     Q_PROPERTY(VlcLauncher* vlc READ vlc CONSTANT)
     Q_PROPERTY(DesktopUpdater* updater READ updater CONSTANT)
     Q_PROPERTY(MusicController* music READ music CONSTANT)
+    Q_PROPERTY(RealtimeSyncClient* sync READ sync CONSTANT)
 
 public:
     explicit AppController(AppConfigStore* config,
@@ -98,6 +103,10 @@ public:
     QString playerEngine() const;
     double volume() const;
     void setVolume(double v);
+    QString prefAudioLang() const;
+    void setPrefAudioLang(const QString& lang);
+    QString prefSubtitleLang() const;
+    void setPrefSubtitleLang(const QString& lang);
 
     bool signupEnabled() const { return m_signupEnabled; }
     bool liveTvEnabled() const { return m_liveTvEnabled; }
@@ -138,6 +147,7 @@ public:
     QVariantList liveChannels() const { return m_liveChannels; }
     int liveTotal() const { return m_liveTotal; }
     bool liveHasMore() const { return m_liveHasMore; }
+    QVariantMap liveEpgData() const { return m_liveEpgData; }
 
     QVariantMap currentPlayback() const { return m_currentPlayback; }
 
@@ -146,6 +156,7 @@ public:
     VlcLauncher* vlc() const { return m_vlc; }
     DesktopUpdater* updater() const { return m_updater; }
     MusicController* music() const { return m_music; }
+    RealtimeSyncClient* sync() const { return m_sync; }
 
     Q_INVOKABLE void bootstrap();
     Q_INVOKABLE void login(const QString& username, const QString& password);
@@ -181,6 +192,8 @@ public:
                                const QString& streamUrl, const QString& downloadUrl, const QString& fileName,
                                const QString& qualityLabel, const QString& posterUrl, double resumeSec,
                                const QVariantList& subtitleTracks = QVariantList(), const QVariantMap& nextEpisode = QVariantMap());
+    Q_INVOKABLE void playEpisodeItem(const QVariantMap& episodeObj);
+    Q_INVOKABLE void prebufferNextEpisode();
     Q_INVOKABLE void playOfflineFile(const QString& downloadId);
     Q_INVOKABLE void openCurrentInVlc();
     Q_INVOKABLE void openUrlInVlc(const QString& url, const QString& title);
@@ -191,8 +204,13 @@ public:
 
     Q_INVOKABLE void loadLiveFilters();
     Q_INVOKABLE void loadLiveChannels(const QString& category, const QString& country, const QString& query, bool favoritesOnly, int offset = 0, bool append = false);
+    Q_INVOKABLE void loadLiveEpg(const QString& channelId);
     Q_INVOKABLE void toggleLiveFavorite(const QString& channelId, bool currentlyFav);
     Q_INVOKABLE void playLiveChannel(const QVariantMap& channel, int streamIndex = 0);
+
+    Q_INVOKABLE void sendVideoHandoff(qint64 positionMs);
+    Q_INVOKABLE void sendMusicHandoff();
+    Q_INVOKABLE void acceptPendingHandoff();
 
     Q_INVOKABLE QString thumbSource(const QString& url) const;
     Q_INVOKABLE QString formatBytes(double bytes) const;
@@ -216,15 +234,18 @@ signals:
     void profilesDataChanged();
     void liveFiltersDataChanged();
     void liveChannelsDataChanged();
+    void liveEpgDataChanged();
     void playbackChanged();
 
     void theaterRequested(const QVariantMap& playback);
+    void theaterRemoteSyncRequested(qint64 positionMs, bool playing, double speed);
     void pauseVideoForMusic();
     void pinChallengeRequired(int profileId, const QString& profileName, const QString& err);
     void passwordChangeResult(bool ok, const QString& err);
 
 private:
     void syncActiveProfileObject();
+    void buildEpisodeContext(qint64 titleId, int currentMsgId, QVariantList* episodesOut, QVariantMap* nextEpOut) const;
 
     AppConfigStore* m_config = nullptr;
     AuroraApiClient* m_api = nullptr;
@@ -233,6 +254,7 @@ private:
     VlcLauncher* m_vlc = nullptr;
     DesktopUpdater* m_updater = nullptr;
     MusicController* m_music = nullptr;
+    RealtimeSyncClient* m_sync = nullptr;
 
     bool m_profilePicked = false;
     bool m_allowAutoSelectProfile = true;
@@ -282,6 +304,8 @@ private:
     int m_liveTotal = 0;
     bool m_liveHasMore = false;
     bool m_liveAppend = false;
+    QVariantMap m_liveEpgData;
 
+    QString m_prebufferedNextEpKey;
     QVariantMap m_currentPlayback;
 };

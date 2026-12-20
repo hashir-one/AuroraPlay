@@ -1,6 +1,9 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import type {
   AudioQuality,
+  HandoffDevice,
+  HandoffEnvelope,
+  HandoffEvent,
   LyricsResult,
   RepeatMode,
   SleepTimerMode,
@@ -12,6 +15,7 @@ import {
   getDirectCDNUrl,
   getPrimaryArtistLine,
   getProxyStreamUrl,
+  handoffApi,
   musicApi,
 } from '../utils/api'
 import { EQ_FREQUENCIES, EQ_PRESETS, WebAudioDSP } from '../utils/dspEngine'
@@ -154,6 +158,11 @@ interface PlayerContextValue {
   refreshLikes: () => Promise<void>
   refreshOfflineIds: () => Promise<void>
   dismissMiniPlayer: () => void
+  pendingHandoff: HandoffEnvelope | null
+  handoffDevices: HandoffDevice[]
+  handoffCurrentSong: (targetDeviceId?: string) => Promise<void>
+  acceptPendingHandoff: () => Promise<void>
+  dismissPendingHandoff: () => Promise<void>
   restoredFromSession: boolean
   showToast: (msg: string) => void
   toastMsg: string
@@ -169,9 +178,28 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
   const dspRef = useRef<WebAudioDSP>(new WebAudioDSP())
   const directAudioRef = useRef<HTMLAudioElement | null>(null)
   const proxyAudioRef = useRef<HTMLAudioElement | null>(null)
+  const preloadAudioRef = useRef<HTMLAudioElement | null>(null)
   const blobUrlRef = useRef<string | null>(null)
   const pendingResumeRef = useRef<number | null>(null)
   const prefetchedForRef = useRef<string>('')
+  const prebufferedSongIdRef = useRef<string>('')
+  const dismissedHandoffIdRef = useRef<string>('')
+  const bootTrackQueryHandledRef = useRef<boolean>(false)
+  const webDeviceIdRef = useRef<string>(
+    (() => {
+      try {
+        const key = 'aurora_music_web_dev_id'
+        let v = localStorage.getItem(key) || ''
+        if (!v) {
+          v = typeof crypto !== 'undefined' && 'randomUUID' in crypto ? crypto.randomUUID().slice(0, 12) : `web-${Date.now().toString(36)}`
+          localStorage.setItem(key, v)
+        }
+        return v
+      } catch {
+        return `web-${Date.now().toString(36)}`
+      }
+    })()
+  )
   const completeReportedRef = useRef<string>('')
   const engagedReportedRef = useRef<string>('')
   const lastSavedPosRef = useRef<number>(0)
@@ -242,6 +270,8 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
   const [likesLoaded, setLikesLoaded] = useState<boolean>(false)
   const [offlineIds, setOfflineIds] = useState<Set<string>>(new Set())
   const [offlineSavingIds, setOfflineSavingIds] = useState<Set<string>>(new Set())
+  const [pendingHandoff, setPendingHandoff] = useState<HandoffEnvelope | null>(null)
+  const [handoffDevices, setHandoffDevices] = useState<HandoffDevice[]>([])
   const [toastMsg, setToastMsg] = useState<string>('')
 
   // Synchronous refs keep active element tracking, EQ state, persistence & MediaSession immune to async React closure lag
@@ -622,6 +652,9 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
       try {
         await playAttempt
         setIsPlaying(true)
+        if (useWebAudio) {
+          dspRef.current.rampFadeIn(0.14)
+        }
         if ('mediaSession' in navigator) {
           navigator.mediaSession.playbackState = 'playing'
         }
@@ -735,6 +768,13 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
       completeReportedRef.current = ''
       engagedReportedRef.current = ''
       prefetchedForRef.current = ''
+      prebufferedSongIdRef.current = ''
+      if (preloadAudioRef.current) {
+        try {
+          preloadAudioRef.current.removeAttribute('src')
+          preloadAudioRef.current.load()
+        } catch {}
+      }
 
       const explicitList = Boolean(opts?.queue && opts.queue.length > 1)
       if (opts?.startRadio) {
@@ -1645,11 +1685,201 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
     setLyrics(null)
   }, [])
 
+  const resolveUpcomingSongForPrebuffer = useCallback((): Song | null => {
+    const cur = currentSongRef.current
+    const q = queueRef.current
+    if (!cur || q.length === 0 || repeatRef.current === 'one' || shuffleRef.current) return null
+    const idx = queueIndexRef.current
+    if (idx >= 0 && idx + 1 < q.length) return q[idx + 1]
+    if (repeatRef.current === 'all' && q.length > 1) return q[0]
+    return null
+  }, [])
+
+  const triggerNextTrackPrebuffer = useCallback((nextSong: Song) => {
+    if (!nextSong?.id || typeof window === 'undefined') return
+    const proxyUrl = getProxyStreamUrl(nextSong, qualityRef.current)
+    const directUrl = getDirectCDNUrl(nextSong, qualityRef.current)
+    const preferProxy = eqEnabledRef.current || useProxyRef.current || autoProxyFallbackRef.current
+    const targetUrl = preferProxy ? proxyUrl : directUrl || proxyUrl
+    if (proxyUrl) {
+      // Warm server-side P2 audioBlockCache first 256 KiB before current track finishes
+      void fetch(proxyUrl, { headers: { Range: 'bytes=0-262143' } }).catch(() => {})
+    }
+    const preEl = preloadAudioRef.current
+    if (preEl && targetUrl) {
+      try {
+        if (preferProxy) preEl.crossOrigin = 'anonymous'
+        else preEl.removeAttribute('crossorigin')
+        preEl.src = targetUrl
+        preEl.load()
+      } catch {}
+    }
+  }, [])
+
   const dismissMiniPlayer = useCallback(() => {
     clearLocalPlayerSnapshot(getCurrentScopeKey())
     clearInMemoryPlayer()
     showToast('Mini-player dismissed')
   }, [clearInMemoryPlayer, getCurrentScopeKey, showToast])
+
+  const handoffCurrentSong = useCallback(
+    async (targetDeviceId?: string) => {
+      const song = currentSongRef.current
+      if (!song) return
+      if (!isAuthenticated) {
+        showToast('Sign in to hand off playback across devices')
+        return
+      }
+      const q = queueRef.current
+      const idx = Math.max(0, queueIndexRef.current)
+      const sliceIds = q.slice(idx, idx + 25).map((s) => s.id).filter(Boolean)
+      const sourceLabel = `Aurora Web (${webDeviceIdRef.current.slice(0, 6)})`
+      try {
+        await handoffApi.send({
+          source_device: sourceLabel,
+          target_device_id: targetDeviceId,
+          kind: 'music',
+          title: song.name,
+          subtitle: getPrimaryArtistLine(song),
+          song_id: song.id,
+          cover_url: getBestImage(song.image, '500x500'),
+          position_ms: Math.max(0, Math.floor(progressRef.current * 1000)),
+          queue_song_ids: sliceIds,
+        })
+        showToast(`Sent "${song.name}" to your other devices`)
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : 'Handoff failed'
+        showToast(msg)
+      }
+    },
+    [isAuthenticated, showToast]
+  )
+
+  const acceptPendingHandoff = useCallback(async () => {
+    const h = pendingHandoff
+    if (!h?.song_id) return
+    dismissedHandoffIdRef.current = h.id
+    setPendingHandoff(null)
+    try {
+      const song = await musicApi.getSong(h.song_id)
+      if (song?.id) {
+        const startSec = Math.max(0, Math.floor((h.position_ms || 0) / 1000))
+        playSong(song, {
+          startSec,
+          startRadio: true,
+          radioMode: 'radio',
+          contextLabel: `Handoff · ${h.source_device || 'Device'}`,
+        })
+      }
+    } catch {
+      showToast('Unable to load handed-off track')
+    }
+    void handoffApi.ack().catch(() => {})
+  }, [pendingHandoff, playSong, showToast])
+
+  const dismissPendingHandoff = useCallback(async () => {
+    if (pendingHandoff?.id) {
+      dismissedHandoffIdRef.current = pendingHandoff.id
+    }
+    setPendingHandoff(null)
+    void handoffApi.ack().catch(() => {})
+  }, [pendingHandoff])
+
+  // Load ?track=<id> deep links (e.g. from Telegram Inline Search) once auth settles
+  useEffect(() => {
+    if (authLoading || bootTrackQueryHandledRef.current) return
+    bootTrackQueryHandledRef.current = true
+    const params = new URLSearchParams(window.location.search)
+    const trackId = (params.get('track') || '').trim()
+    if (!trackId) return
+    const posSec = Math.max(0, Number(params.get('pos') || '0') || 0)
+    void musicApi
+      .getSong(trackId)
+      .then((song) => {
+        if (song?.id) {
+          playSong(song, { startSec: posSec, startRadio: true, radioMode: 'radio', contextLabel: 'Shared Track' })
+          setExpandedPlayer(true)
+        }
+      })
+      .catch(() => {})
+  }, [authLoading, playSong])
+
+  // Maintain live WebSocket subscription to Cross-Device Handoff hub when signed in
+  useEffect(() => {
+    if (!isAuthenticated) {
+      setPendingHandoff(null)
+      setHandoffDevices([])
+      return
+    }
+    let disposed = false
+    let ws: WebSocket | null = null
+    let retryTimer: number | null = null
+    let retryMs = 1500
+    const mySourceTag = `Aurora Web (${webDeviceIdRef.current.slice(0, 6)})`
+
+    const applyEnvelope = (pending?: HandoffEnvelope | null, devices?: HandoffDevice[]) => {
+      if (devices) setHandoffDevices(devices)
+      if (!pending || !pending.id || !pending.song_id || pending.kind !== 'music') {
+        setPendingHandoff(null)
+        return
+      }
+      if (pending.id === dismissedHandoffIdRef.current || pending.source_device === mySourceTag) {
+        return
+      }
+      if (pending.target_device_id && pending.target_device_id !== webDeviceIdRef.current) {
+        return
+      }
+      setPendingHandoff(pending)
+    }
+
+    const connect = () => {
+      if (disposed) return
+      const wsUrl = handoffApi.buildWsUrl(webDeviceIdRef.current, mySourceTag)
+      if (!wsUrl) return
+      try {
+        ws = new WebSocket(wsUrl)
+      } catch {
+        return
+      }
+      ws.onopen = () => {
+        retryMs = 1500
+      }
+      ws.onmessage = (msg) => {
+        try {
+          const ev = JSON.parse(String(msg.data)) as HandoffEvent
+          if (ev.type === 'handoff_cleared') {
+            if (ev.devices) setHandoffDevices(ev.devices)
+            setPendingHandoff(null)
+            return
+          }
+          applyEnvelope(ev.pending, ev.devices)
+        } catch {}
+      }
+      ws.onclose = () => {
+        if (disposed) return
+        retryTimer = window.setTimeout(connect, retryMs)
+        retryMs = Math.min(15000, Math.floor(retryMs * 1.7))
+      }
+    }
+
+    void handoffApi
+      .get()
+      .then((res) => {
+        if (!disposed) applyEnvelope(res.pending, res.devices)
+      })
+      .catch(() => {})
+    connect()
+
+    return () => {
+      disposed = true
+      if (retryTimer !== null) window.clearTimeout(retryTimer)
+      if (ws) {
+        try {
+          ws.close()
+        } catch {}
+      }
+    }
+  }, [isAuthenticated])
 
   // Cue pre-loaded boot snapshot audio immediately on mount after <audio> refs attach
   useEffect(() => {
@@ -1827,6 +2057,17 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
           completeReportedRef.current = currentSong.id
           void musicApi.recordEvent(currentSong.id, 'play_complete', sessionIdRef.current, Math.floor(a.currentTime), currentSong).catch(() => {})
         }
+        const remSec = Number.isFinite(a.duration) && a.duration > 0 ? a.duration - a.currentTime : 999
+        if (remSec <= 15 && remSec > 1.5) {
+          const nextInQ = resolveUpcomingSongForPrebuffer()
+          if (nextInQ && nextInQ.id !== currentSong.id) {
+            const pairKey = `${currentSong.id}->${nextInQ.id}`
+            if (prebufferedSongIdRef.current !== pairKey) {
+              prebufferedSongIdRef.current = pairKey
+              triggerNextTrackPrebuffer(nextInQ)
+            }
+          }
+        }
       },
       onEnded: () => {
         if (!matchesActive()) return
@@ -1972,6 +2213,11 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
         refreshLikes,
         refreshOfflineIds,
         dismissMiniPlayer,
+        pendingHandoff,
+        handoffDevices,
+        handoffCurrentSong,
+        acceptPendingHandoff,
+        dismissPendingHandoff,
         restoredFromSession,
         showToast,
         toastMsg,
@@ -1979,6 +2225,7 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
     >
       <audio ref={directAudioRef} preload="metadata" {...bindAudioHandlers(false)} />
       <audio ref={proxyAudioRef} preload="metadata" crossOrigin="anonymous" {...bindAudioHandlers(true)} />
+      <audio ref={preloadAudioRef} preload="auto" muted style={{ display: 'none' }} />
       {children}
     </PlayerContext.Provider>
   )

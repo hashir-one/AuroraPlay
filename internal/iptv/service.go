@@ -37,6 +37,10 @@ type StoreBackend interface {
 	GetIPTVFilters(ctx context.Context, kidsOnly bool) (db.IPTVFiltersData, error)
 	QueryIPTVChannels(ctx context.Context, userKey string, opts db.IPTVQueryOptions) ([]db.IPTVChannelView, int, error)
 	SetIPTVFavorite(ctx context.Context, userKey, channelID string, add bool) error
+	ReplaceIPTVEPGPrograms(ctx context.Context, pruneBefore time.Time, programs []db.IPTVProgramDTO) error
+	GetIPTVChannelEPG(ctx context.Context, channelID string, from, to time.Time) ([]db.IPTVProgramDTO, error)
+	ListStaleIPTVStreamsForProbe(ctx context.Context, limit int, recheckAfter time.Duration) ([]db.IPTVStreamProbeTarget, error)
+	RecordIPTVStreamProbes(ctx context.Context, results []db.IPTVStreamProbeResult) error
 }
 
 // Service synchronizes Live TV playlists into PostgreSQL with bounded memory overhead
@@ -48,11 +52,39 @@ type Service struct {
 	client  *http.Client
 	apiBase string
 
-	sf      singleflight.Group
-	syncing atomic.Bool
-	wakeCh  chan struct{}
-	bgMu    sync.Mutex
-	started bool
+	sf             singleflight.Group
+	syncing        atomic.Bool
+	wakeCh         chan struct{}
+	bgMu           sync.Mutex
+	started        bool
+	probeClient    *http.Client
+	allowLoopbacks bool
+	epgMu          sync.RWMutex
+	discoveredEPG  string
+	onSyncMu       sync.RWMutex
+	onSyncComplete func()
+}
+
+// SetOnSyncCompleteHook registers a callback fired whenever IPTV data or stream health updates.
+func (s *Service) SetOnSyncCompleteHook(fn func()) {
+	if s == nil {
+		return
+	}
+	s.onSyncMu.Lock()
+	s.onSyncComplete = fn
+	s.onSyncMu.Unlock()
+}
+
+func (s *Service) notifySyncComplete() {
+	if s == nil {
+		return
+	}
+	s.onSyncMu.RLock()
+	fn := s.onSyncComplete
+	s.onSyncMu.RUnlock()
+	if fn != nil {
+		fn()
+	}
 }
 
 // NewService constructs a Live TV sync & catalog service.
@@ -66,6 +98,9 @@ func NewService(cfg *config.Config, log *zap.Logger, store StoreBackend) *Servic
 		db:  store,
 		client: &http.Client{
 			Timeout: 90 * time.Second,
+		},
+		probeClient: &http.Client{
+			Timeout: 6 * time.Second,
 		},
 		apiBase: defaultAPIBase,
 		wakeCh:  make(chan struct{}, 1),
@@ -102,6 +137,9 @@ func (s *Service) StartBackgroundSync(ctx context.Context) {
 
 		ticker := time.NewTicker(45 * time.Minute)
 		defer ticker.Stop()
+		probeTicker := time.NewTicker(5 * time.Minute)
+		defer probeTicker.Stop()
+		var lastEPG time.Time
 
 		checkAndRun := func() {
 			if ctx.Err() != nil || !s.cfg.IsLiveTVEnabled() {
@@ -119,6 +157,15 @@ func (s *Service) StartBackgroundSync(ctx context.Context) {
 				}
 				cancel()
 			}
+			if s.effectiveEPGURL() != "" && time.Since(lastEPG) >= 4*time.Hour {
+				eCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+				if _, eErr := s.SyncEPGNow(eCtx); eErr != nil && !errors.Is(eErr, context.Canceled) {
+					s.log.Debug("Background XMLTV EPG sync skipped", zap.Error(eErr))
+				} else {
+					lastEPG = time.Now()
+				}
+				cancel()
+			}
 		}
 
 		checkAndRun()
@@ -128,7 +175,14 @@ func (s *Service) StartBackgroundSync(ctx context.Context) {
 				return
 			case <-ticker.C:
 				checkAndRun()
+			case <-probeTicker.C:
+				if ctx.Err() == nil && s.cfg.IsLiveTVEnabled() {
+					pCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
+					_, _, _, _ = s.ProbeStaleStreams(pCtx, 30)
+					cancel()
+				}
 			case <-s.wakeCh:
+				lastEPG = time.Time{}
 				checkAndRun()
 			}
 		}
@@ -144,6 +198,99 @@ func (s *Service) WakeScheduler() {
 	case s.wakeCh <- struct{}{}:
 	default:
 	}
+}
+
+// SetAllowLoopbackProbesForTest permits loopback HTTP URLs for unit testing XMLTV & health probes.
+func (s *Service) SetAllowLoopbackProbesForTest(allow bool) {
+	if s != nil {
+		s.allowLoopbacks = allow
+	}
+}
+
+func (s *Service) effectiveEPGURL() string {
+	if s == nil {
+		return ""
+	}
+	if s.cfg != nil {
+		if u := s.cfg.GetIPTVEPGURL(); u != "" {
+			return u
+		}
+	}
+	s.epgMu.RLock()
+	defer s.epgMu.RUnlock()
+	return s.discoveredEPG
+}
+
+// GetChannelEPG returns scheduled programs overlapping [from, to] for channelID.
+func (s *Service) GetChannelEPG(ctx context.Context, channelID string, from, to time.Time) ([]db.IPTVProgramDTO, error) {
+	if s == nil || s.db == nil {
+		return nil, errors.New("database unavailable")
+	}
+	return s.db.GetIPTVChannelEPG(ctx, channelID, from, to)
+}
+
+// SyncEPGNow fetches, streams, and persists current XMLTV program schedules when an EPG feed URL is configured.
+func (s *Service) SyncEPGNow(ctx context.Context) (int, error) {
+	if s == nil || s.db == nil {
+		return 0, errors.New("database unavailable")
+	}
+	epgURL := s.effectiveEPGURL()
+	if epgURL == "" {
+		return 0, nil
+	}
+	v, err, _ := s.sf.Do("epg-sync", func() (any, error) {
+		programs, err := fetchXMLTVStream(ctx, s.client, epgURL, s.allowLoopbacks)
+		if err != nil {
+			return 0, err
+		}
+		if err := s.db.ReplaceIPTVEPGPrograms(ctx, time.Now().UTC().Add(-2*time.Hour), programs); err != nil {
+			return 0, err
+		}
+		s.notifySyncComplete()
+		s.log.Info("IPTV XMLTV EPG synced cleanly", zap.Int("programs", len(programs)))
+		return len(programs), nil
+	})
+	if err != nil {
+		return 0, err
+	}
+	count, _ := v.(int)
+	return count, nil
+}
+
+// ProbeStaleStreams probes up to limit stale/unverified Live TV stream endpoints in bounded concurrency.
+// Returns counts of probed, alive, and dead streams persisted.
+func (s *Service) ProbeStaleStreams(ctx context.Context, limit int) (probed, alive, dead int, err error) {
+	if s == nil || s.db == nil {
+		return 0, 0, 0, errors.New("database unavailable")
+	}
+	if limit <= 0 {
+		limit = 30
+	}
+	targets, err := s.db.ListStaleIPTVStreamsForProbe(ctx, limit, 6*time.Hour)
+	if err != nil || len(targets) == 0 {
+		return 0, 0, 0, err
+	}
+	client := s.probeClient
+	if client == nil {
+		client = &http.Client{Timeout: 6 * time.Second}
+	}
+	results := runStreamProbesBounded(ctx, client, targets, s.allowLoopbacks)
+	if len(results) == 0 {
+		return 0, 0, 0, nil
+	}
+	if err := s.db.RecordIPTVStreamProbes(ctx, results); err != nil {
+		return 0, 0, 0, err
+	}
+	for _, r := range results {
+		probed++
+		if r.Alive {
+			alive++
+		} else {
+			dead++
+		}
+	}
+	s.notifySyncComplete()
+	return probed, alive, dead, nil
 }
 
 // Status returns the current Live TV sync state and channel/stream counts.
@@ -200,6 +347,12 @@ func (s *Service) SyncNow(ctx context.Context) (db.IPTVSyncStatus, error) {
 			_ = s.db.RecordIPTVSyncError(ctx, sErr.Error())
 			return st, sErr
 		}
+		if s.effectiveEPGURL() != "" {
+			if _, eErr := s.SyncEPGNow(ctx); eErr != nil && !errors.Is(eErr, context.Canceled) {
+				s.log.Debug("IPTV post-sync EPG refresh skipped", zap.Error(eErr))
+			}
+		}
+		s.notifySyncComplete()
 		return st, nil
 	})
 	if v != nil {
@@ -440,9 +593,14 @@ func (s *Service) performSync(ctx context.Context) (db.IPTVSyncStatus, error) {
 	// 6. Overlay or load optional custom M3U playlist URL configured by the admin.
 	if customURL != "" && (mode == "custom_only" || mode == "merged") {
 		if err := s.fetchStream(ctx, customURL, func(resp *http.Response) error {
-			entries, pErr := ParseCustomM3U(resp.Body)
+			entries, tvgURL, pErr := ParseCustomM3UWithMeta(resp.Body)
 			if pErr != nil {
 				return pErr
+			}
+			if tvgURL != "" {
+				s.epgMu.Lock()
+				s.discoveredEPG = tvgURL
+				s.epgMu.Unlock()
 			}
 			for _, e := range entries {
 				acc := channelMap[e.ChannelID]

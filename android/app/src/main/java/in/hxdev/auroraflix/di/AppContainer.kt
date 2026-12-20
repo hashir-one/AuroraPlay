@@ -20,8 +20,10 @@ import `in`.hxdev.auroraflix.music.MusicPlaybackController
 import `in`.hxdev.auroraflix.music.data.MusicApiClient
 import `in`.hxdev.auroraflix.music.data.MusicOfflineManager
 import `in`.hxdev.auroraflix.music.data.MusicPreferences
+import `in`.hxdev.auroraflix.player.AuroraCastManager
 import `in`.hxdev.auroraflix.player.ClusterRangeDataSource
 import `in`.hxdev.auroraflix.player.LiveChannelSessionStore
+import `in`.hxdev.auroraflix.player.RealtimeSyncManager
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -60,6 +62,8 @@ class AppContainer(context: Context) {
     }
 
     val liveSessionStore = LiveChannelSessionStore()
+    val syncManager = RealtimeSyncManager(apiClient, authStorage, userPreferences)
+    val castManager = AuroraCastManager(appContext)
 
     val musicPreferences = MusicPreferences(appContext)
     val musicApiClient = MusicApiClient(coreClient = apiClient)

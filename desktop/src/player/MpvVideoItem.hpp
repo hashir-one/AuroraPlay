@@ -39,6 +39,10 @@ class MpvVideoItem : public QQuickFramebufferObject {
     Q_PROPERTY(QVariantList subtitleTracks READ subtitleTracks NOTIFY tracksChanged)
     Q_PROPERTY(int currentAudioId READ currentAudioId NOTIFY tracksChanged)
     Q_PROPERTY(int currentSubtitleId READ currentSubtitleId NOTIFY tracksChanged)
+    Q_PROPERTY(double audioDelay READ audioDelay WRITE setAudioDelay NOTIFY delayChanged)
+    Q_PROPERTY(double subDelay READ subDelay WRITE setSubDelay NOTIFY delayChanged)
+    Q_PROPERTY(QString preferredAudioLang READ preferredAudioLang WRITE setPreferredAudioLang NOTIFY trackPrefsChanged)
+    Q_PROPERTY(QString preferredSubtitleLang READ preferredSubtitleLang WRITE setPreferredSubtitleLang NOTIFY trackPrefsChanged)
 
 public:
     explicit MpvVideoItem(QQuickItem* parent = nullptr);
@@ -62,6 +66,10 @@ public:
     QVariantList subtitleTracks() const { return m_subtitleTracks; }
     int currentAudioId() const { return m_currentAid; }
     int currentSubtitleId() const { return m_currentSid; }
+    double audioDelay() const { return m_audioDelay; }
+    double subDelay() const { return m_subDelay; }
+    QString preferredAudioLang() const { return m_preferredAudioLang; }
+    QString preferredSubtitleLang() const { return m_preferredSubtitleLang; }
 
     Q_INVOKABLE void loadMedia(const QString& url, double resumeSec = 0.0, const QVariantList& sidecarSubtitles = QVariantList(),
                                const QString& userAgent = QString(), const QString& referrer = QString(), bool isLive = false);
@@ -79,6 +87,10 @@ public:
     Q_INVOKABLE void cycleAspectMode();
     Q_INVOKABLE void setAudioTrack(int id);
     Q_INVOKABLE void setSubtitleTrack(int id); // 0 disables subtitles
+    Q_INVOKABLE void setAudioDelay(double sec);
+    Q_INVOKABLE void setSubDelay(double sec);
+    Q_INVOKABLE void setPreferredAudioLang(const QString& lang);
+    Q_INVOKABLE void setPreferredSubtitleLang(const QString& lang);
     Q_INVOKABLE void addExternalSubtitle(const QString& url, const QString& title = QString(), const QString& lang = QString());
 
     mpv_handle* handle() const { return m_session ? m_session->handle : nullptr; }
@@ -100,6 +112,8 @@ signals:
     void cornerRadiusChanged();
     void mediaMetadataChanged();
     void tracksChanged();
+    void delayChanged();
+    void trackPrefsChanged();
     void progressReportDue(qint64 positionMs, qint64 durationMs);
     void playbackFinished(bool reachedEof, const QString& error);
 
@@ -140,6 +154,13 @@ private:
     QVariantList m_subtitleTracks;
     int m_currentAid = 0;
     int m_currentSid = 0;
+    double m_audioDelay = 0.0;
+    double m_subDelay = 0.0;
+    QString m_preferredAudioLang;
+    QString m_preferredSubtitleLang;
+    bool m_audioPrefApplied = false;
+    bool m_subPrefApplied = false;
+    bool m_eofEmitted = false;
 
     bool m_renderReady = false;
     QString m_deferredUrl;

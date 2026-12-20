@@ -7,6 +7,8 @@ import type {
   BlockedEntity,
   CatalogPlaylist,
   FollowedArtist,
+  HandoffDevice,
+  HandoffEnvelope,
   HomeFeed,
   LyricsResult,
   NowPlayingState,
@@ -280,6 +282,38 @@ export const musicApi = {
       method: 'PUT',
       body: JSON.stringify({ song_ids: songIds }),
     }),
+}
+
+export const handoffApi = {
+  get: () => reqJSON<{ ok: boolean; pending?: HandoffEnvelope | null; devices: HandoffDevice[] }>(apiPath('/api/app/handoff')),
+  send: (payload: {
+    source_device: string
+    target_device_id?: string
+    kind: 'video' | 'music' | 'live'
+    title: string
+    subtitle?: string
+    song_id?: string
+    cover_url?: string
+    position_ms?: number
+    queue_song_ids?: string[]
+  }) =>
+    reqJSON<{ ok: boolean; pending: HandoffEnvelope; devices: HandoffDevice[] }>(apiPath('/api/app/handoff'), {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  ack: () => reqJSON<{ ok: boolean }>(apiPath('/api/app/handoff'), { method: 'DELETE' }),
+  buildWsUrl: (deviceId: string, deviceName: string): string | null => {
+    const tok = getStoredToken()
+    if (!tok || typeof window === 'undefined') return null
+    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
+    const params = new URLSearchParams({
+      token: tok,
+      device_id: deviceId,
+      device_name: deviceName,
+      platform: 'web',
+    })
+    return `${proto}//${window.location.host}/api/app/handoff/ws?${params.toString()}`
+  },
 }
 
 export function getBestImage(images?: { quality: string; url: string }[], preferred: '500x500' | '150x150' | '50x50' = '500x500'): string {

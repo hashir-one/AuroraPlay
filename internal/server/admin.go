@@ -6,6 +6,9 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"runtime"
 	"sort"
 	"strconv"
@@ -555,6 +558,119 @@ func (s *Server) syncRuntimeDeps(updated config.RuntimeSettings, immediate bool)
 			}()
 		}
 	}
+	if immediate {
+		s.syncAutoUpdateHostEnvAndTimer(updated)
+	}
+}
+
+func (s *Server) syncAutoUpdateHostEnvAndTimer(updated config.RuntimeSettings) {
+	if s == nil || s.cfg == nil || s.cfg.IsWorkerMode() {
+		return
+	}
+	envPath := strings.TrimSpace(s.cfg.EnvFilePath)
+	if envPath == "" && runtime.GOOS != "windows" {
+		if _, err := os.Stat("/etc/tg-dirl/tg-dirl.env"); err == nil {
+			envPath = "/etc/tg-dirl/tg-dirl.env"
+		}
+	}
+	if envPath != "" {
+		_ = upsertEnvFileKeys(envPath, map[string]string{
+			"AUTO_UPDATE_ENABLED": strconv.FormatBool(updated.AutoUpdateEnabled),
+			"AUTO_UPDATE_FLEET":   strconv.FormatBool(updated.AutoUpdateFleet),
+		})
+	}
+	syncFn := s.cdTimerSyncFn
+	if syncFn == nil {
+		syncFn = applySystemdAutoUpdateTimer
+	}
+	go func(enabled bool) {
+		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+		defer cancel()
+		syncFn(ctx, enabled)
+	}(updated.AutoUpdateEnabled)
+}
+
+func upsertEnvFileKeys(path string, updates map[string]string) error {
+	if path == "" || len(updates) == 0 {
+		return nil
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	lines := strings.Split(strings.ReplaceAll(string(raw), "\r\n", "\n"), "\n")
+	applied := make(map[string]bool, len(updates))
+	for i, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		eq := strings.IndexByte(trimmed, '=')
+		if eq <= 0 {
+			continue
+		}
+		k := strings.TrimSpace(strings.TrimPrefix(trimmed[:eq], "export "))
+		if val, ok := updates[k]; ok {
+			lines[i] = k + "=" + val
+			applied[k] = true
+		}
+	}
+	missing := make([]string, 0, len(updates))
+	for k := range updates {
+		if !applied[k] {
+			missing = append(missing, k)
+		}
+	}
+	sort.Strings(missing)
+	for _, k := range missing {
+		if len(lines) > 0 && lines[len(lines)-1] == "" {
+			lines[len(lines)-1] = k + "=" + updates[k]
+			lines = append(lines, "")
+		} else {
+			lines = append(lines, k+"="+updates[k])
+		}
+	}
+	out := strings.Join(lines, "\n")
+	dir := filepath.Dir(path)
+	tmp, tErr := os.CreateTemp(dir, ".env-sync-*")
+	if tErr != nil {
+		return tErr
+	}
+	tmpName := tmp.Name()
+	if _, wErr := tmp.WriteString(out); wErr != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+		return wErr
+	}
+	if cErr := tmp.Close(); cErr != nil {
+		_ = os.Remove(tmpName)
+		return cErr
+	}
+	if st, sErr := os.Stat(path); sErr == nil {
+		_ = os.Chmod(tmpName, st.Mode().Perm())
+	}
+	if rErr := os.Rename(tmpName, path); rErr != nil {
+		_ = os.Remove(tmpName)
+		return rErr
+	}
+	return nil
+}
+
+func applySystemdAutoUpdateTimer(ctx context.Context, enabled bool) {
+	if runtime.GOOS == "windows" {
+		return
+	}
+	if _, err := exec.LookPath("systemctl"); err != nil {
+		return
+	}
+	if out, err := exec.CommandContext(ctx, "systemctl", "list-unit-files", "aurora-autoupdate.timer").Output(); err != nil || !strings.Contains(string(out), "aurora-autoupdate.timer") {
+		return
+	}
+	if enabled {
+		_ = exec.CommandContext(ctx, "systemctl", "enable", "--now", "aurora-autoupdate.timer").Run()
+	} else {
+		_ = exec.CommandContext(ctx, "systemctl", "disable", "--now", "aurora-autoupdate.timer").Run()
+	}
 }
 
 func (s *Server) handleAdminProbeRemoteWorkers(w http.ResponseWriter, r *http.Request) {
@@ -680,6 +796,7 @@ func (s *Server) handleAdminCatalogSync(w http.ResponseWriter, r *http.Request) 
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
+	s.invalidateCatalogCache()
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "summary": sum})
 }
 

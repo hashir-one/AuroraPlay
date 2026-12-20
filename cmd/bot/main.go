@@ -197,7 +197,10 @@ func runServer(envPath string) error {
 
 	var pgStore *db.Store
 	if cfg.DatabaseURL != "" {
-		opened, dbErr := db.Open(ctx, cfg.DatabaseURL, log)
+		opened, dbErr := db.OpenWithOptions(ctx, cfg.DatabaseURL, log, db.PoolOptions{
+			MaxConns: int32(cfg.DBMaxConns),
+			MinConns: int32(cfg.DBMinConns),
+		})
 		if dbErr != nil {
 			log.Warn("PostgreSQL unavailable; continuing with local JSON storage", zap.Error(dbErr))
 		} else {
@@ -303,6 +306,7 @@ func runServer(envPath string) error {
 			httpSrv.AttachIPTV(iptvSvc)
 			musicSvc := music.NewService(music.NewPGStore(pgStore), music.NewJioSaavnProvider("", nil))
 			httpSrv.AttachMusic(musicSvc)
+			h.AttachMusic(newBotMusicAdapter(musicSvc))
 			musicSched = music.NewScheduler(musicSvc.Store, log)
 		}
 	}
@@ -390,6 +394,9 @@ func runServer(envPath string) error {
 	if musicSched != nil {
 		musicSched.Start(ctx, 20*time.Minute)
 	}
+	if !cfg.IsWorkerMode() {
+		httpSrv.StartHealthMonitor(ctx)
+	}
 
 	select {
 	case <-ctx.Done():
@@ -422,4 +429,45 @@ func newTeeLogger(lvl zap.AtomicLevel, sink *state.LogSink) *zap.Logger {
 	encCfg.EncodeTime = zapcore.ISO8601TimeEncoder
 	consoleCore := zapcore.NewCore(zapcore.NewJSONEncoder(encCfg), zapcore.Lock(os.Stdout), lvl)
 	return zap.New(zapcore.NewTee(consoleCore, sink), zap.AddCaller())
+}
+
+type botMusicAdapter struct {
+	svc *music.Service
+}
+
+func newBotMusicAdapter(svc *music.Service) bot.MusicInlineSearcher {
+	return &botMusicAdapter{svc: svc}
+}
+
+func (a *botMusicAdapter) SearchInlineSongs(ctx context.Context, query string, limit int) ([]bot.InlineSongResult, error) {
+	if a == nil || a.svc == nil || a.svc.Provider == nil {
+		return nil, nil
+	}
+	res, err := a.svc.Provider.SearchSongs(ctx, query, 1, limit)
+	if err != nil || res == nil {
+		return nil, err
+	}
+	out := make([]bot.InlineSongResult, 0, len(res.Results))
+	for _, s := range res.Results {
+		artist := ""
+		if len(s.Artists.Primary) > 0 {
+			artist = s.Artists.Primary[0].Name
+		} else if len(s.Artists.All) > 0 {
+			artist = s.Artists.All[0].Name
+		}
+		img := ""
+		if len(s.Image) > 0 {
+			img = s.Image[len(s.Image)-1].URL
+		}
+		out = append(out, bot.InlineSongResult{
+			ID:       s.ID,
+			Title:    s.Name,
+			Artist:   artist,
+			Album:    s.Album.Name,
+			Duration: s.Duration,
+			Year:     s.Year,
+			ImageURL: img,
+		})
+	}
+	return out, nil
 }

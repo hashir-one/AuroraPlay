@@ -43,6 +43,7 @@ type RemoteNodeStatus struct {
 	NodeRole             string    `json:"node_role,omitempty"`
 	Healthy              bool      `json:"healthy"`
 	Ready                bool      `json:"ready"`
+	Standby              bool      `json:"standby,omitempty"`
 	Mode                 string    `json:"mode"`
 	Version              string    `json:"version,omitempty"`
 	Commit               string    `json:"commit,omitempty"`
@@ -392,6 +393,7 @@ func (np *NodePool) ApplyHeartbeat(hb HeartbeatPayload) bool {
 	next.MemLimitMB = hb.MemLimitMB
 	next.Ready = hb.Ready
 	next.Healthy = hb.Ready
+	next.Standby = hb.Standby && !hb.Ready
 	if next.BotTotal == 0 {
 		next.BotTotal = next.BotWorkers
 	}
@@ -399,7 +401,7 @@ func (np *NodePool) ApplyHeartbeat(hb HeartbeatPayload) bool {
 		next.BotReady = next.BotTotal
 	}
 	if !next.Healthy {
-		if next.Tier == NodeTierStandby && next.BotTotal == 0 {
+		if next.Standby || (next.Tier == NodeTierStandby && next.BotTotal == 0) {
 			next.Error = ""
 		} else {
 			next.Error = "worker not ready"
@@ -567,6 +569,7 @@ func (np *NodePool) probeOne(ctx context.Context, baseURL string) RemoteNodeStat
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 16*1024))
 	var payload struct {
 		Status               string   `json:"status"`
+		Standby              bool     `json:"standby"`
 		Ready                *bool    `json:"ready"`
 		Mode                 string   `json:"mode"`
 		NodeID               string   `json:"node_id"`
@@ -633,9 +636,11 @@ func (np *NodePool) probeOne(ctx context.Context, baseURL string) RemoteNodeStat
 	if resp.StatusCode == http.StatusOK && (st.Ready || payload.Status == "ok") {
 		st.Healthy = true
 		st.Ready = true
-	} else if payload.Status == "standby" && resp.StatusCode == http.StatusOK {
+		st.Standby = false
+	} else if (payload.Status == "standby" || payload.Standby) && resp.StatusCode == http.StatusOK {
 		st.Healthy = false
 		st.Ready = false
+		st.Standby = true
 		st.Error = ""
 	} else if st.Error == "" {
 		st.Error = "status " + http.StatusText(resp.StatusCode)
@@ -851,6 +856,9 @@ func (np *NodePool) isHybridBorrowableLocked(st RemoteNodeStatus, pending int, n
 func (np *NodePool) elasticStateLocked(st RemoteNodeStatus, pending int, now time.Time, prearm, spill bool) string {
 	switch st.Tier {
 	case NodeTierStreamApp:
+		if st.Standby {
+			return "standby"
+		}
 		if !st.Healthy {
 			return "offline"
 		}
@@ -859,6 +867,9 @@ func (np *NodePool) elasticStateLocked(st RemoteNodeStatus, pending int, now tim
 		}
 		return "tier1"
 	case NodeTierHybrid, NodeTierWorker:
+		if st.Standby {
+			return "standby"
+		}
 		if !st.Healthy {
 			return "offline"
 		}

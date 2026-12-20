@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gotd/td/tg"
@@ -33,7 +34,10 @@ type workerFloodPacer interface {
 	NoteFloodWait(workerID string, d time.Duration)
 }
 
-const subChunkBlockSize int64 = 262144 // 256 KiB aligned MTProto sub-block for instant small header/cue probes
+const (
+	subChunkBlockSize      int64 = 262144 // 256 KiB aligned MTProto sub-block for instant small header/cue probes
+	defaultSubChunkCacheMB       = 16     // Bounded 16 MiB RAM cache for aligned 256 KiB header/moov/Cues probes
+)
 
 // SubChunkFetcher is an optional extension allowing aligned sub-block reads (e.g. 256 KiB) for tiny probes.
 type SubChunkFetcher interface {
@@ -243,12 +247,14 @@ func (f *TelegramFetcher) FetchSubChunk(ctx context.Context, workerID string, me
 // Streamer coordinates range-bounded parallel MTProto chunk prefetching with bounded RAM usage
 // and optional K-bot chunk striping on longer playback/download ranges.
 type Streamer struct {
-	cfg     *config.Config
-	log     *zap.Logger
-	fetcher ChunkFetcher
-	pool    *BufferPool
-	cache   *ChunkCache
-	sf      singleflight.Group
+	cfg      *config.Config
+	log      *zap.Logger
+	fetcher  ChunkFetcher
+	pool     *BufferPool
+	cache    *ChunkCache
+	subCache *SubChunkCache
+	sf       singleflight.Group
+	subSF    singleflight.Group
 
 	bwHookMu sync.RWMutex
 	onBytes  func(int64)
@@ -256,12 +262,18 @@ type Streamer struct {
 
 // NewStreamer creates a Streamer using cfg and fetcher.
 func NewStreamer(cfg *config.Config, log *zap.Logger, fetcher ChunkFetcher) *Streamer {
+	chunkMB := cfg.GetChunkCacheMB()
+	subMB := 0
+	if chunkMB > 0 {
+		subMB = defaultSubChunkCacheMB
+	}
 	return &Streamer{
-		cfg:     cfg,
-		log:     log.Named("streamer"),
-		fetcher: fetcher,
-		pool:    NewBufferPool(),
-		cache:   NewChunkCache(cfg.GetChunkCacheMB()),
+		cfg:      cfg,
+		log:      log.Named("streamer"),
+		fetcher:  fetcher,
+		pool:     NewBufferPool(),
+		cache:    NewChunkCache(chunkMB),
+		subCache: NewSubChunkCache(subMB),
 	}
 }
 
@@ -298,6 +310,13 @@ func (s *Streamer) ResizeCache(maxMB int) {
 	if s.cache != nil {
 		s.cache.Resize(maxMB)
 	}
+	if s.subCache != nil {
+		if maxMB > 0 {
+			s.subCache.Resize(defaultSubChunkCacheMB)
+		} else {
+			s.subCache.Resize(0)
+		}
+	}
 }
 
 // CacheStats returns live chunk cache telemetry.
@@ -306,6 +325,18 @@ func (s *Streamer) CacheStats() (entries int, capacityMB int, hits, misses int64
 		return 0, 0, 0, 0
 	}
 	return s.cache.Stats()
+}
+
+// CacheByteStats returns byte usage and sub-chunk cache stats for monitoring.
+func (s *Streamer) CacheByteStats() (chunkBytes int64, subHits, subMisses, subBytes int64) {
+	if s.cache != nil {
+		chunkBytes = s.cache.BytesUsed()
+	}
+	if s.subCache != nil {
+		_, _, subHits, subMisses = s.subCache.Stats()
+		subBytes = s.subCache.BytesUsed()
+	}
+	return chunkBytes, subHits, subMisses, subBytes
 }
 
 func (s *Streamer) reportBytes(n int64) {
@@ -345,6 +376,7 @@ type stripePool struct {
 	slots    []*stripeSlot
 	tried    map[string]bool
 	fileSize int64
+	refs     atomic.Int32
 }
 
 func newStripePool(workers []AcquiredWorker, primaryMeta *tginternal.FileMeta, fileSize int64) *stripePool {
@@ -360,10 +392,18 @@ func newStripePool(workers []AcquiredWorker, primaryMeta *tginternal.FileMeta, f
 			meta:     m,
 		}
 	}
-	return &stripePool{
+	sp := &stripePool{
 		slots:    slots,
 		tried:    make(map[string]bool),
 		fileSize: fileSize,
+	}
+	sp.refs.Store(1)
+	return sp
+}
+
+func (sp *stripePool) retain() {
+	if sp != nil {
+		sp.refs.Add(1)
 	}
 }
 
@@ -386,6 +426,9 @@ func (sp *stripePool) slotForChunk(chunkIdx int64) *stripeSlot {
 }
 
 func (sp *stripePool) close() {
+	if sp == nil || sp.refs.Add(-1) > 0 {
+		return
+	}
 	sp.mu.Lock()
 	slots := append([]*stripeSlot(nil), sp.slots...)
 	sp.mu.Unlock()
@@ -645,6 +688,26 @@ func (s *Streamer) StreamRange(ctx context.Context, w io.Writer, meta *tginterna
 	lastChunk := end / ChunkSize
 	lastFileChunk := (meta.Size - 1) / ChunkSize
 	totalChunks := (lastChunk - firstChunk) + 1
+	cacheMB := s.cfg.GetChunkCacheMB()
+	cacheEligible := isChunkCacheEligible(firstChunk, lastFileChunk, meta.Size, cacheMB)
+
+	subEligible := firstChunk == lastChunk && (start/subChunkBlockSize) == (end/subChunkBlockSize)
+	subOffset := (start / subChunkBlockSize) * subChunkBlockSize
+	var preCheckedChunk, preCheckedSub bool
+	if firstChunk == lastChunk && cacheMB > 0 {
+		if cacheEligible {
+			preCheckedChunk = true
+			if cached, ok := s.cache.Get(ChunkKey{ChannelID: meta.ChannelID, MsgID: meta.MsgID, Index: firstChunk}); ok {
+				return s.writeBlockSlice(w, cached, firstChunk*ChunkSize, start, end)
+			}
+		}
+		if subEligible && s.subCache != nil {
+			preCheckedSub = true
+			if subCached, ok := s.subCache.Get(SubChunkKey{ChannelID: meta.ChannelID, MsgID: meta.MsgID, Offset: subOffset}); ok {
+				return s.writeBlockSlice(w, subCached, subOffset, start, end)
+			}
+		}
+	}
 
 	wantK := 1
 	if totalChunks >= minStripeChunks {
@@ -659,23 +722,8 @@ func (s *Streamer) StreamRange(ctx context.Context, w io.Writer, meta *tginterna
 		return 0, err
 	}
 
-	// Ensure primary worker[0] resolves metadata with initial failover just like single-worker mode.
-	primarySlot := &stripeSlot{
-		workerID: workers[0].WorkerID,
-		release:  workers[0].Release,
-	}
-	sp := &stripePool{
-		slots:    make([]*stripeSlot, len(workers)),
-		tried:    make(map[string]bool),
-		fileSize: meta.Size,
-	}
-	sp.slots[0] = primarySlot
-	for i := 1; i < len(workers); i++ {
-		sp.slots[i] = &stripeSlot{
-			workerID: workers[i].WorkerID,
-			release:  workers[i].Release,
-		}
-	}
+	sp := newStripePool(workers, nil, meta.Size)
+	primarySlot := sp.primarySlot()
 	defer sp.close()
 
 	primaryMeta, err := metaForWorkerWithChannel(ctx, s.fetcher, meta.ChannelID, meta.MsgID, primarySlot.workerID)
@@ -694,7 +742,15 @@ func (s *Streamer) StreamRange(ctx context.Context, w io.Writer, meta *tginterna
 			zap.Error(err),
 		)
 		primaryMeta = nextMeta
+		if primaryMeta.ChannelID == 0 && meta.ChannelID != 0 {
+			primarySlot.mu.Lock()
+			primaryMeta.ChannelID = meta.ChannelID
+			primarySlot.mu.Unlock()
+		}
 	} else {
+		if primaryMeta.ChannelID == 0 && meta.ChannelID != 0 {
+			primaryMeta.ChannelID = meta.ChannelID
+		}
 		primarySlot.mu.Lock()
 		primarySlot.meta = primaryMeta
 		primarySlot.mu.Unlock()
@@ -702,27 +758,28 @@ func (s *Streamer) StreamRange(ctx context.Context, w io.Writer, meta *tginterna
 
 	// Fast path for tiny bounded probes (<= 256 KiB aligned inside a single sub-block) when uncached:
 	// retrieves a 256 KiB MTProto block instead of stalling on a full 1 MiB Telegram read.
-	if scf, hasSub := s.fetcher.(SubChunkFetcher); hasSub && firstChunk == lastChunk {
-		subIdxStart := start / subChunkBlockSize
-		subIdxEnd := end / subChunkBlockSize
-		if subIdxStart == subIdxEnd {
-			subOffset := subIdxStart * subChunkBlockSize
-			key := ChunkKey{ChannelID: primaryMeta.ChannelID, MsgID: primaryMeta.MsgID, Index: firstChunk}
-			if _, cachedHit := s.cache.Get(key); !cachedHit {
-				if subBytes, subPooled, subErr := s.fetchSubChunkWithRetry(ctx, sp, primarySlot, scf, meta.ChannelID, meta.MsgID, subOffset, int(subChunkBlockSize)); subErr == nil {
-					sliceStart := start - subOffset
-					sliceEnd := (end - subOffset) + 1
-					if sliceStart >= 0 && sliceEnd <= int64(len(subBytes)) && sliceEnd >= sliceStart {
-						n, wErr := w.Write(subBytes[sliceStart:sliceEnd])
-						s.pool.Put(subPooled)
-						s.reportBytes(int64(n))
-						if f, ok := w.(http.Flusher); ok && wErr == nil {
-							f.Flush()
-						}
-						return int64(n), wErr
-					}
+	if firstChunk == lastChunk {
+		key := ChunkKey{ChannelID: primaryMeta.ChannelID, MsgID: primaryMeta.MsgID, Index: firstChunk}
+		sameIdentity := primaryMeta.ChannelID == meta.ChannelID && primaryMeta.MsgID == meta.MsgID
+		if cacheEligible && (!preCheckedChunk || !sameIdentity) {
+			if cached, ok := s.cache.Get(key); ok {
+				return s.writeBlockSlice(w, cached, firstChunk*ChunkSize, start, end)
+			}
+		}
+		if scf, hasSub := s.fetcher.(SubChunkFetcher); hasSub && subEligible {
+			subBytes, subPooled, subErr := s.fetchSubChunkCoalesced(
+				ctx, sp, primarySlot, scf, primaryMeta.ChannelID, primaryMeta.MsgID,
+				subOffset, int(subChunkBlockSize), cacheMB > 0, preCheckedSub && sameIdentity,
+			)
+			if subErr == nil {
+				n, wErr := s.writeBlockSlice(w, subBytes, subOffset, start, end)
+				if subPooled != nil {
 					s.pool.Put(subPooled)
 				}
+				return n, wErr
+			}
+			if ctx.Err() != nil {
+				return 0, ctx.Err()
 			}
 		}
 	}
@@ -851,6 +908,82 @@ func (s *Streamer) StreamRange(ctx context.Context, w io.Writer, meta *tginterna
 	return writtenTotal, nil
 }
 
+func isChunkCacheEligible(chunkIdx, lastFileChunk, fileSize int64, cacheMB int) bool {
+	return cacheMB > 0 && (chunkIdx <= 3 || chunkIdx == lastFileChunk || fileSize <= 32*ChunkSize)
+}
+
+func (s *Streamer) writeBlockSlice(w io.Writer, block []byte, blockOffset, start, end int64) (int64, error) {
+	sliceStart := start - blockOffset
+	sliceEnd := (end - blockOffset) + 1
+	if sliceStart < 0 || sliceEnd > int64(len(block)) || sliceEnd < sliceStart {
+		return 0, fmt.Errorf("slice [%d:%d] out of block bounds len=%d", sliceStart, sliceEnd, len(block))
+	}
+	n, wErr := w.Write(block[sliceStart:sliceEnd])
+	s.reportBytes(int64(n))
+	if f, ok := w.(http.Flusher); ok && wErr == nil {
+		f.Flush()
+	}
+	return int64(n), wErr
+}
+
+func (s *Streamer) fetchSubChunkCoalesced(
+	ctx context.Context,
+	sp *stripePool,
+	slot *stripeSlot,
+	scf SubChunkFetcher,
+	channelID int64,
+	msgID int,
+	offset int64,
+	limit int,
+	cacheEnabled bool,
+	alreadyChecked bool,
+) ([]byte, *[]byte, error) {
+	if !cacheEnabled || s.subCache == nil {
+		return s.fetchSubChunkWithRetry(ctx, sp, slot, scf, channelID, msgID, offset, limit)
+	}
+	subKey := SubChunkKey{ChannelID: channelID, MsgID: msgID, Offset: offset}
+	if !alreadyChecked {
+		if cached, ok := s.subCache.Get(subKey); ok {
+			return cached, nil, nil
+		}
+	}
+	sfKey := fmt.Sprintf("%d:%d:%d", channelID, msgID, offset)
+	sp.retain()
+	ch := s.subSF.DoChan(sfKey, func() (any, error) {
+		if cached, ok := s.subCache.Get(subKey); ok {
+			return cached, nil
+		}
+		fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 35*time.Second)
+		defer cancel()
+
+		subBytes, subPooled, err := s.fetchSubChunkWithRetry(fetchCtx, sp, slot, scf, channelID, msgID, offset, limit)
+		if err != nil {
+			return nil, err
+		}
+		copied := make([]byte, len(subBytes))
+		copy(copied, subBytes)
+		s.pool.Put(subPooled)
+		s.subCache.AddOwned(subKey, copied)
+		return copied, nil
+	})
+
+	select {
+	case res := <-ch:
+		sp.close()
+		if res.Err != nil {
+			return nil, nil, res.Err
+		}
+		data, _ := res.Val.([]byte)
+		return data, nil, nil
+	case <-ctx.Done():
+		go func() {
+			<-ch
+			sp.close()
+		}()
+		return nil, nil, ctx.Err()
+	}
+}
+
 func (s *Streamer) fetchSubChunkWithRetry(
 	ctx context.Context,
 	sp *stripePool,
@@ -889,9 +1022,29 @@ func (s *Streamer) fetchSubChunkWithRetry(
 			}
 		}
 		if waitDur, isFlood := tgerr.AsFloodWait(err); isFlood {
-			if nextID, _, ok := sp.failoverSlot(ctx, s.fetcher, slot, curMeta.ChannelID, curMeta.MsgID, workerID, waitDur); ok && nextID != "" {
-				continue
+			if waitDur <= 0 {
+				waitDur = 500 * time.Millisecond
 			}
+			if waitDur >= minFailoverFloodWait {
+				if nextID, _, ok := sp.failoverSlot(ctx, s.fetcher, slot, curMeta.ChannelID, curMeta.MsgID, workerID, waitDur); ok && nextID != "" {
+					continue
+				}
+			}
+			if pacer, ok := s.fetcher.(workerFloodPacer); ok {
+				pacer.NoteFloodWait(workerID, waitDur+200*time.Millisecond)
+			}
+			if waitDur <= 3*time.Second && attempt < 2 {
+				timer := time.NewTimer(waitDur + 200*time.Millisecond)
+				select {
+				case <-timer.C:
+					continue
+				case <-ctx.Done():
+					timer.Stop()
+					s.pool.Put(buf)
+					return nil, nil, ctx.Err()
+				}
+			}
+			s.fetcher.MarkWorkerCooldown(workerID, waitDur)
 			s.pool.Put(buf)
 			return nil, nil, err
 		}
@@ -939,7 +1092,7 @@ func (s *Streamer) loadChunk(
 
 			copied := make([]byte, n)
 			copy(copied, (*pooled)[:n])
-			s.cache.Add(key, copied)
+			s.cache.AddOwned(key, copied)
 			return copied, nil
 		})
 		if err != nil {

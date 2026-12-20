@@ -8,9 +8,11 @@ import "../components"
 Item {
     id: theater
     property bool fullscreenActive: false
+    property bool pipActive: false
     property bool theaterActive: true
     property bool drawerOpen: true
-    property int drawerTab: 0 // 0 = Tracks & Info, 1 = Downloads
+    property int drawerTab: 0 // 0 = Tracks & Info, 1 = Episodes, 2 = Watch Party, 3 = Saved
+    property bool _applyingRemoteSync: false
     property bool controlsVisible: true
     property bool controlsLocked: false
     property bool audioMenuOpen: false
@@ -25,11 +27,19 @@ Item {
     property bool skipIntroDismissed: false
     signal exitTheater()
     signal toggleFullscreen()
+    signal togglePip()
 
     readonly property bool hasNextEpisode: !!(App.currentPlayback && App.currentPlayback.next_episode && App.currentPlayback.next_episode.best_file)
+    readonly property bool hasEpisodes: !!(App.currentPlayback && App.currentPlayback.episodes && App.currentPlayback.episodes.length > 0)
     readonly property int remainingSec: mpv.duration > 1.0 ? Math.max(0, Math.round(mpv.duration - mpv.position)) : 9999
     readonly property bool showUpNextOverlay: hasNextEpisode && !App.currentPlayback.is_live && mpv.duration > 60 && remainingSec <= 20 && remainingSec >= 0
     readonly property bool showSkipIntro: !skipIntroDismissed && !App.currentPlayback.is_live && !controlsLocked && mpv.duration > 300 && mpv.position >= 12 && mpv.position <= 240
+
+    onRemainingSecChanged: {
+        if (!App.currentPlayback.is_live && hasNextEpisode && mpv.duration > 60 && remainingSec <= 25 && remainingSec > 0) {
+            App.prebufferNextEpisode();
+        }
+    }
 
     onShowSkipIntroChanged: {
         if (showSkipIntro) {
@@ -87,6 +97,9 @@ Item {
         }
         seekAccumResetTimer.restart();
         mpv.seekRelative(deltaSec);
+        if (App.sync && App.sync.partyActive && !theater._applyingRemoteSync) {
+            App.sync.sendPartyControl("seek", Math.round(Math.max(0, mpv.position) * 1000), !mpv.paused, mpv.speed);
+        }
         seekPulseRight = deltaSec > 0;
         seekPulseText = (_seekAccumSec > 0 ? "+" : "") + _seekAccumSec + "s";
         seekPulseAlpha = 1.0;
@@ -307,8 +320,20 @@ Item {
                     MpvVideoItem {
                         id: mpv
                         anchors.fill: parent
-                        cornerRadius: theater.fullscreenActive ? 0 : 14
+                        cornerRadius: (theater.fullscreenActive || theater.pipActive) ? 0 : 14
+                        preferredAudioLang: App.prefAudioLang
+                        preferredSubtitleLang: App.prefSubtitleLang
                         onProgressReportDue: function(posMs, durMs) { App.reportProgress(posMs, durMs); }
+                        onPausedChanged: {
+                            if (App.sync && App.sync.partyActive && !theater._applyingRemoteSync && theater.theaterActive) {
+                                App.sync.sendPartyControl(paused ? "pause" : "play", Math.round(position * 1000), !paused, speed);
+                            }
+                        }
+                        onSpeedChanged: {
+                            if (App.sync && App.sync.partyActive && !theater._applyingRemoteSync && theater.theaterActive) {
+                                App.sync.sendPartyControl("speed", Math.round(position * 1000), !paused, speed);
+                            }
+                        }
                         onPlaybackFinished: function(reachedEof, err) {
                             if (err !== "") {
                                 theater.streamError = err;
@@ -316,6 +341,30 @@ Item {
                                 App.showToast("Playback error: " + err);
                             } else if (reachedEof && theater.hasNextEpisode) {
                                 theater.playNextEpisodeNow();
+                            }
+                        }
+                    }
+
+                    Timer {
+                        id: remoteSyncGuardTimer
+                        interval: 450
+                        onTriggered: theater._applyingRemoteSync = false
+                    }
+
+                    Connections {
+                        target: App
+                        function onTheaterRemoteSyncRequested(positionMs, playing, speed) {
+                            theater._applyingRemoteSync = true;
+                            remoteSyncGuardTimer.restart();
+                            var targetSec = positionMs / 1000.0;
+                            if (Math.abs(mpv.position - targetSec) > 2.2) {
+                                mpv.seekAbsolute(targetSec);
+                            }
+                            if (mpv.paused === playing) {
+                                mpv.setPaused(!playing);
+                            }
+                            if (speed > 0.2 && Math.abs(mpv.speed - speed) > 0.02) {
+                                mpv.setSpeed(speed);
                             }
                         }
                     }
@@ -1055,6 +1104,9 @@ Item {
                                     if (!pressed && seekScrubTimer.pendingSec >= 0) {
                                         seekScrubTimer.stop();
                                         mpv.seekAbsolute(seekScrubTimer.pendingSec);
+                                        if (App.sync && App.sync.partyActive && !theater._applyingRemoteSync) {
+                                            App.sync.sendPartyControl("seek", Math.round(seekScrubTimer.pendingSec * 1000), !mpv.paused, mpv.speed);
+                                        }
                                         seekScrubTimer.pendingSec = -1;
                                     }
                                 }
@@ -1305,11 +1357,11 @@ Item {
                                 }
 
                                 Rectangle {
-                                    visible: !theater.fullscreenActive
+                                    visible: !theater.fullscreenActive && !theater.pipActive
                                     Layout.preferredHeight: 30
                                     Layout.preferredWidth: 34
                                     radius: 9
-                                    color: Qt.rgba(1, 1, 1, 0.12)
+                                    color: theater.drawerOpen ? Qt.rgba(0.83, 0.69, 0.22, 0.28) : Qt.rgba(1, 1, 1, 0.12)
                                     AuroraIcon {
                                         anchors.centerIn: parent
                                         name: theater.drawerOpen ? "panel_close" : "panel_open"
@@ -1320,6 +1372,25 @@ Item {
                                         anchors.fill: parent
                                         cursorShape: Qt.PointingHandCursor
                                         onClicked: theater.drawerOpen = !theater.drawerOpen
+                                    }
+                                }
+
+                                // Mini Always-on-Top PiP Toggle (F4)
+                                Rectangle {
+                                    Layout.preferredHeight: 30
+                                    Layout.preferredWidth: 34
+                                    radius: 9
+                                    color: theater.pipActive ? Qt.rgba(0.83, 0.69, 0.22, 0.34) : Qt.rgba(1, 1, 1, 0.12)
+                                    AuroraIcon {
+                                        anchors.centerIn: parent
+                                        name: "pip"
+                                        iconSize: 14
+                                        color: theater.pipActive ? Theme.ctaStart : "#F8FAFC"
+                                    }
+                                    MouseArea {
+                                        anchors.fill: parent
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: theater.togglePip()
                                     }
                                 }
 
@@ -1596,6 +1667,7 @@ Item {
                                             cursorShape: Qt.PointingHandCursor
                                             onClicked: {
                                                 mpv.setAudioTrack(modelData.id);
+                                                App.prefAudioLang = modelData.lang || "";
                                                 theater.audioMenuOpen = false;
                                             }
                                         }
@@ -1666,6 +1738,7 @@ Item {
                                         cursorShape: Qt.PointingHandCursor
                                         onClicked: {
                                             mpv.setSubtitleTrack(0);
+                                            App.prefSubtitleLang = "off";
                                             theater.subMenuOpen = false;
                                         }
                                     }
@@ -1710,6 +1783,7 @@ Item {
                                             cursorShape: Qt.PointingHandCursor
                                             onClicked: {
                                                 mpv.setSubtitleTrack(modelData.id);
+                                                App.prefSubtitleLang = modelData.lang || "";
                                                 theater.subMenuOpen = false;
                                             }
                                         }
@@ -1723,7 +1797,7 @@ Item {
 
             // Bottom Action Bar below theater viewport
             GlassPanel {
-                visible: !theater.fullscreenActive
+                visible: !theater.fullscreenActive && !theater.pipActive
                 Layout.fillWidth: true
                 Layout.preferredHeight: 64
                 panelRadius: 16
@@ -1782,7 +1856,15 @@ Item {
                     }
 
                     GoldButton {
-                        text: theater.drawerOpen ? "Hide Tracks" : "Tracks & Saved"
+                        text: "Handoff"
+                        iconName: "device"
+                        variant: "glass"
+                        compact: true
+                        onClicked: App.sendVideoHandoff(Math.round(mpv.position * 1000))
+                    }
+
+                    GoldButton {
+                        text: theater.drawerOpen ? "Hide Drawer" : "Controls & Party"
                         iconName: theater.drawerOpen ? "chevron_right" : "chevron_left"
                         variant: "glass"
                         compact: true
@@ -1792,10 +1874,10 @@ Item {
             }
         }
 
-        // Right Frosted Liquid Glass Drawer (Tracks & Downloads)
+        // Right Frosted Liquid Glass Drawer (Tracks, Episodes, Watch Party & Saved Downloads)
         GlassPanel {
-            visible: !theater.fullscreenActive && theater.drawerOpen
-            Layout.preferredWidth: theater.width < 1100 ? 256 : 296
+            visible: !theater.fullscreenActive && !theater.pipActive && theater.drawerOpen
+            Layout.preferredWidth: theater.width < 1100 ? 276 : 316
             Layout.fillHeight: true
             panelRadius: 20
             strong: true
@@ -1805,24 +1887,38 @@ Item {
                 anchors.margins: 14
                 spacing: 12
 
-                RowLayout {
+                Flow {
                     Layout.fillWidth: true
-                    spacing: 8
+                    spacing: 6
 
                     GoldButton {
-                        Layout.fillWidth: true
-                        text: "Tracks & Info"
+                        text: "Tracks"
                         variant: theater.drawerTab === 0 ? "gold" : "glass"
                         compact: true
                         onClicked: theater.drawerTab = 0
                     }
 
                     GoldButton {
-                        Layout.fillWidth: true
-                        text: "Saved" + (App.downloads.activeCount > 0 ? " (" + App.downloads.activeCount + ")" : "")
+                        visible: theater.hasEpisodes
+                        text: "Episodes"
                         variant: theater.drawerTab === 1 ? "gold" : "glass"
                         compact: true
                         onClicked: theater.drawerTab = 1
+                    }
+
+                    GoldButton {
+                        text: (App.sync && App.sync.partyActive) ? ("Party (" + App.sync.partyMembers + ")") : "Party"
+                        iconName: "users"
+                        variant: theater.drawerTab === 2 ? "gold" : "glass"
+                        compact: true
+                        onClicked: theater.drawerTab = 2
+                    }
+
+                    GoldButton {
+                        text: "Saved" + (App.downloads.activeCount > 0 ? " (" + App.downloads.activeCount + ")" : "")
+                        variant: theater.drawerTab === 3 ? "gold" : "glass"
+                        compact: true
+                        onClicked: theater.drawerTab = 3
                     }
                 }
 
@@ -1885,6 +1981,48 @@ Item {
                             }
                         }
 
+                        // Live TV Now Showing / Up Next EPG Card (F2)
+                        GlassPanel {
+                            visible: !!App.currentPlayback.is_live && !!(App.liveEpgData && App.liveEpgData.now_showing && App.liveEpgData.now_showing.title)
+                            width: trCol.width
+                            height: epgCol.implicitHeight + 18
+                            panelRadius: 12
+                            highlighted: true
+                            lightweight: true
+
+                            Column {
+                                id: epgCol
+                                anchors.fill: parent
+                                anchors.margins: 9
+                                spacing: 4
+                                Text {
+                                    text: "ON NOW"
+                                    font.family: Theme.fontMono
+                                    font.pixelSize: 10
+                                    font.weight: Font.Bold
+                                    color: Theme.goldBright
+                                }
+                                Text {
+                                    width: parent.width
+                                    text: (App.liveEpgData && App.liveEpgData.now_showing && App.liveEpgData.now_showing.title) || ""
+                                    font.family: Theme.fontSans
+                                    font.pixelSize: 12
+                                    font.weight: Font.Bold
+                                    color: Theme.text
+                                    elide: Text.ElideRight
+                                }
+                                Text {
+                                    visible: !!(App.liveEpgData && App.liveEpgData.up_next && App.liveEpgData.up_next.title)
+                                    width: parent.width
+                                    text: "Next: " + ((App.liveEpgData && App.liveEpgData.up_next && App.liveEpgData.up_next.title) || "")
+                                    font.family: Theme.fontSans
+                                    font.pixelSize: 11
+                                    color: Theme.muted
+                                    elide: Text.ElideRight
+                                }
+                            }
+                        }
+
                         Column {
                             visible: !!App.currentPlayback.is_live && (App.currentPlayback.live_streams || []).length > 0
                             width: parent.width
@@ -1910,11 +2048,13 @@ Item {
                                         anchors.margins: 10
                                         Text {
                                             Layout.fillWidth: true
-                                            text: (modelData.title || modelData.quality || ("Stream " + (index + 1)))
+                                            text: (modelData.title || modelData.quality || ("Stream " + (index + 1))) +
+                                                  (modelData.health_status === "dead" ? " (Offline)"
+                                                   : (modelData.latency_ms > 0 ? (" \u2022 " + modelData.latency_ms + "ms") : ""))
                                             font.family: Theme.fontSans
                                             font.pixelSize: 12
                                             font.weight: ((App.currentPlayback.active_stream_index || 0) === index) ? Font.Bold : Font.Normal
-                                            color: Theme.text
+                                            color: modelData.health_status === "dead" ? Theme.dangerRed : Theme.text
                                             elide: Text.ElideRight
                                         }
                                         GoldButton {
@@ -1971,7 +2111,10 @@ Item {
                                 MouseArea {
                                     anchors.fill: parent
                                     cursorShape: Qt.PointingHandCursor
-                                    onClicked: mpv.setAudioTrack(modelData.id)
+                                    onClicked: {
+                                        mpv.setAudioTrack(modelData.id);
+                                        App.prefAudioLang = modelData.lang || "";
+                                    }
                                 }
                             }
                         }
@@ -2015,7 +2158,297 @@ Item {
                                 MouseArea {
                                     anchors.fill: parent
                                     cursorShape: Qt.PointingHandCursor
-                                    onClicked: mpv.setSubtitleTrack(modelData.selected ? 0 : modelData.id)
+                                    onClicked: {
+                                        var disabling = !!modelData.selected;
+                                        mpv.setSubtitleTrack(disabling ? 0 : modelData.id);
+                                        App.prefSubtitleLang = disabling ? "off" : (modelData.lang || "");
+                                    }
+                                }
+                            }
+                        }
+
+                        // Audio & Subtitle Sync Delay Steppers (F4)
+                        GlassPanel {
+                            visible: !App.currentPlayback.is_live
+                            width: trCol.width
+                            height: syncCol.implicitHeight + 18
+                            panelRadius: 12
+                            lightweight: true
+
+                            ColumnLayout {
+                                id: syncCol
+                                anchors.fill: parent
+                                anchors.margins: 9
+                                spacing: 8
+
+                                Text {
+                                    text: "AV & SUBTITLE TIMING"
+                                    font.family: Theme.fontMono
+                                    font.pixelSize: 10
+                                    font.weight: Font.Bold
+                                    color: Theme.muted
+                                }
+
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    Text {
+                                        Layout.fillWidth: true
+                                        text: "Audio " + (mpv.audioDelay >= 0 ? "+" : "") + mpv.audioDelay.toFixed(2) + "s"
+                                        font.family: Theme.fontMono
+                                        font.pixelSize: 11
+                                        color: Theme.text
+                                    }
+                                    GoldButton { text: "-0.1"; variant: "glass"; compact: true; onClicked: mpv.setAudioDelay(mpv.audioDelay - 0.1) }
+                                    GoldButton { text: "0"; variant: "glass"; compact: true; onClicked: mpv.setAudioDelay(0.0) }
+                                    GoldButton { text: "+0.1"; variant: "glass"; compact: true; onClicked: mpv.setAudioDelay(mpv.audioDelay + 0.1) }
+                                }
+
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    Text {
+                                        Layout.fillWidth: true
+                                        text: "Sub " + (mpv.subDelay >= 0 ? "+" : "") + mpv.subDelay.toFixed(1) + "s"
+                                        font.family: Theme.fontMono
+                                        font.pixelSize: 11
+                                        color: Theme.text
+                                    }
+                                    GoldButton { text: "-0.5"; variant: "glass"; compact: true; onClicked: mpv.setSubDelay(mpv.subDelay - 0.5) }
+                                    GoldButton { text: "0"; variant: "glass"; compact: true; onClicked: mpv.setSubDelay(0.0) }
+                                    GoldButton { text: "+0.5"; variant: "glass"; compact: true; onClicked: mpv.setSubDelay(mpv.subDelay + 0.5) }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Drawer Tab 1: Series Episodes Switcher (F4)
+                ListView {
+                    id: drawerEpisodesList
+                    visible: theater.drawerTab === 1
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    clip: true
+                    spacing: 8
+                    boundsBehavior: Flickable.StopAtBounds
+                    model: App.currentPlayback.episodes || []
+
+                    ScrollBar.vertical: ScrollBar {
+                        policy: ScrollBar.AsNeeded
+                        width: 6
+                    }
+
+                    delegate: GlassPanel {
+                        width: ListView.view.width
+                        height: 62
+                        panelRadius: 12
+                        highlighted: !!(modelData.best_file && modelData.best_file.msg_id === App.currentPlayback.msg_id)
+                        RowLayout {
+                            anchors.fill: parent
+                            anchors.margins: 10
+                            spacing: 8
+                            Text {
+                                text: "S" + (modelData.season || 1) + "E" + (modelData.episode || (index + 1))
+                                font.family: Theme.fontMono
+                                font.pixelSize: 11
+                                font.weight: Font.Bold
+                                color: Theme.goldBright
+                            }
+                            Column {
+                                Layout.fillWidth: true
+                                spacing: 2
+                                Text {
+                                    width: parent.width
+                                    text: modelData.name || ("Episode " + (modelData.episode || (index + 1)))
+                                    font.family: Theme.fontSans
+                                    font.pixelSize: 12
+                                    font.weight: Font.Bold
+                                    color: Theme.text
+                                    elide: Text.ElideRight
+                                }
+                                Text {
+                                    width: parent.width
+                                    text: (modelData.best_file && modelData.best_file.quality_label) || ""
+                                    font.family: Theme.fontMono
+                                    font.pixelSize: 10
+                                    color: Theme.muted
+                                    elide: Text.ElideRight
+                                }
+                            }
+                            GoldButton {
+                                text: (modelData.best_file && modelData.best_file.msg_id === App.currentPlayback.msg_id) ? "Playing" : "Play"
+                                variant: (modelData.best_file && modelData.best_file.msg_id === App.currentPlayback.msg_id) ? "gold" : "glass"
+                                compact: true
+                                onClicked: App.playEpisodeItem(modelData)
+                            }
+                        }
+                    }
+                }
+
+                // Drawer Tab 2: Watch Party & Device Handoff (F1)
+                ColumnLayout {
+                    visible: theater.drawerTab === 2
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    spacing: 10
+
+                    GlassPanel {
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: partyCtrlCol.implicitHeight + 20
+                        panelRadius: 13
+                        strong: true
+                        highlighted: !!(App.sync && App.sync.partyActive)
+
+                        ColumnLayout {
+                            id: partyCtrlCol
+                            anchors.fill: parent
+                            anchors.margins: 10
+                            spacing: 8
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                visible: !!(App.sync && App.sync.partyActive)
+                                Text {
+                                    Layout.fillWidth: true
+                                    text: "ROOM " + (App.sync ? App.sync.partyCode : "")
+                                    font.family: Theme.fontMono
+                                    font.pixelSize: 14
+                                    font.weight: Font.Black
+                                    color: Theme.goldBright
+                                }
+                                Text {
+                                    text: (App.sync ? App.sync.partyMembers : 1) + " watching"
+                                    font.family: Theme.fontMono
+                                    font.pixelSize: 11
+                                    color: Theme.okGreen
+                                }
+                                GoldButton {
+                                    text: "Leave"
+                                    variant: "glass"
+                                    compact: true
+                                    onClicked: if (App.sync) App.sync.leaveWatchParty()
+                                }
+                            }
+
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                visible: !(App.sync && App.sync.partyActive)
+                                spacing: 8
+                                GoldButton {
+                                    Layout.fillWidth: true
+                                    text: (App.sync && App.sync.partyBusy) ? "Starting Room..." : "Host Watch Party"
+                                    iconName: "users"
+                                    compact: true
+                                    onClicked: {
+                                        if (App.sync) {
+                                            App.sync.createWatchParty(
+                                                App.currentPlayback.title || "Watch Party",
+                                                App.currentPlayback.title_id || 0,
+                                                App.currentPlayback.raw_stream_url || App.currentPlayback.playback_url || "",
+                                                App.currentPlayback.is_live ? "live" : "movie",
+                                                Math.round(mpv.position * 1000),
+                                                !mpv.paused
+                                            );
+                                        }
+                                    }
+                                }
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 6
+                                    TextField {
+                                        id: joinPartyCodeInput
+                                        Layout.fillWidth: true
+                                        Layout.preferredHeight: 34
+                                        placeholderText: "6-char room code"
+                                        font.family: Theme.fontMono
+                                        font.pixelSize: 12
+                                        color: Theme.text
+                                        placeholderTextColor: Theme.muted
+                                        background: Rectangle {
+                                            radius: 10
+                                            color: Theme.glass
+                                            border.width: 1
+                                            border.color: Theme.border
+                                        }
+                                    }
+                                    GoldButton {
+                                        text: "Join"
+                                        variant: "glass"
+                                        compact: true
+                                        onClicked: if (App.sync) App.sync.joinWatchParty(joinPartyCodeInput.text)
+                                    }
+                                }
+                            }
+
+                            GoldButton {
+                                Layout.fillWidth: true
+                                text: "Continue on Phone / Web"
+                                iconName: "device"
+                                variant: "glass"
+                                compact: true
+                                onClicked: App.sendVideoHandoff(Math.round(mpv.position * 1000))
+                            }
+                        }
+                    }
+
+                    ListView {
+                        visible: !!(App.sync && App.sync.partyActive)
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        clip: true
+                        spacing: 6
+                        model: App.sync ? App.sync.partyChat : []
+                        delegate: Rectangle {
+                            width: ListView.view.width
+                            height: chatTxt.implicitHeight + 12
+                            radius: 10
+                            color: Theme.glass
+                            Text {
+                                id: chatTxt
+                                anchors.fill: parent
+                                anchors.margins: 6
+                                text: "<b>" + (modelData.sender_name || "Guest") + ":</b> " + (modelData.message || "")
+                                textFormat: Text.RichText
+                                wrapMode: Text.WordWrap
+                                font.family: Theme.fontSans
+                                font.pixelSize: 12
+                                color: Theme.text
+                            }
+                        }
+                    }
+
+                    RowLayout {
+                        visible: !!(App.sync && App.sync.partyActive)
+                        Layout.fillWidth: true
+                        spacing: 6
+                        TextField {
+                            id: partyChatInput
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: 34
+                            placeholderText: "Message room..."
+                            font.family: Theme.fontSans
+                            font.pixelSize: 12
+                            color: Theme.text
+                            placeholderTextColor: Theme.muted
+                            background: Rectangle {
+                                radius: 10
+                                color: Theme.glass
+                                border.width: 1
+                                border.color: Theme.border
+                            }
+                            onAccepted: {
+                                if (App.sync && text.trim().length > 0) {
+                                    App.sync.sendPartyChat(text);
+                                    text = "";
+                                }
+                            }
+                        }
+                        GoldButton {
+                            text: "Send"
+                            compact: true
+                            onClicked: {
+                                if (App.sync && partyChatInput.text.trim().length > 0) {
+                                    App.sync.sendPartyChat(partyChatInput.text);
+                                    partyChatInput.text = "";
                                 }
                             }
                         }
@@ -2024,7 +2457,7 @@ Item {
 
                 ListView {
                     id: savedDrawerList
-                    visible: theater.drawerTab === 1
+                    visible: theater.drawerTab === 3
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     clip: true

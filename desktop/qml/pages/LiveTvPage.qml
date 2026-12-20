@@ -366,7 +366,7 @@ Item {
                                 width: 9
                                 height: 9
                                 radius: 5
-                                color: Theme.okGreen
+                                color: (modelData.stream_count > 0 && modelData.alive_stream_count === 0) ? Theme.dangerRed : Theme.okGreen
                                 border.width: 1.5
                                 border.color: Theme.dark ? "#0A0C12" : "#FFFFFF"
                                 anchors.right: parent.right
@@ -393,10 +393,25 @@ Item {
                                 Layout.fillWidth: true
                                 text: (modelData.country_name || modelData.country_code || "Global") +
                                       ((modelData.primary_quality || "") !== "" ? " \u2022 " + modelData.primary_quality : "") +
-                                      (modelData.stream_count > 1 ? " \u2022 " + modelData.stream_count + " feeds" : "")
+                                      (modelData.stream_count > 1
+                                       ? (" \u2022 " + ((modelData.alive_stream_count !== undefined && modelData.alive_stream_count !== null)
+                                                        ? (modelData.alive_stream_count + "/" + modelData.stream_count + " live")
+                                                        : (modelData.stream_count + " feeds")))
+                                       : "")
                                 font.family: Theme.fontSans
                                 font.pixelSize: 11
                                 color: chCardHover.containsMouse ? Theme.goldBright : Theme.muted
+                                elide: Text.ElideRight
+                            }
+
+                            Text {
+                                visible: !!(modelData.now_showing && modelData.now_showing.title)
+                                Layout.fillWidth: true
+                                text: "Now: " + ((modelData.now_showing && modelData.now_showing.title) || "")
+                                font.family: Theme.fontSans
+                                font.pixelSize: 10
+                                font.weight: Font.Medium
+                                color: Theme.goldBright
                                 elide: Text.ElideRight
                             }
                         }

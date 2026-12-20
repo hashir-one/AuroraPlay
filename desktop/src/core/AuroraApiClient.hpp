@@ -40,6 +40,7 @@ public:
 
     Q_INVOKABLE void fetchLiveFilters();
     Q_INVOKABLE void fetchLiveChannels(const QString& category, const QString& country, const QString& query, bool favoritesOnly, bool hideGeo = true, int limit = 60, int offset = 0);
+    Q_INVOKABLE void fetchLiveEpg(const QString& channelId);
     Q_INVOKABLE void setLiveFavorite(const QString& channelId, bool add);
     void setBaseUrlOverrideForTest(const QString& url) { m_baseUrlOverride = url.trimmed(); }
 
@@ -70,6 +71,7 @@ signals:
 
     void liveFiltersReceived(const QVariantMap& filters, const QString& error);
     void liveChannelsReceived(const QVariantList& channels, int total, int offset, bool hasMore, bool enabled, const QString& error);
+    void liveEpgReceived(const QString& channelId, const QVariantMap& epgData, const QString& error);
     void liveFavoriteUpdated(const QString& channelId, bool isFavorite, const QString& error);
 
 public:
@@ -83,6 +85,8 @@ public:
                                     quint64* seqTracker = nullptr,
                                     MusicJsonCallback cb = nullptr);
     QNetworkReply* getMusicFile(const QString& urlOrPath);
+    void prefetchRange(const QString& urlOrPath, qint64 maxBytes = 524288);
+    QNetworkReply* openEventStream(const QString& pathAndQuery);
 
 private:
     QNetworkRequest makeRequest(const QString& urlOverrideOrPath, bool withAuth = true) const;

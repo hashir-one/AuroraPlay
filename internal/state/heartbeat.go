@@ -25,6 +25,7 @@ type HeartbeatPayload struct {
 	URL                  string  `json:"url"`
 	NodeID               string  `json:"node_id,omitempty"`
 	Ready                bool    `json:"ready"`
+	Standby              bool    `json:"standby,omitempty"`
 	Mode                 string  `json:"mode"`
 	NodeRole             string  `json:"node_role,omitempty"`
 	Version              string  `json:"version,omitempty"`

@@ -4,6 +4,11 @@ import `in`.hxdev.auroraflix.data.download.RangePartitionMath
 import `in`.hxdev.auroraflix.data.local.THEME_CRIMSON
 import `in`.hxdev.auroraflix.data.local.THEME_CYAN
 import `in`.hxdev.auroraflix.data.local.THEME_GOLD
+import `in`.hxdev.auroraflix.data.local.PlaybackPreferences
+import `in`.hxdev.auroraflix.data.model.HandoffEventDto
+import `in`.hxdev.auroraflix.data.model.LiveEpgResponseDto
+import `in`.hxdev.auroraflix.data.model.WatchPartyEventDto
+import kotlinx.serialization.json.Json
 import `in`.hxdev.auroraflix.player.ByteBoundedChunkCache
 import `in`.hxdev.auroraflix.player.ClusterRangeDataSource
 import `in`.hxdev.auroraflix.player.ClusterRangeMath
@@ -346,5 +351,31 @@ class ClusterRangeMathTest {
         ClusterRangeDataSource.PrefetchMapOps.popOnCacheHit(futures, 4_194_304L)
         h2.state.complete(ClusterRangeDataSource.ChunkSegment(ByteArray(128), 10_000_000L))
         assertFalse(h2.state.hasRetainedResult())
+    }
+
+    @Test
+    fun syncAndEpgSerializationAndTrackPrefsDefaults() {
+        val parser = Json { ignoreUnknownKeys = true; coerceInputValues = true }
+        val partyJson = """{"type":"state","sender_client_id":"dt-1","room":{"code":"XYZ123","title":"Movie","position_ms":45000,"playing":true,"speed":1.25,"member_count":3,"chat":[{"sender_name":"Bob","message":"ready"}]}}"""
+        val ev = parser.decodeFromString<WatchPartyEventDto>(partyJson)
+        assertEquals("state", ev.type)
+        assertEquals("XYZ123", ev.room?.code)
+        assertEquals(3, ev.room?.memberCount)
+        assertEquals(1, ev.room?.chat?.size)
+
+        val handoffJson = """{"type":"handoff","pending":{"id":"h1","source_device":"Aurora Desktop","kind":"music","song_id":"s42","position_ms":12000,"title":"Track"},"devices":[{"device_id":"d1","device_name":"Aurora Desktop","platform":"desktop"}]}"""
+        val hv = parser.decodeFromString<HandoffEventDto>(handoffJson)
+        assertEquals("music", hv.pending?.kind)
+        assertEquals("s42", hv.pending?.songId)
+        assertEquals(1, hv.devices.size)
+
+        val epgJson = """{"enabled":true,"channel_id":"news.in","now_showing":{"title":"Evening Bulletin"},"up_next":{"title":"Tech Hour"}}"""
+        val epg = parser.decodeFromString<LiveEpgResponseDto>(epgJson)
+        assertEquals("Evening Bulletin", epg.nowShowing?.title)
+        assertEquals("Tech Hour", epg.upNext?.title)
+
+        val p = PlaybackPreferences(preferredAudioLang = "ja", preferredSubtitleLang = "off")
+        assertEquals("ja", p.preferredAudioLang)
+        assertEquals("off", p.preferredSubtitleLang)
     }
 }

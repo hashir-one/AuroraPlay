@@ -27,4 +27,6 @@ private slots:
     void musicControllerPersistenceAndFailover();
     void musicSearchRadioAndOnboarding();
     void audioSpectrumFftAndBandIsolation();
+    void proxyPrefetchRamHitAnd416RangeHandling();
+    void realtimeSseParserAndTrackPrefsAndHandoff();
 };

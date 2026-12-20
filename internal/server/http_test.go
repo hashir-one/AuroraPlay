@@ -1319,3 +1319,56 @@ func TestHumorDecoyPagesForWorkerNodesAndBlockedBrowsers(t *testing.T) {
 	}
 }
 
+func TestPublicStatusAndCDStatusClassifyHybridStandby(t *testing.T) {
+	node2TS := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/healthz" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"status":"standby","standby":true,"ready":false,"mode":"worker","version":"2.3.2","commit":"ba55487"}`))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer node2TS.Close()
+
+	cfg := &config.Config{
+		Port:              "0",
+		BrandName:         "AuroraPlay",
+		HybridWorkerNodes: []string{node2TS.URL},
+	}
+	signer := tgcrypto.NewSigner([]byte("standby-public-status-secret"))
+	srv := NewServerWithStreamer(cfg, zap.NewNop(), signer, fakeMetaLookup{}, &fakeRangeStreamer{}, func() bool { return true })
+	np := state.NewElasticNodePool(nil, nil, []string{node2TS.URL}, nil, true, 15*time.Second, 75, 85)
+	np.ProbeAll(context.Background())
+	srv.AttachAdmin(nil, nil, nil, np)
+
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	res, err := ts.Client().Get(ts.URL + "/api/public/status")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	var body struct {
+		Summary struct {
+			Online  int `json:"online"`
+			Standby int `json:"standby"`
+			Offline int `json:"offline"`
+		} `json:"summary"`
+		Nodes []struct {
+			Tier         string `json:"tier"`
+			Status       string `json:"status"`
+			ElasticState string `json:"elastic_state"`
+		} `json:"nodes"`
+	}
+	if dErr := json.NewDecoder(res.Body).Decode(&body); dErr != nil {
+		t.Fatal(dErr)
+	}
+	if body.Summary.Standby != 1 || body.Summary.Offline != 0 {
+		t.Fatalf("expected 1 standby and 0 offline in /api/public/status, got %+v", body)
+	}
+	if len(body.Nodes) < 2 || body.Nodes[1].Status != "standby" || body.Nodes[1].ElasticState != "standby" {
+		t.Fatalf("expected hybrid node2 status=standby, got %+v", body.Nodes)
+	}
+}
+

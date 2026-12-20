@@ -291,3 +291,36 @@ export type RouteView =
   | { page: 'artist'; id: string }
   | { page: 'catalog-playlist'; id: string }
   | { page: 'my-playlist'; id: number }
+
+export interface HandoffDevice {
+  device_id: string
+  device_name: string
+  platform: string
+  last_seen: string
+}
+
+export interface HandoffEnvelope {
+  id: string
+  source_device: string
+  target_device_id?: string
+  kind: 'video' | 'music' | 'live'
+  title: string
+  subtitle?: string
+  title_id?: number
+  msg_id?: number
+  channel_id?: number
+  song_id?: string
+  live_channel_id?: string
+  stream_url?: string
+  cover_url?: string
+  position_ms?: number
+  queue_song_ids?: string[]
+  updated_at: string
+}
+
+export interface HandoffEvent {
+  type: 'state' | 'handoff' | 'handoff_cleared' | 'presence'
+  pending?: HandoffEnvelope | null
+  devices: HandoffDevice[]
+  timestamp: string
+}

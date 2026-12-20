@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -51,8 +54,19 @@ type Store struct {
 	log  *zap.Logger
 }
 
+// PoolOptions controls PostgreSQL connection pool sizing. Zero values fall back to env/defaults.
+type PoolOptions struct {
+	MaxConns int32
+	MinConns int32
+}
+
 // Open connects to PostgreSQL using dsn, verifies connectivity, and runs idempotent schema migrations.
 func Open(ctx context.Context, dsn string, log *zap.Logger) (*Store, error) {
+	return OpenWithOptions(ctx, dsn, log, PoolOptions{})
+}
+
+// OpenWithOptions connects to PostgreSQL using dsn and explicit PoolOptions.
+func OpenWithOptions(ctx context.Context, dsn string, log *zap.Logger, opts PoolOptions) (*Store, error) {
 	if log == nil {
 		log = zap.NewNop()
 	}
@@ -60,9 +74,22 @@ func Open(ctx context.Context, dsn string, log *zap.Logger) (*Store, error) {
 	if err != nil {
 		return nil, fmt.Errorf("parse DATABASE_URL: %w", err)
 	}
-	// Keep pool compact so 512 MB Koyeb workers and 1 GB VPS remain memory-efficient.
-	cfg.MaxConns = 4
-	cfg.MinConns = 1
+	maxConns := opts.MaxConns
+	if maxConns <= 0 {
+		maxConns = int32(parseEnvIntBound("DB_MAX_CONNS", 16, 1, 64))
+	}
+	minConns := opts.MinConns
+	if minConns < 0 {
+		minConns = int32(parseEnvIntBound("DB_MIN_CONNS", 2, 0, int(maxConns)))
+	}
+	if opts.MaxConns <= 0 && opts.MinConns == 0 {
+		minConns = int32(parseEnvIntBound("DB_MIN_CONNS", 2, 0, int(maxConns)))
+	}
+	if minConns > maxConns {
+		minConns = maxConns
+	}
+	cfg.MaxConns = maxConns
+	cfg.MinConns = minConns
 	cfg.MaxConnLifetime = 30 * time.Minute
 	cfg.MaxConnIdleTime = 5 * time.Minute
 	cfg.HealthCheckPeriod = time.Minute
@@ -90,6 +117,24 @@ func Open(ctx context.Context, dsn string, log *zap.Logger) (*Store, error) {
 		return nil, fmt.Errorf("migrate postgresql schema: %w", err)
 	}
 	return s, nil
+}
+
+func parseEnvIntBound(key string, fallback, minVal, maxVal int) int {
+	raw := strings.TrimSpace(os.Getenv(key))
+	if raw == "" {
+		return fallback
+	}
+	v, err := strconv.Atoi(raw)
+	if err != nil {
+		return fallback
+	}
+	if v < minVal {
+		return minVal
+	}
+	if v > maxVal {
+		return maxVal
+	}
+	return v
 }
 
 // Close closes the underlying connection pool cleanly.
@@ -503,6 +548,22 @@ CREATE TABLE IF NOT EXISTS tg_iptv_sync_meta (
 CREATE INDEX IF NOT EXISTS idx_tg_iptv_channels_country ON tg_iptv_channels (country_code, name);
 CREATE INDEX IF NOT EXISTS idx_tg_iptv_channels_kids ON tg_iptv_channels (is_kids_safe, name);
 CREATE INDEX IF NOT EXISTS idx_tg_iptv_channels_cats ON tg_iptv_channels USING GIN (categories);
+
+ALTER TABLE tg_iptv_streams ADD COLUMN IF NOT EXISTS health_status TEXT NOT NULL DEFAULT 'unknown';
+ALTER TABLE tg_iptv_streams ADD COLUMN IF NOT EXISTS last_checked_at TIMESTAMPTZ NULL;
+ALTER TABLE tg_iptv_streams ADD COLUMN IF NOT EXISTS last_latency_ms INT NOT NULL DEFAULT 0;
+ALTER TABLE tg_iptv_streams ADD COLUMN IF NOT EXISTS fail_count INT NOT NULL DEFAULT 0;
+
+CREATE TABLE IF NOT EXISTS tg_iptv_epg_programs (
+	channel_id TEXT NOT NULL,
+	start_at TIMESTAMPTZ NOT NULL,
+	end_at TIMESTAMPTZ NOT NULL,
+	title TEXT NOT NULL,
+	description TEXT NOT NULL DEFAULT '',
+	category TEXT NOT NULL DEFAULT '',
+	PRIMARY KEY (channel_id, start_at)
+);
+CREATE INDEX IF NOT EXISTS idx_tg_iptv_epg_window ON tg_iptv_epg_programs (channel_id, start_at, end_at);
 CREATE INDEX IF NOT EXISTS idx_tg_iptv_channels_langs ON tg_iptv_channels USING GIN (languages);
 CREATE INDEX IF NOT EXISTS idx_tg_iptv_streams_ch ON tg_iptv_streams (channel_id, sort_order ASC, id ASC);
 CREATE INDEX IF NOT EXISTS idx_tg_iptv_favorites_user ON tg_iptv_favorites (user_key, created_at DESC);

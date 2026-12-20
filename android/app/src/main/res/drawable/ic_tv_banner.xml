@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="320dp"
+    android:height="180dp"
+    android:viewportWidth="320"
+    android:viewportHeight="180">
+    <path
+        android:fillColor="#0B0B10"
+        android:pathData="M0,0 L320,0 L320,180 L0,180 Z" />
+    <path
+        android:fillColor="#161622"
+        android:pathData="M18,18 L302,18 Q308,18 308,24 L308,156 Q308,162 302,162 L18,162 Q12,162 12,156 L12,24 Q12,18 18,18 Z" />
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M18,18 L302,18 Q308,18 308,24 L308,156 Q308,162 302,162 L18,162 Q12,162 12,156 L12,24 Q12,18 18,18 Z"
+        android:strokeColor="#D4AF37"
+        android:strokeWidth="2" />
+    <!-- Aurora Prism Play Mark -->
+    <path
+        android:fillColor="#D4AF37"
+        android:pathData="M128,50 L204,90 L128,130 Z" />
+    <path
+        android:fillColor="#FFE58F"
+        android:pathData="M142,72 L184,90 L142,108 Z" />
+</vector>

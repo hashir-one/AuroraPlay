@@ -50,35 +50,67 @@ type IPTVStreamRecord struct {
 
 // IPTVStreamView is the client-facing stream entry serialized into AuroraPlay JSON responses.
 type IPTVStreamView struct {
-	URL       string   `json:"url"`
-	FeedID    string   `json:"feed_id,omitempty"`
-	Title     string   `json:"title,omitempty"`
-	Quality   string   `json:"quality,omitempty"`
-	Labels    []string `json:"labels,omitempty"`
-	UserAgent string   `json:"user_agent,omitempty"`
-	Referrer  string   `json:"referrer,omitempty"`
-	Languages []string `json:"languages,omitempty"`
+	URL          string   `json:"url"`
+	FeedID       string   `json:"feed_id,omitempty"`
+	Title        string   `json:"title,omitempty"`
+	Quality      string   `json:"quality,omitempty"`
+	Labels       []string `json:"labels,omitempty"`
+	UserAgent    string   `json:"user_agent,omitempty"`
+	Referrer     string   `json:"referrer,omitempty"`
+	Languages    []string `json:"languages,omitempty"`
+	HealthStatus string   `json:"health_status,omitempty"`
+	LatencyMS    int      `json:"latency_ms,omitempty"`
+}
+
+// IPTVProgramDTO represents a scheduled program window from XMLTV EPG.
+type IPTVProgramDTO struct {
+	ChannelID   string    `json:"channel_id,omitempty"`
+	Title       string    `json:"title"`
+	Description string    `json:"description,omitempty"`
+	Category    string    `json:"category,omitempty"`
+	StartAt     time.Time `json:"start_at"`
+	EndAt       time.Time `json:"end_at"`
+}
+
+// IPTVStreamProbeTarget describes an IPTV stream selected for background health sweeping.
+type IPTVStreamProbeTarget struct {
+	ID        int64
+	ChannelID string
+	URL       string
+	UserAgent string
+	Referrer  string
+}
+
+// IPTVStreamProbeResult captures the outcome of probing a single IPTV stream endpoint.
+type IPTVStreamProbeResult struct {
+	ID           int64
+	HealthStatus string
+	LatencyMS    int
+	Alive        bool
 }
 
 // IPTVChannelView is the client-facing channel card payload with backup stream endpoints and favorite state.
 type IPTVChannelView struct {
-	ChannelID      string           `json:"channel_id"`
-	Name           string           `json:"name"`
-	CountryCode    string           `json:"country_code"`
-	CountryName    string           `json:"country_name"`
-	CountryFlag    string           `json:"country_flag"`
-	Categories     []string         `json:"categories"`
-	Languages      []string         `json:"languages"`
-	LogoURL        string           `json:"logo_url,omitempty"`
-	Network        string           `json:"network,omitempty"`
-	Website        string           `json:"website,omitempty"`
-	IsKidsSafe     bool             `json:"is_kids_safe"`
-	IsGeoBlocked   bool             `json:"is_geo_blocked"`
-	StreamCount    int              `json:"stream_count"`
-	PrimaryQuality string           `json:"primary_quality,omitempty"`
-	IsFavorite     bool             `json:"is_favorite"`
-	Source         string           `json:"source"`
-	Streams        []IPTVStreamView `json:"streams"`
+	ChannelID        string           `json:"channel_id"`
+	Name             string           `json:"name"`
+	CountryCode      string           `json:"country_code"`
+	CountryName      string           `json:"country_name"`
+	CountryFlag      string           `json:"country_flag"`
+	Categories       []string         `json:"categories"`
+	Languages        []string         `json:"languages"`
+	LogoURL          string           `json:"logo_url,omitempty"`
+	Network          string           `json:"network,omitempty"`
+	Website          string           `json:"website,omitempty"`
+	IsKidsSafe       bool             `json:"is_kids_safe"`
+	IsGeoBlocked     bool             `json:"is_geo_blocked"`
+	StreamCount      int              `json:"stream_count"`
+	AliveStreamCount int              `json:"alive_stream_count"`
+	PrimaryQuality   string           `json:"primary_quality,omitempty"`
+	IsFavorite       bool             `json:"is_favorite"`
+	Source           string           `json:"source"`
+	NowShowing       *IPTVProgramDTO  `json:"now_showing,omitempty"`
+	UpNext           *IPTVProgramDTO  `json:"up_next,omitempty"`
+	Streams          []IPTVStreamView `json:"streams"`
 }
 
 // IPTVCategoryFacet describes a Live TV category pill with its available channel count.
@@ -555,10 +587,11 @@ LIMIT %s OFFSET %s`, userArg, whereSQL, limitRef, offsetRef)
 	}
 
 	sRows, err := s.pool.Query(ctx, `
-SELECT channel_id, url, feed_id, title, quality, labels, user_agent, referrer, languages
+SELECT channel_id, url, feed_id, title, quality, labels, user_agent, referrer, languages,
+       health_status, last_latency_ms
 FROM tg_iptv_streams
 WHERE channel_id = ANY($1::text[])
-ORDER BY channel_id ASC, sort_order ASC, id ASC`, channelIDs)
+ORDER BY channel_id ASC, (CASE WHEN health_status = 'dead' THEN 1 ELSE 0 END) ASC, sort_order ASC, id ASC`, channelIDs)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -569,6 +602,7 @@ ORDER BY channel_id ASC, sort_order ASC, id ASC`, channelIDs)
 		var st IPTVStreamView
 		if sErr := sRows.Scan(
 			&cid, &st.URL, &st.FeedID, &st.Title, &st.Quality, &st.Labels, &st.UserAgent, &st.Referrer, &st.Languages,
+			&st.HealthStatus, &st.LatencyMS,
 		); sErr != nil {
 			return nil, 0, sErr
 		}
@@ -580,10 +614,46 @@ ORDER BY channel_id ASC, sort_order ASC, id ASC`, channelIDs)
 		}
 		if idx, ok := byID[cid]; ok {
 			channels[idx].Streams = append(channels[idx].Streams, st)
+			if strings.EqualFold(st.HealthStatus, "alive") {
+				channels[idx].AliveStreamCount++
+			}
 		}
 	}
 	if err := sRows.Err(); err != nil {
 		return nil, 0, err
+	}
+
+	nowUTC := time.Now().UTC()
+	eRows, eErr := s.pool.Query(ctx, `
+SELECT channel_id, title, description, category, start_at, end_at
+FROM tg_iptv_epg_programs
+WHERE channel_id = ANY($1::text[])
+  AND end_at > $2
+  AND start_at <= $3
+ORDER BY channel_id ASC, start_at ASC`, channelIDs, nowUTC, nowUTC.Add(6*time.Hour))
+	if eErr == nil {
+		defer eRows.Close()
+		for eRows.Next() {
+			var cid string
+			var prog IPTVProgramDTO
+			if sErr := eRows.Scan(&cid, &prog.Title, &prog.Description, &prog.Category, &prog.StartAt, &prog.EndAt); sErr != nil {
+				continue
+			}
+			idx, ok := byID[cid]
+			if !ok {
+				continue
+			}
+			pCopy := prog
+			if !prog.StartAt.After(nowUTC) && prog.EndAt.After(nowUTC) {
+				if channels[idx].NowShowing == nil {
+					channels[idx].NowShowing = &pCopy
+				}
+			} else if prog.StartAt.After(nowUTC) {
+				if channels[idx].UpNext == nil {
+					channels[idx].UpNext = &pCopy
+				}
+			}
+		}
 	}
 
 	return channels, total, nil
@@ -611,6 +681,148 @@ ON CONFLICT (user_key, channel_id) DO NOTHING`, userKey, channelID)
 	}
 	_, err := s.pool.Exec(ctx, `DELETE FROM tg_iptv_favorites WHERE user_key = $1 AND channel_id = $2`, userKey, channelID)
 	return err
+}
+
+// ReplaceIPTVEPGPrograms prunes expired EPG programs and batch-upserts current XMLTV schedule rows.
+func (s *Store) ReplaceIPTVEPGPrograms(ctx context.Context, pruneBefore time.Time, programs []IPTVProgramDTO) error {
+	if s == nil || s.pool == nil {
+		return errors.New("database unavailable")
+	}
+	if pruneBefore.IsZero() {
+		pruneBefore = time.Now().UTC().Add(-2 * time.Hour)
+	}
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	if _, err := tx.Exec(ctx, `DELETE FROM tg_iptv_epg_programs WHERE end_at < $1`, pruneBefore); err != nil {
+		return fmt.Errorf("prune expired epg: %w", err)
+	}
+
+	const upsertEPG = `
+INSERT INTO tg_iptv_epg_programs (channel_id, start_at, end_at, title, description, category)
+VALUES ($1, $2, $3, $4, $5, $6)
+ON CONFLICT (channel_id, start_at) DO UPDATE SET
+	end_at = EXCLUDED.end_at,
+	title = EXCLUDED.title,
+	description = EXCLUDED.description,
+	category = EXCLUDED.category`
+
+	for start := 0; start < len(programs); start += iptvBatchSize {
+		end := start + iptvBatchSize
+		if end > len(programs) {
+			end = len(programs)
+		}
+		batch := &pgx.Batch{}
+		for _, p := range programs[start:end] {
+			batch.Queue(upsertEPG, p.ChannelID, p.StartAt.UTC(), p.EndAt.UTC(), p.Title, p.Description, p.Category)
+		}
+		br := tx.SendBatch(ctx, batch)
+		for range programs[start:end] {
+			if _, qErr := br.Exec(); qErr != nil {
+				_ = br.Close()
+				return fmt.Errorf("upsert epg batch: %w", qErr)
+			}
+		}
+		if cErr := br.Close(); cErr != nil {
+			return cErr
+		}
+	}
+	return tx.Commit(ctx)
+}
+
+// GetIPTVChannelEPG returns ordered schedule entries overlapping [from, to] for channelID.
+func (s *Store) GetIPTVChannelEPG(ctx context.Context, channelID string, from, to time.Time) ([]IPTVProgramDTO, error) {
+	if s == nil || s.pool == nil {
+		return nil, errors.New("database unavailable")
+	}
+	channelID = strings.TrimSpace(channelID)
+	if channelID == "" {
+		return []IPTVProgramDTO{}, nil
+	}
+	rows, err := s.pool.Query(ctx, `
+SELECT channel_id, title, description, category, start_at, end_at
+FROM tg_iptv_epg_programs
+WHERE channel_id = $1 AND end_at > $2 AND start_at < $3
+ORDER BY start_at ASC
+LIMIT 48`, channelID, from.UTC(), to.UTC())
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]IPTVProgramDTO, 0, 16)
+	for rows.Next() {
+		var p IPTVProgramDTO
+		if sErr := rows.Scan(&p.ChannelID, &p.Title, &p.Description, &p.Category, &p.StartAt, &p.EndAt); sErr != nil {
+			return nil, sErr
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+// ListStaleIPTVStreamsForProbe returns up to limit streams needing a health probe (unprobed first, then oldest checked).
+func (s *Store) ListStaleIPTVStreamsForProbe(ctx context.Context, limit int, recheckAfter time.Duration) ([]IPTVStreamProbeTarget, error) {
+	if s == nil || s.pool == nil {
+		return nil, errors.New("database unavailable")
+	}
+	if limit <= 0 {
+		limit = 32
+	}
+	cutoff := time.Now().UTC().Add(-recheckAfter)
+	rows, err := s.pool.Query(ctx, `
+SELECT id, channel_id, url, user_agent, referrer
+FROM tg_iptv_streams
+WHERE last_checked_at IS NULL OR last_checked_at < $1
+ORDER BY (last_checked_at IS NOT NULL) ASC, fail_count ASC, last_checked_at ASC NULLS FIRST, id ASC
+LIMIT $2`, cutoff, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]IPTVStreamProbeTarget, 0, limit)
+	for rows.Next() {
+		var t IPTVStreamProbeTarget
+		if sErr := rows.Scan(&t.ID, &t.ChannelID, &t.URL, &t.UserAgent, &t.Referrer); sErr != nil {
+			return nil, sErr
+		}
+		out = append(out, t)
+	}
+	return out, rows.Err()
+}
+
+// RecordIPTVStreamProbes batch-persists liveness & latency measurements onto tg_iptv_streams.
+func (s *Store) RecordIPTVStreamProbes(ctx context.Context, results []IPTVStreamProbeResult) error {
+	if s == nil || s.pool == nil || len(results) == 0 {
+		return nil
+	}
+	now := time.Now().UTC()
+	batch := &pgx.Batch{}
+	for _, r := range results {
+		status := "dead"
+		if r.Alive {
+			status = "alive"
+		}
+		batch.Queue(`
+UPDATE tg_iptv_streams
+SET health_status = $2,
+    last_checked_at = $3,
+    last_latency_ms = $4,
+    fail_count = CASE WHEN $5 THEN 0 ELSE fail_count + 1 END
+WHERE id = $1`, r.ID, status, now, r.LatencyMS, r.Alive)
+	}
+	br := s.pool.SendBatch(ctx, batch)
+	defer br.Close()
+	for range results {
+		if _, err := br.Exec(); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func escapeLike(v string) string {

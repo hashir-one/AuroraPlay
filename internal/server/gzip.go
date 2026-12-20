@@ -20,7 +20,11 @@ var gzipWriterPool = sync.Pool{
 func gzipMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		appendVaryAcceptEncoding(w.Header())
-		if r.Method == http.MethodHead || !acceptsGzip(r.Header.Get("Accept-Encoding")) || isBypassedGzipPath(r.URL.Path) {
+		if r.Method == http.MethodHead ||
+			!acceptsGzip(r.Header.Get("Accept-Encoding")) ||
+			strings.EqualFold(r.Header.Get("Upgrade"), "websocket") ||
+			strings.Contains(strings.ToLower(r.Header.Get("Accept")), "text/event-stream") ||
+			isBypassedGzipPath(r.URL.Path) {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -38,7 +42,10 @@ func isBypassedGzipPath(p string) bool {
 		strings.HasPrefix(p, "/download/") ||
 		strings.HasPrefix(p, "/app/") ||
 		strings.HasPrefix(p, "/api/app/thumb/") ||
-		strings.HasPrefix(p, "/api/music/stream/")
+		strings.HasPrefix(p, "/api/music/stream/") ||
+		strings.HasPrefix(p, "/api/app/party/") ||
+		strings.HasPrefix(p, "/api/app/handoff/") ||
+		p == "/metrics"
 }
 
 func acceptsGzip(hdr string) bool {

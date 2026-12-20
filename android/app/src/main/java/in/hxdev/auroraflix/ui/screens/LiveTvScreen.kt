@@ -85,6 +85,7 @@ import `in`.hxdev.auroraflix.ui.components.AuroraVaultMiniCrest
 import `in`.hxdev.auroraflix.ui.components.GoldQualityBadge
 import `in`.hxdev.auroraflix.ui.components.LiveChannelLogoBox
 import `in`.hxdev.auroraflix.ui.components.auroraPureGlass
+import `in`.hxdev.auroraflix.ui.components.auroraTvFocusable
 import `in`.hxdev.auroraflix.ui.theme.GoldBorder
 import `in`.hxdev.auroraflix.ui.theme.GoldBright
 import `in`.hxdev.auroraflix.ui.theme.GoldInk
@@ -791,6 +792,7 @@ private fun LiveChannelCard(
         modifier = Modifier
             .fillMaxWidth()
             .auroraPureGlass(shape = RoundedCornerShape(16.dp))
+            .auroraTvFocusable(shape = RoundedCornerShape(16.dp))
             .clickable(onClick = onPlay)
             .padding(11.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -840,6 +842,17 @@ private fun LiveChannelCard(
             overflow = TextOverflow.Ellipsis,
         )
 
+        channel.nowShowing?.takeIf { it.title.isNotBlank() }?.let { nowProg ->
+            Text(
+                text = "Now: ${nowProg.title}",
+                color = GoldBright,
+                fontSize = 10.5.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -860,6 +873,16 @@ private fun LiveChannelCard(
             )
 
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                val hasHealth = channel.streamCount > 0 && channel.streams.any { it.healthStatus != "unknown" }
+                if (hasHealth) {
+                    val alive = channel.aliveStreamCount > 0
+                    Box(
+                        modifier = Modifier
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(if (alive) StatusEmerald else StatusDanger),
+                    )
+                }
                 if (channel.isGeoBlocked) {
                     Box(
                         modifier = Modifier

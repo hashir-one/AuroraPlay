@@ -602,6 +602,7 @@ func (s *Service) enrichTitleSync(ctx context.Context, title db.CatalogTitle) in
 		s.log.Debug("Apply TMDB enrichment failed", zap.Int64("title_id", title.ID), zap.Error(aErr))
 		return 0
 	}
+	s.notifyChanged()
 	return newID
 }
 
