@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -19,6 +20,7 @@ import (
 	"tg-dirl/internal/config"
 	tgcrypto "tg-dirl/internal/crypto"
 	"tg-dirl/internal/db"
+	"tg-dirl/internal/state"
 )
 
 type fakeCatalogProvider struct {
@@ -733,5 +735,120 @@ func TestCatalogETag304AndInvalidation(t *testing.T) {
 	_ = r3.Body.Close()
 	if r3.StatusCode != http.StatusOK || fakeCat.homeCalls != 2 {
 		t.Fatalf("expected 200 fresh response (calls=2) after watchlist invalidation, got status=%d calls=%d", r3.StatusCode, fakeCat.homeCalls)
+	}
+}
+
+func TestAppTitleDetailMirrorTiersParity(t *testing.T) {
+	tier1Node := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/healthz" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"status":"ok","ready":true,"mode":"stream_app","node_role":"stream_app","bot_workers":8,"bot_ready":8,"active_streams":0,"max_concurrent_streams":20}`))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer tier1Node.Close()
+
+	tier2Node := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/healthz" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"status":"ok","ready":true,"mode":"worker","node_role":"worker","bot_workers":6,"bot_ready":6,"active_streams":0,"max_concurrent_streams":20}`))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer tier2Node.Close()
+
+	cfg := &config.Config{
+		Port:              "0",
+		BrandName:         "AuroraPlay",
+		AppAccessKey:      "mirror-key",
+		StreamWorkerNodes: []string{tier1Node.URL},
+		WorkerNodes:       []string{tier2Node.URL},
+		StreamOverflowPct: 85,
+	}
+	signer := tgcrypto.NewSigner([]byte("detail-mirrors-secret-key-32byte"))
+	srv := NewServerWithStreamer(cfg, zap.NewNop(), signer, fakeMetaLookup{}, &fakeRangeStreamer{}, func() bool { return true })
+	nodes := state.NewTieredNodePool(cfg.GetBaseURL, []string{tier1Node.URL}, []string{tier2Node.URL})
+	nodes.ProbeAll(context.Background())
+	srv.AttachAdmin(nil, nil, nil, nodes)
+
+	movie := db.CatalogTitle{
+		ID: 7, Title: "Interstellar", MediaType: "movie", Year: 2014,
+		BestMsgID: 101, BestFileName: "Interstellar.2014.1080p.mkv",
+	}
+	fakeCat := &fakeCatalogProvider{
+		home: &db.CatalogHomeData{Movies: []db.CatalogTitle{movie}},
+		detail: &db.CatalogTitleDetail{
+			Title: movie,
+			Files: []db.CatalogFile{{MsgID: 101, TitleID: 7, FileName: "Interstellar.2014.1080p.mkv"}},
+		},
+	}
+	srv.AttachCatalog(fakeCat)
+	srv.AttachAppDB(&memAppUserDB{})
+
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	tok, err := signer.SignAppSession("user:mirror", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	homeReq, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/app/home", nil)
+	homeReq.Header.Set("Authorization", "Bearer "+tok)
+	homeRes, err := ts.Client().Do(homeReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer homeRes.Body.Close()
+	var homePayload struct {
+		MirrorURLs     []string `json:"mirror_urls"`
+		StreamTier1    []string `json:"stream_tier1_urls"`
+		StreamOverflow []string `json:"stream_overflow_urls"`
+	}
+	if err := json.NewDecoder(homeRes.Body).Decode(&homePayload); err != nil {
+		t.Fatal(err)
+	}
+
+	detReq, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/app/title/7", nil)
+	detReq.Header.Set("Authorization", "Bearer "+tok)
+	detRes, err := ts.Client().Do(detReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer detRes.Body.Close()
+	if detRes.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 on /api/app/title/7, got %d", detRes.StatusCode)
+	}
+	rawDet, err := io.ReadAll(detRes.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rawMap map[string]json.RawMessage
+	if err := json.Unmarshal(rawDet, &rawMap); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"mirror_urls", "stream_tier1_urls", "stream_overflow_urls"} {
+		if _, exists := rawMap[key]; !exists {
+			t.Fatalf("expected key %q in /api/app/title/7 payload, got keys=%v", key, rawMap)
+		}
+	}
+
+	var detPayload struct {
+		MirrorURLs     []string `json:"mirror_urls"`
+		StreamTier1    []string `json:"stream_tier1_urls"`
+		StreamOverflow []string `json:"stream_overflow_urls"`
+	}
+	if err := json.Unmarshal(rawDet, &detPayload); err != nil {
+		t.Fatal(err)
+	}
+	if len(detPayload.StreamTier1) == 0 || detPayload.StreamTier1[0] != tier1Node.URL {
+		t.Fatalf("expected tier1 mirror %q, got %v", tier1Node.URL, detPayload.StreamTier1)
+	}
+	if !reflect.DeepEqual(detPayload.MirrorURLs, homePayload.MirrorURLs) ||
+		!reflect.DeepEqual(detPayload.StreamTier1, homePayload.StreamTier1) ||
+		!reflect.DeepEqual(detPayload.StreamOverflow, homePayload.StreamOverflow) {
+		t.Fatalf("detail mirrors %+v did not match home mirrors %+v", detPayload, homePayload)
 	}
 }

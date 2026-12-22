@@ -26,6 +26,10 @@ func (s *Server) musicAuthMiddleware() music.AuthMiddleware {
 	return func(next func(w http.ResponseWriter, r *http.Request, auth music.AuthContext)) http.HandlerFunc {
 		return s.requireApp(func(w http.ResponseWriter, r *http.Request, appAuth appAuthContext) {
 			display := strings.TrimPrefix(strings.TrimPrefix(appAuth.OwnerKey, "user:"), "app:")
+			if strings.HasPrefix(r.URL.Path, "/api/music/stream/") && s.sessions != nil {
+				rel := s.sessions.Acquire(display, extractClientIP(r), "music", "Aurora Music Stream", s.cfg.NodeKey(), summarizeClientUA(r.UserAgent()))
+				defer rel(0)
+			}
 			next(w, r, music.AuthContext{
 				OwnerKey:    appAuth.OwnerKey,
 				UserKey:     appAuth.UserKey,

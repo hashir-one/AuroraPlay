@@ -597,6 +597,17 @@ func (s *Server) handleAdminCDRollback(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": fmt.Sprintf("failed launching %s: %v (%s)", unitName, err, strings.TrimSpace(string(out)))})
 		return
 	}
+	s.notifyCDRolloutEmail(
+		"ROLLBACK",
+		"warn",
+		"Main Coordinator Rollback Triggered (N-1)",
+		"Manual rollback to prior known-good binary launched via aurora-update-main --rollback.",
+		[][2]string{
+			{"Systemd Unit", unitName},
+			{"From Version", version.Current().Label},
+			{"Timestamp (UTC)", time.Now().UTC().Format("2006-01-02 15:04:05")},
+		},
+	)
 	writeJSON(w, http.StatusAccepted, map[string]any{
 		"ok":      true,
 		"unit":    unitName,

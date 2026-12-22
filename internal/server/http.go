@@ -22,6 +22,7 @@ import (
 	tgcrypto "tg-dirl/internal/crypto"
 	"tg-dirl/internal/db"
 	"tg-dirl/internal/music"
+	"tg-dirl/internal/notify"
 	"tg-dirl/internal/state"
 	"tg-dirl/internal/stream"
 	tginternal "tg-dirl/internal/tg"
@@ -121,6 +122,12 @@ type Server struct {
 	cdSysInspectFn  func(ctx context.Context, cfg *config.Config) (cdTimerStatus, string, bool)
 	cdTimerSyncFn   func(ctx context.Context, enabled bool)
 	monitor         *healthMonitorState
+	sessions        *state.SessionTracker
+	history         *state.MetricHistory
+	mailer          *notify.Mailer
+	tlsMu           sync.Mutex
+	tlsDaysLeft     int
+	tlsCheckedAt    time.Time
 
 	httpServer *http.Server
 	startedAt  time.Time
@@ -184,6 +191,8 @@ func NewServerWithStreamer(
 		party:        newPartyHub(),
 		handoff:      newHandoffHub(),
 		monitor:      newHealthMonitorState(),
+		sessions:     state.NewSessionTracker(),
+		history:      state.NewMetricHistory(),
 		startedAt:    time.Now(),
 		ipStreams:    make(map[string]int),
 	}
@@ -246,11 +255,16 @@ func NewServerWithStreamer(
 	adminMux.HandleFunc("GET /logs", s.handleAdminPage)
 	adminMux.HandleFunc("GET /updates", s.handleAdminPage)
 	adminMux.HandleFunc("GET /cd", s.handleAdminPage)
+	adminMux.HandleFunc("GET /users", s.handleAdminPage)
+	adminMux.HandleFunc("GET /mail", s.handleAdminPage)
 	adminMux.HandleFunc("GET /settings", s.handleAdminPage)
 	adminMux.HandleFunc("GET /sso", s.handleAdminSSO)
 	adminMux.HandleFunc("POST /api/login", s.handleAdminLogin)
 	adminMux.HandleFunc("POST /api/logout", s.handleAdminLogout)
 	adminMux.HandleFunc("GET /api/overview", s.requireAdmin(s.handleAdminOverview))
+	adminMux.HandleFunc("GET /api/live-users", s.requireAdmin(s.handleAdminLiveUsers))
+	adminMux.HandleFunc("GET /api/mail/log", s.requireAdmin(s.handleAdminMailLog))
+	adminMux.HandleFunc("POST /api/mail/test", s.requireAdmin(s.handleAdminMailTest))
 	adminMux.HandleFunc("GET /api/cd/status", s.requireAdmin(s.handleAdminCDStatus))
 	adminMux.HandleFunc("POST /api/cd/poll-now", s.requireAdmin(s.handleAdminCDPollNow))
 	adminMux.HandleFunc("POST /api/cd/rollback", s.requireAdmin(s.handleAdminCDRollback))
@@ -950,6 +964,15 @@ func (s *Server) BuildHeartbeatPayload() state.HeartbeatPayload {
 
 	ready := s.isReady()
 	standby := s.isStandbyWorker(ready)
+	sys := state.CollectSystemMetrics()
+	diskPath := s.cfg.DataDir
+	if diskPath == "" {
+		diskPath = "/"
+	}
+	diskTot, diskFree, diskUsedPct, _ := diskSpaceStats(diskPath)
+	_, cacheCapMB, _, _, cacheBytes, _, _, cacheHitPct, subCacheHitPct := s.collectCacheMetrics()
+	lu := s.sessions.Snapshot(60)
+	tlsDays := s.cachedTLSDaysLeft()
 
 	return state.HeartbeatPayload{
 		URL:                  strings.TrimRight(s.cfg.GetBaseURL(), "/"),
@@ -982,6 +1005,20 @@ func (s *Server) BuildHeartbeatPayload() state.HeartbeatPayload {
 		ErrorRate1m:          tt.ErrorRate1m,
 		RSSMB:                rssMB,
 		MemLimitMB:           memLimitMB,
+		ProcUptimeSec:        int64(time.Since(s.startedAt).Seconds()),
+		DiskTotalBytes:       diskTot,
+		DiskFreeBytes:        diskFree,
+		DiskUsedPct:          diskUsedPct,
+		CacheHitPct:          cacheHitPct,
+		SubcacheHitPct:       subCacheHitPct,
+		CacheBytes:           cacheBytes,
+		CacheCapMB:           cacheCapMB,
+		BytesServed:          s.bytesServed.Load(),
+		TotalRequests:        s.totalRequests.Load(),
+		PartyActiveRooms:     s.party.activeCount(),
+		TLSDaysLeft:          tlsDays,
+		Sys:                  &sys,
+		LiveUsers:            &lu,
 	}
 }
 
@@ -1242,6 +1279,17 @@ func (s *Server) handleDownload(disposition string) http.HandlerFunc {
 			return
 		}
 		defer releaseSlot()
+		viewerName := ""
+		if u := strings.TrimSpace(r.URL.Query().Get("u")); u != "" {
+			viewerName = u
+		} else if tok := strings.TrimPrefix(strings.TrimSpace(r.Header.Get("Authorization")), "Bearer "); tok != "" && s.signer != nil {
+			if sub, err := s.signer.VerifyAppSession(tok); err == nil {
+				viewerName = strings.TrimPrefix(strings.TrimPrefix(sub, "user:"), "app:")
+			}
+		}
+		releaseSess := s.sessions.Acquire(viewerName, clientIP, trafficClass, meta.FileName, s.cfg.NodeKey(), summarizeClientUA(r.UserAgent()))
+		var writtenBytes int64
+		defer func() { releaseSess(writtenBytes) }()
 
 		if hasRange {
 			w.WriteHeader(http.StatusPartialContent)
@@ -1254,6 +1302,7 @@ func (s *Server) handleDownload(disposition string) http.HandlerFunc {
 		}
 
 		written, streamErr := s.streamer.StreamRange(r.Context(), w, meta, br.Start, br.End)
+		writtenBytes = written
 		s.bytesServed.Add(written)
 		if s.state != nil && written > 0 {
 			s.state.RecordBytesStreamed(meta.MsgID, written)

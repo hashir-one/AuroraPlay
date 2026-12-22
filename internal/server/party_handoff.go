@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -21,8 +22,14 @@ const (
 	partyMaxChatMsgs  = 40
 )
 
+var (
+	partyWSPingInterval = 20 * time.Second
+	nextPartyChatSeq    atomic.Uint64
+)
+
 // WatchPartyChatMessage represents a compact synced message or reaction in a Watch Party room.
 type WatchPartyChatMessage struct {
+	ID         string    `json:"id"`
 	SenderName string    `json:"sender_name"`
 	ClientID   string    `json:"client_id"`
 	Action     string    `json:"action"` // "chat" or "react"
@@ -32,18 +39,26 @@ type WatchPartyChatMessage struct {
 
 // WatchPartyRoomSnapshot serializes the live state of a Watch Party room.
 type WatchPartyRoomSnapshot struct {
-	Code        string                  `json:"code"`
-	Title       string                  `json:"title"`
-	TitleID     int64                   `json:"title_id,omitempty"`
-	StreamURL   string                  `json:"stream_url,omitempty"`
-	MediaType   string                  `json:"media_type,omitempty"`
-	HostClient  string                  `json:"host_client_id,omitempty"`
-	PositionMs  int64                   `json:"position_ms"`
-	Playing     bool                    `json:"playing"`
-	Speed       float64                 `json:"speed"`
-	MemberCount int                     `json:"member_count"`
-	UpdatedAt   time.Time               `json:"updated_at"`
-	Chat        []WatchPartyChatMessage `json:"chat,omitempty"`
+	Code              string                  `json:"code"`
+	Title             string                  `json:"title"`
+	Subtitle          string                  `json:"subtitle,omitempty"`
+	PosterURL         string                  `json:"poster_url,omitempty"`
+	TitleID           int64                   `json:"title_id,omitempty"`
+	MsgID             int                     `json:"msg_id,omitempty"`
+	LiveChannelID     string                  `json:"live_channel_id,omitempty"`
+	StreamURL         string                  `json:"stream_url,omitempty"`
+	MediaType         string                  `json:"media_type,omitempty"`
+	HostClient        string                  `json:"host_client_id,omitempty"`
+	HostName          string                  `json:"host_name,omitempty"`
+	AllowGuestControl bool                    `json:"allow_guest_control"`
+	Seq               int64                   `json:"seq"`
+	ServerTimeMs      int64                   `json:"server_time_ms"`
+	PositionMs        int64                   `json:"position_ms"`
+	Playing           bool                    `json:"playing"`
+	Speed             float64                 `json:"speed"`
+	MemberCount       int                     `json:"member_count"`
+	UpdatedAt         time.Time               `json:"updated_at"`
+	Chat              []WatchPartyChatMessage `json:"chat,omitempty"`
 }
 
 // WatchPartyEvent is broadcast to all room WebSocket & SSE subscribers on state changes.
@@ -69,41 +84,57 @@ func (ps *partySubscriber) close() {
 }
 
 type partyRoom struct {
-	mu          sync.Mutex
-	code        string
-	title       string
-	titleID     int64
-	streamURL   string
-	mediaType   string
-	hostClient  string
-	positionMs  int64
-	playing     bool
-	speed       float64
-	updatedAt   time.Time
-	createdAt   time.Time
-	chat        []WatchPartyChatMessage
-	subscribers map[*partySubscriber]struct{}
+	mu                sync.Mutex
+	code              string
+	title             string
+	subtitle          string
+	posterURL         string
+	titleID           int64
+	msgID             int
+	liveChannelID     string
+	streamURL         string
+	mediaType         string
+	hostClient        string
+	hostName          string
+	allowGuestControl bool
+	seq               int64
+	positionMs        int64
+	playing           bool
+	speed             float64
+	updatedAt         time.Time
+	createdAt         time.Time
+	chat              []WatchPartyChatMessage
+	subscribers       map[*partySubscriber]struct{}
 }
 
 func (r *partyRoom) snapshotLocked() WatchPartyRoomSnapshot {
+	now := time.Now().UTC()
 	speed := r.speed
 	if speed <= 0 {
 		speed = 1.0
 	}
 	chatCopy := append([]WatchPartyChatMessage(nil), r.chat...)
 	return WatchPartyRoomSnapshot{
-		Code:        r.code,
-		Title:       r.title,
-		TitleID:     r.titleID,
-		StreamURL:   r.streamURL,
-		MediaType:   r.mediaType,
-		HostClient:  r.hostClient,
-		PositionMs:  r.estimatedPositionLocked(time.Now().UTC()),
-		Playing:     r.playing,
-		Speed:       speed,
-		MemberCount: len(r.subscribers),
-		UpdatedAt:   r.updatedAt,
-		Chat:        chatCopy,
+		Code:              r.code,
+		Title:             r.title,
+		Subtitle:          r.subtitle,
+		PosterURL:         r.posterURL,
+		TitleID:           r.titleID,
+		MsgID:             r.msgID,
+		LiveChannelID:     r.liveChannelID,
+		StreamURL:         r.streamURL,
+		MediaType:         r.mediaType,
+		HostClient:        r.hostClient,
+		HostName:          r.hostName,
+		AllowGuestControl: r.allowGuestControl,
+		Seq:               r.seq,
+		ServerTimeMs:      now.UnixMilli(),
+		PositionMs:        r.estimatedPositionLocked(now),
+		Playing:           r.playing,
+		Speed:             speed,
+		MemberCount:       len(r.subscribers),
+		UpdatedAt:         r.updatedAt,
+		Chat:              chatCopy,
 	}
 }
 
@@ -164,7 +195,23 @@ func generatePartyCode() string {
 	return string(out[:])
 }
 
-func (h *partyHub) createRoom(title string, titleID int64, streamURL, mediaType, clientID string, posMs int64, playing bool) *partyRoom {
+type createPartyRoomParams struct {
+	Title             string
+	Subtitle          string
+	PosterURL         string
+	TitleID           int64
+	MsgID             int
+	LiveChannelID     string
+	StreamURL         string
+	MediaType         string
+	ClientID          string
+	HostName          string
+	PositionMs        int64
+	Playing           bool
+	AllowGuestControl bool
+}
+
+func (h *partyHub) createRoom(p createPartyRoomParams) *partyRoom {
 	now := time.Now().UTC()
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -172,22 +219,30 @@ func (h *partyHub) createRoom(title string, titleID int64, streamURL, mediaType,
 	for i := 0; i < 8 && h.rooms.Contains(code); i++ {
 		code = generatePartyCode()
 	}
+	posMs := p.PositionMs
 	if posMs < 0 {
 		posMs = 0
 	}
 	room := &partyRoom{
-		code:        code,
-		title:       truncateStr(strings.TrimSpace(title), 160),
-		titleID:     titleID,
-		streamURL:   strings.TrimSpace(streamURL),
-		mediaType:   strings.TrimSpace(mediaType),
-		hostClient:  strings.TrimSpace(clientID),
-		positionMs:  posMs,
-		playing:     playing,
-		speed:       1.0,
-		updatedAt:   now,
-		createdAt:   now,
-		subscribers: make(map[*partySubscriber]struct{}),
+		code:              code,
+		title:             truncateStr(strings.TrimSpace(p.Title), 160),
+		subtitle:          truncateStr(strings.TrimSpace(p.Subtitle), 200),
+		posterURL:         strings.TrimSpace(p.PosterURL),
+		titleID:           p.TitleID,
+		msgID:             p.MsgID,
+		liveChannelID:     truncateStr(strings.TrimSpace(p.LiveChannelID), 120),
+		streamURL:         strings.TrimSpace(p.StreamURL),
+		mediaType:         strings.TrimSpace(p.MediaType),
+		hostClient:        strings.TrimSpace(p.ClientID),
+		hostName:          truncateStr(strings.TrimSpace(p.HostName), 40),
+		allowGuestControl: p.AllowGuestControl,
+		seq:               1,
+		positionMs:        posMs,
+		playing:           p.Playing,
+		speed:             1.0,
+		updatedAt:         now,
+		createdAt:         now,
+		subscribers:       make(map[*partySubscriber]struct{}),
 	}
 	h.rooms.Add(code, room)
 	return room
@@ -344,55 +399,50 @@ func (s *Server) authorizePartyRequest(r *http.Request, bodyWatchToken string) (
 	return "", false
 }
 
-func (s *Server) applyPartyMessage(room *partyRoom, clientID, senderName, action, chatMsg string, posMs int64, playing *bool, speed float64) WatchPartyEvent {
+type partyMessageInput struct {
+	ClientID          string
+	SenderName        string
+	Action            string
+	Message           string
+	PositionMs        int64
+	Playing           *bool
+	Speed             float64
+	AllowGuestControl *bool
+	Title             string
+	Subtitle          *string
+	PosterURL         *string
+	TitleID           int64
+	MsgID             int
+	LiveChannelID     *string
+	StreamURL         string
+	MediaType         string
+}
+
+func (s *Server) applyPartyMessage(room *partyRoom, in partyMessageInput) (WatchPartyEvent, bool) {
 	now := time.Now().UTC()
 	room.mu.Lock()
 	defer room.mu.Unlock()
 
-	if strings.TrimSpace(senderName) == "" {
+	clientID := strings.TrimSpace(in.ClientID)
+	senderName := strings.TrimSpace(in.SenderName)
+	if senderName == "" {
 		senderName = "Viewer"
 	}
-	senderName = truncateStr(strings.TrimSpace(senderName), 40)
+	senderName = truncateStr(senderName, 40)
 	if room.hostClient == "" && clientID != "" {
 		room.hostClient = clientID
 	}
 
 	evType := "state"
-	normAct := strings.ToLower(strings.TrimSpace(action))
+	normAct := strings.ToLower(strings.TrimSpace(in.Action))
 	switch normAct {
-	case "play":
-		if posMs >= 0 {
-			room.positionMs = posMs
-		}
-		room.playing = true
-		room.updatedAt = now
-	case "pause":
-		if posMs >= 0 {
-			room.positionMs = posMs
-		} else {
-			room.positionMs = room.estimatedPositionLocked(now)
-		}
-		room.playing = false
-		room.updatedAt = now
-	case "seek":
-		if posMs >= 0 {
-			room.positionMs = posMs
-		}
-		if playing != nil {
-			room.playing = *playing
-		}
-		room.updatedAt = now
-	case "speed":
-		if speed >= 0.25 && speed <= 4.0 {
-			room.positionMs = room.estimatedPositionLocked(now)
-			room.speed = speed
-			room.updatedAt = now
-		}
 	case "chat", "react":
 		evType = normAct
-		msg := truncateStr(strings.TrimSpace(chatMsg), 300)
+		msg := truncateStr(strings.TrimSpace(in.Message), 300)
 		if msg != "" {
+			chatID := fmt.Sprintf("%s-%d-%d", generatePartyCode(), now.UnixNano(), nextPartyChatSeq.Add(1))
 			room.chat = append(room.chat, WatchPartyChatMessage{
+				ID:         chatID,
 				SenderName: senderName,
 				ClientID:   clientID,
 				Action:     normAct,
@@ -403,6 +453,7 @@ func (s *Server) applyPartyMessage(room *partyRoom, clientID, senderName, action
 				room.chat = append([]WatchPartyChatMessage(nil), room.chat[len(room.chat)-partyMaxChatMsgs:]...)
 			}
 			room.updatedAt = now
+			room.seq++
 		}
 		ev := WatchPartyEvent{
 			Type:           evType,
@@ -414,18 +465,152 @@ func (s *Server) applyPartyMessage(room *partyRoom, clientID, senderName, action
 			Timestamp:      now,
 		}
 		room.broadcastLocked(ev)
-		return ev
-	default:
-		if posMs >= 0 {
-			room.positionMs = posMs
+		return ev, true
+
+	case "presence", "leave":
+		evType = "presence"
+		room.seq++
+		ev := WatchPartyEvent{
+			Type:           evType,
+			Action:         normAct,
+			SenderClientID: clientID,
+			SenderName:     senderName,
+			Room:           room.snapshotLocked(),
+			Timestamp:      now,
 		}
-		if playing != nil {
-			room.playing = *playing
+		room.broadcastLocked(ev)
+		return ev, true
+
+	case "set_guest_control":
+		if clientID == "" || clientID != room.hostClient {
+			return WatchPartyEvent{Room: room.snapshotLocked()}, false
 		}
-		if speed >= 0.25 && speed <= 4.0 {
-			room.speed = speed
+		if in.AllowGuestControl != nil {
+			room.allowGuestControl = *in.AllowGuestControl
+		} else if in.Playing != nil {
+			room.allowGuestControl = *in.Playing
 		}
 		room.updatedAt = now
+		room.seq++
+		ev := WatchPartyEvent{
+			Type:           "state",
+			Action:         normAct,
+			SenderClientID: clientID,
+			SenderName:     senderName,
+			Room:           room.snapshotLocked(),
+			Timestamp:      now,
+		}
+		room.broadcastLocked(ev)
+		return ev, true
+	}
+
+	if !((clientID != "" && clientID == room.hostClient) || room.allowGuestControl) {
+		return WatchPartyEvent{Room: room.snapshotLocked()}, false
+	}
+
+	switch normAct {
+	case "play":
+		if in.PositionMs >= 0 {
+			room.positionMs = in.PositionMs
+		}
+		room.playing = true
+		room.updatedAt = now
+		room.seq++
+	case "pause":
+		if in.PositionMs >= 0 {
+			room.positionMs = in.PositionMs
+		} else {
+			room.positionMs = room.estimatedPositionLocked(now)
+		}
+		room.playing = false
+		room.updatedAt = now
+		room.seq++
+	case "seek":
+		if in.PositionMs >= 0 {
+			room.positionMs = in.PositionMs
+		}
+		if in.Playing != nil {
+			room.playing = *in.Playing
+		}
+		room.updatedAt = now
+		room.seq++
+	case "speed":
+		if in.Speed >= 0.25 && in.Speed <= 4.0 {
+			room.positionMs = room.estimatedPositionLocked(now)
+			room.speed = in.Speed
+			room.updatedAt = now
+			room.seq++
+		}
+	case "media":
+		evType = "media"
+		if t := truncateStr(strings.TrimSpace(in.Title), 160); t != "" {
+			room.title = t
+		}
+		if in.Subtitle != nil {
+			room.subtitle = truncateStr(strings.TrimSpace(*in.Subtitle), 200)
+		}
+		if in.PosterURL != nil {
+			room.posterURL = strings.TrimSpace(*in.PosterURL)
+		}
+		if in.TitleID > 0 {
+			room.titleID = in.TitleID
+		}
+		if in.MsgID > 0 {
+			room.msgID = in.MsgID
+		}
+		if in.LiveChannelID != nil {
+			room.liveChannelID = truncateStr(strings.TrimSpace(*in.LiveChannelID), 120)
+		}
+		if su := strings.TrimSpace(in.StreamURL); su != "" {
+			room.streamURL = su
+		}
+		if mt := strings.TrimSpace(in.MediaType); mt != "" {
+			room.mediaType = mt
+		}
+		if in.LiveChannelID != nil && strings.TrimSpace(*in.LiveChannelID) != "" && in.TitleID == 0 {
+			room.titleID = 0
+			room.msgID = 0
+		} else if in.TitleID > 0 && in.LiveChannelID == nil && strings.ToLower(strings.TrimSpace(in.MediaType)) != "live" {
+			room.liveChannelID = ""
+		}
+		pos := in.PositionMs
+		if pos < 0 {
+			pos = 0
+		}
+		room.positionMs = pos
+		if in.Playing != nil {
+			room.playing = *in.Playing
+		}
+		if in.Speed >= 0.25 && in.Speed <= 4.0 {
+			room.speed = in.Speed
+		}
+		room.updatedAt = now
+		room.seq++
+	case "heartbeat":
+		evType = "sync"
+		if in.PositionMs >= 0 {
+			room.positionMs = in.PositionMs
+		}
+		if in.Playing != nil {
+			room.playing = *in.Playing
+		}
+		if in.Speed >= 0.25 && in.Speed <= 4.0 {
+			room.speed = in.Speed
+		}
+		room.updatedAt = now
+		room.seq++
+	default:
+		if in.PositionMs >= 0 {
+			room.positionMs = in.PositionMs
+		}
+		if in.Playing != nil {
+			room.playing = *in.Playing
+		}
+		if in.Speed >= 0.25 && in.Speed <= 4.0 {
+			room.speed = in.Speed
+		}
+		room.updatedAt = now
+		room.seq++
 	}
 
 	ev := WatchPartyEvent{
@@ -437,25 +622,32 @@ func (s *Server) applyPartyMessage(room *partyRoom, clientID, senderName, action
 		Timestamp:      now,
 	}
 	room.broadcastLocked(ev)
-	return ev
+	return ev, true
 }
 
 func (s *Server) handleCreatePartyRoom(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Title      string `json:"title"`
-		TitleID    int64  `json:"title_id"`
-		StreamURL  string `json:"stream_url"`
-		MediaType  string `json:"media_type"`
-		ClientID   string `json:"client_id"`
-		PositionMs int64  `json:"position_ms"`
-		Playing    bool   `json:"playing"`
-		WatchToken string `json:"watch_token"`
+		Title             string `json:"title"`
+		Subtitle          string `json:"subtitle"`
+		PosterURL         string `json:"poster_url"`
+		TitleID           int64  `json:"title_id"`
+		MsgID             int    `json:"msg_id"`
+		LiveChannelID     string `json:"live_channel_id"`
+		StreamURL         string `json:"stream_url"`
+		MediaType         string `json:"media_type"`
+		ClientID          string `json:"client_id"`
+		HostName          string `json:"host_name"`
+		PositionMs        int64  `json:"position_ms"`
+		Playing           bool   `json:"playing"`
+		AllowGuestControl bool   `json:"allow_guest_control"`
+		WatchToken        string `json:"watch_token"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16384)).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json body"})
 		return
 	}
-	if _, ok := s.authorizePartyRequest(r, req.WatchToken); !ok {
+	fallbackName, ok := s.authorizePartyRequest(r, req.WatchToken)
+	if !ok {
 		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "authentication or valid watch token required"})
 		return
 	}
@@ -466,7 +658,31 @@ func (s *Server) handleCreatePartyRoom(w http.ResponseWriter, r *http.Request) {
 	if req.ClientID == "" {
 		req.ClientID = "host-" + generatePartyCode()
 	}
-	room := s.party.createRoom(req.Title, req.TitleID, req.StreamURL, req.MediaType, req.ClientID, req.PositionMs, req.Playing)
+	hostName := strings.TrimSpace(req.HostName)
+	if hostName == "" {
+		cleaned := strings.TrimPrefix(strings.TrimPrefix(fallbackName, "user:"), "app:")
+		cleaned = strings.TrimSpace(cleaned)
+		if cleaned != "" && cleaned != "guest" {
+			hostName = cleaned
+		} else {
+			hostName = "Host"
+		}
+	}
+	room := s.party.createRoom(createPartyRoomParams{
+		Title:             req.Title,
+		Subtitle:          req.Subtitle,
+		PosterURL:         req.PosterURL,
+		TitleID:           req.TitleID,
+		MsgID:             req.MsgID,
+		LiveChannelID:     req.LiveChannelID,
+		StreamURL:         req.StreamURL,
+		MediaType:         req.MediaType,
+		ClientID:          req.ClientID,
+		HostName:          hostName,
+		PositionMs:        req.PositionMs,
+		Playing:           req.Playing,
+		AllowGuestControl: req.AllowGuestControl,
+	})
 	room.mu.Lock()
 	snap := room.snapshotLocked()
 	room.mu.Unlock()
@@ -498,14 +714,23 @@ func (s *Server) handleGetPartyRoom(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handlePartyControl(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		ClientID   string  `json:"client_id"`
-		SenderName string  `json:"sender_name"`
-		Action     string  `json:"action"`
-		PositionMs int64   `json:"position_ms"`
-		Playing    *bool   `json:"playing"`
-		Speed      float64 `json:"speed"`
-		Message    string  `json:"message"`
-		WatchToken string  `json:"watch_token"`
+		ClientID          string  `json:"client_id"`
+		SenderName        string  `json:"sender_name"`
+		Action            string  `json:"action"`
+		PositionMs        int64   `json:"position_ms"`
+		Playing           *bool   `json:"playing"`
+		Speed             float64 `json:"speed"`
+		Message           string  `json:"message"`
+		AllowGuestControl *bool   `json:"allow_guest_control"`
+		Title             string  `json:"title"`
+		Subtitle          *string `json:"subtitle"`
+		PosterURL         *string `json:"poster_url"`
+		TitleID           int64   `json:"title_id"`
+		MsgID             int     `json:"msg_id"`
+		LiveChannelID     *string `json:"live_channel_id"`
+		StreamURL         string  `json:"stream_url"`
+		MediaType         string  `json:"media_type"`
+		WatchToken        string  `json:"watch_token"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192)).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json body"})
@@ -524,7 +749,32 @@ func (s *Server) handlePartyControl(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": "watch party room not found"})
 		return
 	}
-	ev := s.applyPartyMessage(room, req.ClientID, req.SenderName, req.Action, req.Message, req.PositionMs, req.Playing, req.Speed)
+	ev, allowed := s.applyPartyMessage(room, partyMessageInput{
+		ClientID:          req.ClientID,
+		SenderName:        req.SenderName,
+		Action:            req.Action,
+		Message:           req.Message,
+		PositionMs:        req.PositionMs,
+		Playing:           req.Playing,
+		Speed:             req.Speed,
+		AllowGuestControl: req.AllowGuestControl,
+		Title:             req.Title,
+		Subtitle:          req.Subtitle,
+		PosterURL:         req.PosterURL,
+		TitleID:           req.TitleID,
+		MsgID:             req.MsgID,
+		LiveChannelID:     req.LiveChannelID,
+		StreamURL:         req.StreamURL,
+		MediaType:         req.MediaType,
+	})
+	if !allowed {
+		writeJSON(w, http.StatusForbidden, map[string]any{
+			"ok":    false,
+			"error": "Only the Watch Party host can control playback",
+			"room":  ev.Room,
+		})
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "event": ev})
 }
 
@@ -665,12 +915,21 @@ func (s *Server) handlePartyWS(w http.ResponseWriter, r *http.Request) {
 		if err := writeEv(initEv); err != nil {
 			return
 		}
+		pingTicker := time.NewTicker(partyWSPingInterval)
+		defer pingTicker.Stop()
 		for {
 			select {
 			case <-ctx.Done():
 				return
 			case ev, open := <-sub.ch:
 				if !open || writeEv(ev) != nil {
+					return
+				}
+			case <-pingTicker.C:
+				pCtx, pCancel := context.WithTimeout(ctx, 10*time.Second)
+				err := conn.Ping(pCtx)
+				pCancel()
+				if err != nil {
 					return
 				}
 			}
@@ -684,13 +943,22 @@ func (s *Server) handlePartyWS(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		var msg struct {
-			ClientID   string  `json:"client_id"`
-			SenderName string  `json:"sender_name"`
-			Action     string  `json:"action"`
-			PositionMs int64   `json:"position_ms"`
-			Playing    *bool   `json:"playing"`
-			Speed      float64 `json:"speed"`
-			Message    string  `json:"message"`
+			ClientID          string  `json:"client_id"`
+			SenderName        string  `json:"sender_name"`
+			Action            string  `json:"action"`
+			PositionMs        int64   `json:"position_ms"`
+			Playing           *bool   `json:"playing"`
+			Speed             float64 `json:"speed"`
+			Message           string  `json:"message"`
+			AllowGuestControl *bool   `json:"allow_guest_control"`
+			Title             string  `json:"title"`
+			Subtitle          *string `json:"subtitle"`
+			PosterURL         *string `json:"poster_url"`
+			TitleID           int64   `json:"title_id"`
+			MsgID             int     `json:"msg_id"`
+			LiveChannelID     *string `json:"live_channel_id"`
+			StreamURL         string  `json:"stream_url"`
+			MediaType         string  `json:"media_type"`
 		}
 		if json.Unmarshal(data, &msg) != nil || msg.Action == "ping" {
 			continue
@@ -703,7 +971,24 @@ func (s *Server) handlePartyWS(w http.ResponseWriter, r *http.Request) {
 		if sname == "" {
 			sname = name
 		}
-		s.applyPartyMessage(room, cid, sname, msg.Action, msg.Message, msg.PositionMs, msg.Playing, msg.Speed)
+		s.applyPartyMessage(room, partyMessageInput{
+			ClientID:          cid,
+			SenderName:        sname,
+			Action:            msg.Action,
+			Message:           msg.Message,
+			PositionMs:        msg.PositionMs,
+			Playing:           msg.Playing,
+			Speed:             msg.Speed,
+			AllowGuestControl: msg.AllowGuestControl,
+			Title:             msg.Title,
+			Subtitle:          msg.Subtitle,
+			PosterURL:         msg.PosterURL,
+			TitleID:           msg.TitleID,
+			MsgID:             msg.MsgID,
+			LiveChannelID:     msg.LiveChannelID,
+			StreamURL:         msg.StreamURL,
+			MediaType:         msg.MediaType,
+		})
 	}
 }
 
@@ -923,12 +1208,21 @@ func (s *Server) handleHandoffWS(w http.ResponseWriter, r *http.Request, auth ap
 		if err := writeEv(initEv); err != nil {
 			return
 		}
+		pingTicker := time.NewTicker(partyWSPingInterval)
+		defer pingTicker.Stop()
 		for {
 			select {
 			case <-ctx.Done():
 				return
 			case ev, open := <-sub.ch:
 				if !open || writeEv(ev) != nil {
+					return
+				}
+			case <-pingTicker.C:
+				pCtx, pCancel := context.WithTimeout(ctx, 10*time.Second)
+				err := conn.Ping(pCtx)
+				pCancel()
+				if err != nil {
 					return
 				}
 			}

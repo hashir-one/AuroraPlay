@@ -142,10 +142,13 @@ func TestRenderHomeHTMLStatsEscapingAndNoAdminLeak(t *testing.T) {
 			t.Fatalf("unreplaced admin template placeholder remained: %s", placeholder)
 		}
 	}
-	for _, anchor := range []string{`id="mobileDock"`, `id="moreSheet"`, `id="remoteWorkersMobile"`, `id="vpsFleetMobile"`, `id="botPoolMobile"`, `data-page="settings"`, `id="obTestBtn"`, `id="obLiveLogWrap"`, `id="obLiveLogBox"`, `id="fleetJobLogBox"`, `id="vpsFleetFilterBar"`, `id="avSshKey"`, `id="removeNodeModal"`, `id="liveTvStatusBadge"`, `id="syncLiveTvBtn"`, `id="sLiveCustomM3U"`, `id="sAppNotifyUsers"`, `id="sDesktopVersion"`, `id="uploadDesktopBtn"`} {
+	for _, anchor := range []string{`id="mobileDock"`, `id="moreSheet"`, `id="remoteWorkersMobile"`, `id="vpsFleetMobile"`, `id="botPoolMobile"`, `data-page="settings"`, `id="obTestBtn"`, `id="obLiveLogWrap"`, `id="obLiveLogBox"`, `id="fleetJobLogBox"`, `id="vpsFleetFilterBar"`, `id="avSshKey"`, `id="removeNodeModal"`, `id="liveTvStatusBadge"`, `id="syncLiveTvBtn"`, `id="sLiveCustomM3U"`, `id="sAppNotifyUsers"`, `id="sDesktopVersion"`, `id="uploadDesktopBtn"`, `id="inspectorDrawer"`, `id="topologySvg"`, `id="mailTestBtn"`, `id="mailLogTable"`, `id="copyLogsBtn"`, `id="luCardsGrid"`, `id="bpDonutBox"`, `id="botPoolCardsGrid"`, `id="bpImportToggleBtn"`} {
 		if !strings.Contains(adminStr, anchor) {
 			t.Fatalf("expected responsive Studio anchor %q in admin HTML", anchor)
 		}
+	}
+	if strings.Contains(adminStr, "#38bdf8") {
+		t.Fatalf("legacy #38bdf8 cyan token remained in admin HTML/CSS/JS")
 	}
 }
 
@@ -167,6 +170,8 @@ func TestResolveAdminPageSlugAndRenderPages(t *testing.T) {
 		{"/logs", "logs", true},
 		{"/updates", "updates", true},
 		{"/cd", "updates", true},
+		{"/users", "users", true},
+		{"/mail", "mail", true},
 		{"/settings", "settings", true},
 		{"/unknown", "", false},
 		{"/cluster/extra", "", false},

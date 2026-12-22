@@ -1,19 +1,36 @@
 <section id="page-settings" class="admin-page hidden">
   <form id="settingsForm">
-    <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:12px;">
-      <div class="pill-bar" style="margin-bottom:0;" id="settingsSubNav">
-        <button type="button" class="pill-btn active" data-st="streaming">Streaming &amp; Cache</button>
-        <button type="button" class="pill-btn" data-st="routing" data-main-only="1">Routing &amp; Keep-Alive</button>
-        <button type="button" class="pill-btn" data-st="access">Bot &amp; Access</button>
-        <button type="button" class="pill-btn" data-st="security">Stealth &amp; Auth</button>
-        <button type="button" class="pill-btn" data-st="boot">Container Env</button>
-      </div>
-      <div style="display:flex;gap:8px;flex-wrap:wrap;">
-        <button type="button" class="btn btn-sm" id="exportEnvBtn">Export .env</button>
-        <button type="button" class="btn btn-sm" id="resetEnvBtn">Reset Defaults</button>
-        <button type="submit" class="btn btn-sm btn-primary" id="saveSettingsBtn">Save &amp; Apply Live</button>
-      </div>
+    <div style="display:flex;justify-content:flex-end;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:14px;">
+      <button type="button" class="btn btn-sm btn-brand" data-main-only="1" data-jump="mail">Mail &amp; Signups &nearr;</button>
+      <button type="button" class="btn btn-sm" id="exportEnvBtn">Export .env</button>
+      <button type="button" class="btn btn-sm" id="resetEnvBtn">Reset Defaults</button>
+      <button type="submit" class="btn btn-sm btn-primary" id="saveSettingsBtn">Save &amp; Apply Live</button>
     </div>
+
+    <div class="cp-split-settings">
+      <nav class="set-nav" id="settingsSubNav">
+        <button type="button" class="set-nav-btn pill-btn active" data-st="streaming">
+          <div>Streaming &amp; Cache</div>
+          <div class="set-nav-sub">Prefetch, concurrency &amp; LRU</div>
+        </button>
+        <button type="button" class="set-nav-btn pill-btn" data-st="routing" data-main-only="1">
+          <div>Routing &amp; Keep-Alive</div>
+          <div class="set-nav-sub">3-tier offload &amp; warm pinger</div>
+        </button>
+        <button type="button" class="set-nav-btn pill-btn" data-st="access">
+          <div>Bot &amp; Access</div>
+          <div class="set-nav-sub">URL, brand, owners &amp; maint</div>
+        </button>
+        <button type="button" class="set-nav-btn pill-btn" data-st="security">
+          <div>Stealth &amp; Auth</div>
+          <div class="set-nav-sub">ADMIN_PATH, /sso &amp; repo</div>
+        </button>
+        <button type="button" class="set-nav-btn pill-btn" data-st="boot">
+          <div>Container Env</div>
+          <div class="set-nav-sub">Read-only bootstrap vars</div>
+        </button>
+      </nav>
+      <div style="min-width:0;display:flex;flex-direction:column;gap:14px;">
 
     <div class="card settings-panel" data-st-panel="streaming">
       <div class="card-title"><span>Streaming &amp; Performance (Applies Live)</span></div>
@@ -232,6 +249,8 @@
         <table>
           <tbody id="bootSummaryTable"></tbody>
         </table>
+      </div>
+    </div>
       </div>
     </div>
   </form>

@@ -1,46 +1,90 @@
 <section id="page-bots" class="admin-page hidden">
-  <div class="card">
-    <div class="card-title">
-      <span>Central Bot Pool Manager (Encrypted PostgreSQL Leases)</span>
-      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
-        <span id="botPoolVpsLoadBadge" class="badge badge-info">VPS Load: 0%</span>
-        <span id="botPoolCountsBadge" class="badge">Free: 0 / Total: 0</span>
-        <button type="button" class="btn btn-sm btn-primary" id="reconcileBotPoolBtn">Reconcile Pool</button>
-      </div>
+  <!-- Header Action Row -->
+  <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;">
+    <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+      <span id="botPoolVpsLoadBadge" class="badge badge-info">VPS Load: 0%</span>
+      <span id="botPoolCountsBadge" class="badge">Free: 0 / Total: 0</span>
     </div>
-
-    <div style="margin-bottom:12px;">
-      <div class="track" style="height:10px;margin-bottom:8px;">
-        <div id="bpBarLeased" class="track-fill" style="width:0%;background:var(--ok);"></div>
-        <div id="bpBarFree" class="track-fill" style="width:0%;background:var(--primary);"></div>
-        <div id="bpBarPending" class="track-fill" style="width:0%;background:var(--warn);"></div>
-      </div>
-      <div class="pill-bar" style="margin-bottom:0;" id="botPoolFilterBar">
-        <button type="button" class="pill-btn active" data-bp-filter="all">All Tokens</button>
-        <button type="button" class="pill-btn" data-bp-filter="leased">Leased Active</button>
-        <button type="button" class="pill-btn" data-bp-filter="free">Free Warm</button>
-        <button type="button" class="pill-btn" data-bp-filter="pending_promo">Pending Promo</button>
-        <button type="button" class="pill-btn" data-bp-filter="disabled">Disabled</button>
-      </div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;">
+      <button type="button" class="btn btn-sm" id="bpImportToggleBtn">+ Import Tokens</button>
+      <button type="button" class="btn btn-sm btn-primary" id="reconcileBotPoolBtn">Reconcile Pool</button>
     </div>
+  </div>
 
-    <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end;margin-bottom:14px;padding:12px;border:1px solid var(--border);border-radius:12px;background:var(--surface-2);">
-      <div style="flex:2;min-width:220px;">
-        <label for="bpRawTokens" style="display:block;font-size:0.78rem;color:var(--muted);margin-bottom:4px;font-weight:600;">Quick Import Bot Token(s) (without auto-promote)</label>
+  <!-- Collapsible Quick Token Import Drawer -->
+  <div id="bpImportPanel" class="cp-surface hidden" style="display:flex;flex-direction:column;gap:12px;">
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+      <div style="display:flex;align-items:center;gap:8px;font-size:13px;font-weight:600;">
+        <span>Import Bot Tokens</span>
+        <span id="bpDetectedCount" class="badge badge-brand mono hidden">0 detected</span>
+      </div>
+      <span class="muted" style="font-size:11px;">Encrypted with AES-256-GCM using <code>SECRET_KEY</code></span>
+    </div>
+    <div class="form-grid" style="align-items:end;">
+      <div class="field" style="grid-column:span 2;min-width:240px;">
+        <label for="bpRawTokens">Bot Token(s) &mdash; one per line or comma-separated (without auto-promote)</label>
         <textarea id="bpRawTokens" class="input mono" rows="2" placeholder="5768391364:AAF..."></textarea>
       </div>
-      <div style="flex:1;min-width:160px;">
-        <label for="bpPinnedNode" style="display:block;font-size:0.78rem;color:var(--muted);margin-bottom:4px;font-weight:600;">Optional Pinned Node URL</label>
+      <div class="field">
+        <label for="bpPinnedNode">Optional Pinned Node URL</label>
         <input id="bpPinnedNode" class="input mono" type="text" placeholder="https://node3.hxdev.in">
       </div>
-      <div style="flex:1;min-width:130px;">
-        <label for="bpNotes" style="display:block;font-size:0.78rem;color:var(--muted);margin-bottom:4px;font-weight:600;">Notes</label>
+      <div class="field">
+        <label for="bpNotes">Batch Notes</label>
         <input id="bpNotes" class="input" type="text" placeholder="VPS batch">
       </div>
-      <button type="button" class="btn btn-primary btn-sm" id="addBotPoolBtn">Import Tokens</button>
+    </div>
+    <div style="display:flex;justify-content:flex-end;gap:8px;">
+      <button type="button" class="btn btn-sm" id="bpImportCancelBtn">Cancel</button>
+      <button type="button" class="btn btn-primary btn-sm" id="addBotPoolBtn">Encrypt &amp; Import</button>
+    </div>
+  </div>
+
+  <!-- Sleek 60 / 40 Allocation Donut & Per-Node Lease Distribution Split -->
+  <div class="cp-split-60">
+    <div class="cp-surface" style="display:flex;flex-wrap:wrap;align-items:center;gap:22px;">
+      <div id="bpDonutBox" style="width:108px;height:108px;position:relative;flex-shrink:0;"></div>
+      <div id="bpDonutLegend" style="flex:1;min-width:210px;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px 20px;"></div>
     </div>
 
-    <div class="table-wrap desktop-table">
+    <div class="cp-surface" style="display:flex;flex-direction:column;gap:10px;">
+      <div style="display:flex;align-items:center;justify-content:space-between;font-size:12.5px;">
+        <span style="font-weight:600;">Lease Distribution</span>
+        <span class="mono muted" id="bpDistMeta" style="font-size:11px;">0 nodes</span>
+      </div>
+      <div id="bpNodeDistBox" style="display:flex;flex-direction:column;gap:8px;"></div>
+    </div>
+  </div>
+
+  <!-- Compact Allocation Progress Track (preserves existing bar IDs) -->
+  <div class="track" style="height:6px;margin-top:-6px;">
+    <div id="bpBarLeased" class="track-fill" style="width:0%;background:var(--ok);"></div>
+    <div id="bpBarFree" class="track-fill" style="width:0%;background:var(--primary);"></div>
+    <div id="bpBarPending" class="track-fill" style="width:0%;background:var(--warn);"></div>
+  </div>
+
+  <!-- Main Pool Workspace (Filter + Search + Cards/Table Switcher) -->
+  <div class="cp-surface-flush">
+    <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;padding:12px 16px;border-bottom:1px solid var(--border);">
+      <div class="pill-bar" style="margin-bottom:0;" id="botPoolFilterBar">
+        <button type="button" class="pill-btn active" data-bp-filter="all">All</button>
+        <button type="button" class="pill-btn" data-bp-filter="leased">Leased</button>
+        <button type="button" class="pill-btn" data-bp-filter="free">Warm</button>
+        <button type="button" class="pill-btn" data-bp-filter="pending_promo">Pending</button>
+        <button type="button" class="pill-btn" data-bp-filter="disabled">Disabled</button>
+      </div>
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+        <input id="bpSearchInput" class="input" type="search" style="width:180px;height:30px;" placeholder="Search bot or node...">
+        <div class="cp-seg" id="bpViewSeg">
+          <button type="button" class="active" data-bp-view="cards">Cards</button>
+          <button type="button" data-bp-view="table">Table</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="botPoolCardsGrid" class="cp-card-grid-4"></div>
+
+    <div id="botPoolTableWrap" class="table-wrap desktop-table hidden">
       <table>
         <thead>
           <tr><th>Bot ID</th><th>Pinned Node</th><th>Leased To</th><th>Last Cache Node</th><th>Lease Expires</th><th>Status</th><th>Actions</th></tr>
@@ -48,6 +92,6 @@
         <tbody id="botPoolTable"></tbody>
       </table>
     </div>
-    <div id="botPoolMobile" class="mobile-cards"></div>
+    <div id="botPoolMobile" class="mobile-cards" style="padding:12px;"></div>
   </div>
 </section>

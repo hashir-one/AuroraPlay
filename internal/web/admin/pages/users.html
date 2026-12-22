@@ -1,0 +1,96 @@
+<section id="page-users" class="admin-page hidden">
+  <div class="cp-split-60">
+    <div class="cp-surface" style="display:flex;flex-direction:column;justify-content:space-between;gap:14px;">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+        <span style="font-size:13px;font-weight:600;">Live Concurrency Breakdown</span>
+        <span class="mono muted" id="luEgressLabel" style="font-size:11px;">0.0 MiB/s total egress</span>
+      </div>
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:10px;">
+        <div class="cp-inset">
+          <div class="strip-lbl"><span class="dot" style="background:var(--primary);"></span>App Stream</div>
+          <div class="strip-val" id="luAppCount">0</div>
+          <div class="strip-sub">Android / Desktop</div>
+        </div>
+        <div class="cp-inset">
+          <div class="strip-lbl"><span class="dot" style="background:var(--ok);"></span>Watch Party</div>
+          <div class="strip-val" id="luWatchCount">0</div>
+          <div class="strip-sub" id="luPartyRoomsSub">0 rooms live</div>
+        </div>
+        <div class="cp-inset">
+          <div class="strip-lbl"><span class="dot" style="background:var(--sky);"></span>Downloading</div>
+          <div class="strip-val" id="luDownloadCount">0</div>
+          <div class="strip-sub" id="luThreadsSub">0 threads</div>
+        </div>
+        <div class="cp-inset">
+          <div class="strip-lbl"><span class="dot" style="background:var(--violet);"></span>Music</div>
+          <div class="strip-val" id="luMusicCount">0</div>
+          <div class="strip-sub">Audio proxy</div>
+        </div>
+      </div>
+      <div class="track" id="luShareBar" style="height:7px;">
+        <div id="luBarApp" class="track-fill" style="width:0%;background:var(--primary);"></div>
+        <div id="luBarWatch" class="track-fill" style="width:0%;background:var(--ok);"></div>
+        <div id="luBarDL" class="track-fill" style="width:0%;background:var(--sky);"></div>
+        <div id="luBarMusic" class="track-fill" style="width:0%;background:var(--violet);"></div>
+      </div>
+    </div>
+
+    <div class="cp-surface" style="display:flex;flex-direction:column;gap:12px;">
+      <div style="display:flex;align-items:center;justify-content:space-between;">
+        <span style="font-size:13px;font-weight:600;">Client Share &amp; Privacy</span>
+        <button type="button" class="btn btn-sm" id="luMaskIpBtn">Mask Guest IPs: ON</button>
+      </div>
+      <div id="luClientsBars" style="display:flex;flex-direction:column;gap:8px;font-size:12px;"></div>
+      <div style="margin-top:auto;display:flex;gap:8px;flex-wrap:wrap;">
+        <button type="button" class="btn btn-sm" id="luExportCsvBtn">Export CSV</button>
+        <button type="button" class="btn btn-sm btn-brand" data-jump="mail">Signup Email Rules</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="cp-surface-flush">
+    <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;border-bottom:1px solid var(--border);padding-right:16px;">
+      <div class="cp-tabs" style="border-bottom:none;" id="luTabs">
+        <button type="button" class="cp-tab active" data-lu-tab="sessions">Active Sessions (<span id="luTabSessCount">0</span>)</button>
+        <button type="button" class="cp-tab" data-lu-tab="signups">Recent Signups (<span id="luTabSignupCount">0</span>)</button>
+      </div>
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:6px 0;" id="luSessionControls">
+        <input id="luSearchInp" class="input" type="search" style="width:180px;height:30px;" placeholder="Search user or media...">
+        <div class="cp-seg" id="luFilterSeg">
+          <button type="button" class="active" data-lu-filter="all">All</button>
+          <button type="button" data-lu-filter="app">App</button>
+          <button type="button" data-lu-filter="watch">Watch</button>
+          <button type="button" data-lu-filter="download">DL</button>
+          <button type="button" data-lu-filter="music">Music</button>
+        </div>
+        <div class="cp-seg" id="luViewSeg">
+          <button type="button" class="active" data-lu-view="cards">Cards</button>
+          <button type="button" data-lu-view="table">Table</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="luSessionsPanel">
+      <div id="luCardsGrid" class="cp-card-grid-3"></div>
+      <div id="luTableWrap" class="table-wrap hidden">
+        <table>
+          <thead>
+            <tr><th>User</th><th>Activity</th><th>Media / File</th><th>Node</th><th>Threads</th><th>Duration</th><th>Client</th></tr>
+          </thead>
+          <tbody id="luTableBody"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div id="luSignupsPanel" class="hidden">
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>Username</th><th>Display Name</th><th>Status</th><th>Created</th><th>Last Login</th><th>Action</th></tr>
+          </thead>
+          <tbody id="luSignupsBody"></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+</section>

@@ -98,6 +98,7 @@ type RuntimeSettings struct {
 	AutoUpdateEnabled       bool     `json:"auto_update_enabled"`
 	AutoUpdateFleet         bool     `json:"auto_update_fleet"`
 	GitHubRepo              string   `json:"github_repo,omitempty"`
+	SMTP                    SMTPSettingsSnapshot `json:"smtp"`
 }
 
 // RuntimePatch updates any non-nil runtime field atomically.
@@ -165,6 +166,7 @@ type RuntimePatch struct {
 	AutoUpdateEnabled       *bool     `json:"auto_update_enabled,omitempty"`
 	AutoUpdateFleet         *bool     `json:"auto_update_fleet,omitempty"`
 	GitHubRepo              *string   `json:"github_repo,omitempty"`
+	SMTP                    *SMTPSettingsPatch `json:"smtp,omitempty"`
 	AdminUser               *string   `json:"admin_user,omitempty"`
 	NewAdminPassword     *string   `json:"new_admin_password,omitempty"`
 }
@@ -203,6 +205,7 @@ type persistedSettingsFile struct {
 	AutoSecretHex     string           `json:"auto_secret_hex,omitempty"`
 	AdminUser         string           `json:"admin_user,omitempty"`
 	AdminPasswordHash string           `json:"admin_password_hash,omitempty"`
+	SMTPPasswordEnc   string           `json:"smtp_password_enc,omitempty"`
 	UpdatedAt         time.Time        `json:"updated_at"`
 }
 
@@ -320,6 +323,9 @@ func (c *Config) initDataDirAndPersistedState(needSecret bool) error {
 		persisted.AdminPasswordHash = hash
 		persisted.AdminUser = c.AdminUser
 		dirty = true
+	}
+	if persisted.SMTPPasswordEnc != "" {
+		c.SMTPPasswordEnc = persisted.SMTPPasswordEnc
 	}
 
 	if dirty {
@@ -520,6 +526,31 @@ func (c *Config) applyRuntimeWithVersionLocked(rt *RuntimeSettings, version int)
 			c.GitHubRepo = norm
 		}
 	}
+	if rt.SMTP.Enabled || rt.SMTP.Host != "" || rt.SMTP.Username != "" || rt.SMTP.Recipients != "" || rt.SMTP.FromEmail != "" {
+		c.SMTPEnabled = rt.SMTP.Enabled
+		if rt.SMTP.Preset != "" {
+			c.SMTPPreset = rt.SMTP.Preset
+		}
+		if rt.SMTP.Host != "" {
+			c.SMTPHost = rt.SMTP.Host
+		}
+		if rt.SMTP.Port > 0 && rt.SMTP.Port <= 65535 {
+			c.SMTPPort = rt.SMTP.Port
+		}
+		if rt.SMTP.TLSMode != "" {
+			c.SMTPTLSMode = rt.SMTP.TLSMode
+		}
+		c.SMTPUsername = rt.SMTP.Username
+		c.SMTPFromName = rt.SMTP.FromName
+		c.SMTPFromEmail = rt.SMTP.FromEmail
+		c.SMTPRecipients = rt.SMTP.Recipients
+		c.SMTPSubjectPrefix = rt.SMTP.SubjectPrefix
+		if rt.SMTP.CooldownMin > 0 {
+			c.SMTPCooldownMin = rt.SMTP.CooldownMin
+		}
+		c.SMTPAlertRules = rt.SMTP.Rules
+		c.smtpRulesSet = true
+	}
 	return nil
 }
 
@@ -599,6 +630,7 @@ func (c *Config) snapshotRuntimeLocked() RuntimeSettings {
 		AutoUpdateEnabled:       c.effectiveAutoUpdateEnabledLocked(),
 		AutoUpdateFleet:         c.effectiveAutoUpdateFleetLocked(),
 		GitHubRepo:              c.effectiveGitHubRepoLocked(),
+		SMTP:                    c.effectiveSMTPLocked(),
 	}
 }
 
@@ -1030,6 +1062,11 @@ func (c *Config) ApplyRuntimePatch(p RuntimePatch) (RuntimeSettings, error) {
 		}
 		next.GitHubRepo = norm
 	}
+	if p.SMTP != nil {
+		if err := c.applySMTPPatchLocked(p.SMTP); err != nil {
+			return c.snapshotRuntimeLocked(), err
+		}
+	}
 	if p.AdminUser != nil {
 		u := strings.TrimSpace(*p.AdminUser)
 		if u == "" || len(u) > 64 {
@@ -1094,6 +1131,7 @@ func (c *Config) saveCurrentLocked() error {
 	if c.AdminPasswordHash != "" {
 		cur.AdminPasswordHash = c.AdminPasswordHash
 	}
+	cur.SMTPPasswordEnc = c.SMTPPasswordEnc
 	if c.PersistedSecret && len(c.SecretKey) >= 16 {
 		cur.AutoSecretHex = hex.EncodeToString(c.SecretKey)
 	}
@@ -1390,6 +1428,9 @@ func (c *Config) AttachSettingsBackend(ctx context.Context, backend SettingsBack
 		c.AdminPassword = ""
 		c.GeneratedAdminPassword = false
 		c.InitialAdminPassword = ""
+	}
+	if persisted.SMTPPasswordEnc != "" {
+		c.SMTPPasswordEnc = persisted.SMTPPasswordEnc
 	}
 	// Mirror synced DB settings onto local disk if available.
 	if c.DataDir != "" {

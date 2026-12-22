@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-  <title>__ADMIN_BRAND__ — Ops Studio</title>
+  <title>__ADMIN_BRAND__ — Control Plane</title>
   <link rel="icon" href="/favicon.ico?v=prism" sizes="any">
   <link rel="icon" type="image/png" sizes="32x32" href="/assets/icons/auroraplay_32.png?v=prism">
   <link rel="icon" type="image/png" sizes="128x128" href="/assets/icons/auroraplay_128.png?v=prism">
@@ -13,26 +13,26 @@
   <!-- LOGIN -->
   <section id="loginView" class="login-wrap">
     <div class="login-card">
-      <div style="display:flex;align-items:center;gap:10px;margin-bottom:10px;">
+      <div style="display:flex;align-items:center;gap:11px;margin-bottom:12px;">
         <div class="brand-emblem">
           <img src="/assets/icons/auroraplay_128.png?v=prism" srcset="/assets/icons/auroraplay_128.png?v=prism 1x, /assets/icons/auroraplay_256.png?v=prism 2x" alt="" draggable="false">
         </div>
         <div>
-          <h1 style="margin:0;">__ADMIN_BRAND__ Ops</h1>
-          <div class="muted">Stealth Control Plane</div>
+          <h1 style="margin:0;">__ADMIN_BRAND__</h1>
+          <div class="muted" style="font-size:11.5px;">Control Plane</div>
         </div>
       </div>
       <p>Sign in with your admin credentials, run <code>/admin</code> in Telegram, or run <code>aurora-admin</code> on the VPS.</p>
       <form id="loginForm">
-        <div class="field">
+        <div class="field" style="margin-bottom:10px;">
           <label for="loginUser">Username</label>
           <input id="loginUser" class="input" type="text" value="admin" autocomplete="username" required>
         </div>
-        <div class="field">
+        <div class="field" style="margin-bottom:14px;">
           <label for="loginPass">Password</label>
           <input id="loginPass" class="input" type="password" autocomplete="current-password" required>
         </div>
-        <button type="submit" class="btn btn-primary" style="width:100%;">Sign In to Studio</button>
+        <button type="submit" class="btn btn-primary" style="width:100%;height:36px;">Sign In</button>
         <div id="loginErr" class="err-msg"></div>
       </form>
     </div>
@@ -40,192 +40,208 @@
 
   <!-- APP SHELL -->
   <div id="appView" class="app-shell hidden">
-    <header class="studio-header">
-      <div class="brand-row">
+    <!-- 54px Global Command Header -->
+    <header class="cp-header">
+      <div class="cp-hdr-left">
         <div class="brand-emblem">
           <img src="/assets/icons/auroraplay_128.png?v=prism" srcset="/assets/icons/auroraplay_128.png?v=prism 1x, /assets/icons/auroraplay_256.png?v=prism 2x" alt="" draggable="false">
         </div>
-        <div class="brand-meta">
-          <div class="brand-title-line">
+        <span class="muted" style="user-select:none;">/</span>
+        <div class="ctx-menu-wrap">
+          <button type="button" class="ctx-btn" id="ctxBtn">
+            <span class="dot" id="ctxDot" style="background:var(--ok);"></span>
             <span id="hdrBrand">__ADMIN_BRAND__</span>
-            <span id="hdrReadyBadge" class="badge badge-ok">Ready</span>
-            <span id="hdrVersionBadge" class="badge badge-info mono hidden"></span>
-            <span id="hdrMaintBadge" class="badge badge-warn hidden">Maintenance</span>
-          </div>
-          <div class="brand-sub" id="hdrSubMeta">Multi-Page Cluster Ops, Onboarding &amp; Elastic Control</div>
+            <span class="ctx-role mono" id="hdrRoleBadge">CLUSTER</span>
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="color:var(--muted);"><path d="m6 9 6 6 6-6"/></svg>
+          </button>
+          <div id="ctxMenu" class="ctx-menu hidden"></div>
         </div>
+        <span id="hdrReadyBadge" class="badge badge-ok">Ready</span>
+        <span id="hdrVersionBadge" class="badge badge-info mono hidden"></span>
+        <span id="hdrMaintBadge" class="badge badge-warn hidden">Maintenance</span>
       </div>
 
-      <div class="hdr-actions">
-        <button type="button" class="btn btn-sm" id="openJumpBtn" title="Switch System">Jump</button>
-        <button type="button" class="btn btn-sm" id="quickMaintBtn">Maint</button>
-        <button type="button" class="btn btn-sm" id="themeToggleBtn">Theme</button>
+      <button type="button" class="cmd-trigger" id="openJumpBtn">
+        <span style="display:flex;align-items:center;gap:7px;">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          Search users, nodes, mail...
+        </span>
+        <span class="cmd-kbd mono">Ctrl+K</span>
+      </button>
+
+      <div class="cp-hdr-right">
+        <div class="cp-seg" id="rangeSeg">
+          <button type="button" data-range="1m">1m</button>
+          <button type="button" data-range="5m" class="active">5m</button>
+          <button type="button" data-range="15m">15m</button>
+          <button type="button" data-range="1h">1h</button>
+        </div>
+        <button type="button" class="btn btn-sm" id="liveBtn" title="Pause / Resume Live Polling">
+          <span class="dot dot-pulse" id="liveDot" style="background:var(--ok);"></span>
+          <span id="liveTxt">Live</span>
+        </button>
+        <button type="button" class="btn btn-sm" id="alertBellBtn" title="Active Alerts">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
+          <span id="alertCountBadge" class="mono" style="font-size:10.5px;color:var(--muted);">0</span>
+        </button>
+        <button type="button" class="btn btn-sm" id="quickMaintBtn" title="Toggle Maintenance">Maint</button>
+        <button type="button" class="btn btn-sm" id="themeToggleBtn" title="Dark / Light Theme">Theme</button>
         <button type="button" class="btn btn-sm btn-danger" id="logoutBtn">Logout</button>
       </div>
     </header>
 
     <div class="shell-body">
-      <!-- DESKTOP LEFT NAVIGATION RAIL -->
-      <aside class="sidebar-rail" id="sidebarRail">
-        <div>
-          <div class="nav-group-title">Monitoring</div>
-          <div class="nav-stack">
-            <a class="nav-link" data-page="overview" href="__ADMIN_BASE__/overview">
-              <span class="nav-link-left"><span>Overview</span></span>
-              <span class="nav-badge" id="navBadgeStreams">0</span>
-            </a>
-            <a class="nav-link" data-page="updates" href="__ADMIN_BASE__/updates">
-              <span class="nav-link-left"><span>Updates &amp; CD</span></span>
-              <span class="nav-badge" id="navBadgeUpdates">-</span>
-            </a>
-            <a class="nav-link" data-page="logs" href="__ADMIN_BASE__/logs">
-              <span class="nav-link-left"><span>System Logs</span></span>
-              <span class="nav-badge">250</span>
-            </a>
-          </div>
-        </div>
-
-        <div data-main-only="1">
-          <div class="nav-group-title">Infrastructure</div>
-          <div class="nav-stack">
-            <a class="nav-link" data-page="cluster" href="__ADMIN_BASE__/cluster">
-              <span class="nav-link-left"><span>Cluster &amp; Fleet</span></span>
-              <span class="nav-badge" id="navBadgeNodes">0</span>
-            </a>
-            <a class="nav-link" data-page="onboarding" href="__ADMIN_BASE__/onboarding">
-              <span class="nav-link-left"><span>Onboarding Wizard</span></span>
-              <span class="nav-badge" id="navBadgePromo">Auto</span>
-            </a>
-            <a class="nav-link" data-page="bots" href="__ADMIN_BASE__/bots">
-              <span class="nav-link-left"><span>Central Bot Pool</span></span>
-              <span class="nav-badge" id="navBadgeBots">0</span>
-            </a>
-          </div>
-        </div>
-
-        <div data-main-only="1">
-          <div class="nav-group-title">Media &amp; Delivery</div>
-          <div class="nav-stack">
-            <a class="nav-link" data-page="catalog" href="__ADMIN_BASE__/catalog">
-              <span class="nav-link-left"><span>Catalog &amp; Viewers</span></span>
-              <span class="nav-badge" id="navBadgeCatalog">DB</span>
-            </a>
-            <a class="nav-link" data-page="releases" href="__ADMIN_BASE__/releases">
-              <span class="nav-link-left"><span>Android Releases</span></span>
-              <span class="nav-badge" id="navBadgeApk">APK</span>
-            </a>
-            <a class="nav-link" data-page="files" href="__ADMIN_BASE__/files">
-              <span class="nav-link-left"><span>Recent Files</span></span>
-            </a>
-          </div>
-        </div>
-
-        <div>
-          <div class="nav-group-title">System</div>
-          <div class="nav-stack">
-            <a class="nav-link" data-page="settings" href="__ADMIN_BASE__/settings">
-              <span class="nav-link-left"><span>Settings &amp; Security</span></span>
-            </a>
-          </div>
-        </div>
-
-        <div class="rail-health" id="railHealthBox">
-          <div style="display:flex;justify-content:space-between;font-weight:700;" data-main-only="1">
-            <span>Postgres &amp; Pool</span>
-            <span id="railDbStatus" style="color:var(--ok);">-</span>
-          </div>
-          <div style="display:flex;justify-content:space-between;color:var(--muted);" data-main-only="1">
-            <span>Warm Bots</span>
-            <span class="mono" id="railWarmBots" style="color:var(--text);">-</span>
-          </div>
-          <div style="display:flex;justify-content:space-between;color:var(--muted);">
-            <span>VPS Load</span>
-            <span class="mono" id="railVpsLoad" style="color:var(--text);">0%</span>
-          </div>
-          <div class="track">
-            <div id="railPoolLeased" class="track-fill" style="width:0%;background:var(--ok);"></div>
-            <div id="railPoolFree" class="track-fill" style="width:0%;background:var(--primary);"></div>
-          </div>
-        </div>
+      <!-- Slim 58px Icon Rail -->
+      <aside class="cp-rail" id="sidebarRail">
+        <a class="nav-link rail-item" data-page="overview" href="__ADMIN_BASE__/overview">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="3" y="3" width="7" height="7" rx="1.8"/><rect x="14" y="3" width="7" height="7" rx="1.8"/><rect x="14" y="14" width="7" height="7" rx="1.8"/><rect x="3" y="14" width="7" height="7" rx="1.8"/></svg>
+          <span class="cp-tip">Overview</span>
+        </a>
+        <a class="nav-link rail-item" data-page="users" data-main-only="1" href="__ADMIN_BASE__/users">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="9" cy="8" r="3.2"/><path d="M3 19c0-3 2.7-5 6-5s6 2 6 5"/><circle cx="17" cy="9" r="2.4"/><path d="M17 14c2.2 0 4 1.5 4 4"/></svg>
+          <span class="cp-tip">Live Users</span>
+        </a>
+        <a class="nav-link rail-item" data-page="cluster" data-main-only="1" href="__ADMIN_BASE__/cluster">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="3" y="4" width="18" height="6" rx="1.8"/><rect x="3" y="14" width="18" height="6" rx="1.8"/><circle cx="7" cy="7" r=".9" fill="currentColor"/><circle cx="7" cy="17" r=".9" fill="currentColor"/></svg>
+          <span class="cp-tip">Nodes &amp; Vitals</span>
+        </a>
+        <div class="cp-rail-sep" data-main-only="1"></div>
+        <a class="nav-link rail-item" data-page="updates" href="__ADMIN_BASE__/updates">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M21 12a9 9 0 0 1-15.4 6.4L3 16"/><path d="M3 12A9 9 0 0 1 18.4 5.6L21 8"/><path d="M21 3v5h-5M3 21v-5h5"/></svg>
+          <span class="cp-tip">Rollouts &amp; CD</span>
+        </a>
+        <a class="nav-link rail-item" data-page="bots" data-main-only="1" href="__ADMIN_BASE__/bots">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="4" y="8" width="16" height="11" rx="3"/><path d="M12 4v4"/><circle cx="9.5" cy="13.5" r="1" fill="currentColor"/><circle cx="14.5" cy="13.5" r="1" fill="currentColor"/></svg>
+          <span class="cp-tip">Bot Pool</span>
+        </a>
+        <a class="nav-link rail-item" data-page="onboarding" data-main-only="1" href="__ADMIN_BASE__/onboarding">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M12 5v14M5 12h14" stroke-linecap="round"/></svg>
+          <span class="cp-tip">Onboarding Wizard</span>
+        </a>
+        <div class="cp-rail-sep" data-main-only="1"></div>
+        <a class="nav-link rail-item" data-page="catalog" data-main-only="1" href="__ADMIN_BASE__/catalog">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="m10 9 5 3-5 3V9z"/></svg>
+          <span class="cp-tip">Catalog &amp; Viewers</span>
+        </a>
+        <a class="nav-link rail-item" data-page="releases" data-main-only="1" href="__ADMIN_BASE__/releases">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M12 3v12m0 0 4-4m-4 4-4-4"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>
+          <span class="cp-tip">App Releases</span>
+        </a>
+        <a class="nav-link rail-item" data-page="files" data-main-only="1" href="__ADMIN_BASE__/files">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9l-6-6Z"/><path d="M14 3v6h6"/></svg>
+          <span class="cp-tip">Recent Files</span>
+        </a>
+        <div class="cp-rail-sep"></div>
+        <a class="nav-link rail-item" data-page="mail" data-main-only="1" href="__ADMIN_BASE__/mail">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="3" y="5" width="18" height="14" rx="2.2"/><path d="m3 7 9 6 9-6"/></svg>
+          <span class="cp-tip">Mail &amp; Signups</span>
+        </a>
+        <a class="nav-link rail-item" data-page="logs" href="__ADMIN_BASE__/logs">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M4 6h16M4 12h16M4 18h9" stroke-linecap="round"/></svg>
+          <span class="cp-tip">Structured Logs</span>
+        </a>
+        <a class="nav-link rail-item" data-page="settings" href="__ADMIN_BASE__/settings">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.09a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.09a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+          <span class="cp-tip">Settings &amp; Security</span>
+        </a>
+        <!-- Hidden counters retained cleanly for existing app.js updates -->
+        <span class="hidden" id="navBadgeStreams">0</span>
+        <span class="hidden" id="navBadgeUpdates">-</span>
+        <span class="hidden" id="navBadgeNodes">0</span>
+        <span class="hidden" id="navBadgePromo">Auto</span>
+        <span class="hidden" id="navBadgeBots">0</span>
+        <span class="hidden" id="navBadgeCatalog">DB</span>
+        <span class="hidden" id="navBadgeApk">APK</span>
+        <span class="hidden" id="railDbStatus">-</span>
+        <span class="hidden" id="railWarmBots">-</span>
+        <span class="hidden" id="railVpsLoad">0%</span>
+        <div class="hidden"><div id="railPoolLeased"></div><div id="railPoolFree"></div></div>
+        <span class="hidden" id="hdrSubMeta"></span>
       </aside>
 
-      <!-- ACTIVE PAGE WORKSPACE -->
+      <!-- MAIN WORKSPACE -->
       <main class="main-canvas">
         <div class="page-head">
           <div>
-            <div class="breadcrumbs">
-              <span>__ADMIN_BASE__</span>
-              <span>&rsaquo;</span>
-              <span id="crumbGroup">Monitoring</span>
-              <span>&rsaquo;</span>
-              <span class="route-pill" id="crumbRoute">__ADMIN_BASE__/overview</span>
-            </div>
-            <h1 class="page-title" id="pageTitle">Live Cluster Overview</h1>
-            <p class="page-desc" id="pageDesc">Real-time throughput, Go runtime health, and active client connections.</p>
+            <h1 class="page-title" id="pageTitle">Overview</h1>
+            <p class="page-desc" id="pageDesc">Live audience, cluster topology, node vitals, and health telemetry.</p>
           </div>
           <div class="page-actions" id="pageHeaderShortcuts" data-main-only="1">
-            <button type="button" class="btn btn-sm btn-primary" data-jump="onboarding">+ Zero-Touch Onboard</button>
-            <button type="button" class="btn btn-sm" data-jump="updates">Updates &amp; CD</button>
-            <button type="button" class="btn btn-sm" data-jump="cluster">Cluster &amp; Fleet</button>
+            <button type="button" class="btn btn-sm" data-jump="mail">Mail &amp; Signups</button>
+            <button type="button" class="btn btn-sm" data-jump="updates">Rollouts &amp; CD</button>
+            <button type="button" class="btn btn-sm btn-primary" data-jump="onboarding">+ Attach VPS</button>
           </div>
         </div>
+        <span class="hidden" id="crumbGroup"></span>
+        <span class="hidden" id="crumbRoute"></span>
 
         __ADMIN_PAGES__
       </main>
     </div>
   </div>
 
+  <!-- RIGHT-EDGE SLIDE-OVER INSPECTOR & ALERTS DRAWER -->
+  <div id="drawerBackdrop" class="drawer-bg hidden">
+    <aside id="inspectorDrawer" class="cp-drawer" role="dialog" aria-label="Inspector"></aside>
+  </div>
+
   <!-- MOBILE BOTTOM NAVIGATION DOCK -->
   <nav id="mobileDock" class="mobile-dock hidden" aria-label="Primary Systems">
     <button type="button" class="mob-tab" data-page="overview"><span>Overview</span></button>
-    <button type="button" class="mob-tab" data-page="updates"><span>Updates</span></button>
-    <button type="button" class="mob-tab" data-page="cluster" data-main-only="1"><span>Cluster</span></button>
-    <button type="button" class="mob-tab" data-page="onboarding" data-main-only="1"><span>Onboard</span></button>
+    <button type="button" class="mob-tab" data-page="users" data-main-only="1"><span>Users</span></button>
+    <button type="button" class="mob-tab" data-page="cluster" data-main-only="1"><span>Nodes</span></button>
+    <button type="button" class="mob-tab" data-page="updates"><span>CD</span></button>
     <button type="button" class="mob-tab hidden" data-page="logs" data-worker-only="1"><span>Logs</span></button>
     <button type="button" class="mob-tab hidden" data-page="settings" data-worker-only="1"><span>Settings</span></button>
     <button type="button" class="mob-tab" id="openMoreSheetBtn"><span>More</span></button>
   </nav>
 
-  <!-- MOBILE MORE SYSTEMS SHEET -->
+  <!-- MOBILE MORE SHEET -->
   <div id="moreSheet" class="sheet-bg hidden">
     <div class="sheet-card">
       <div class="card-title" style="margin-bottom:10px;">
-        <span>All Admin Systems</span>
+        <span>All Systems</span>
         <button type="button" class="btn btn-sm" id="closeMoreSheetBtn">Close</button>
       </div>
       <div style="display:grid;grid-template-columns:1fr;gap:8px;" id="moreSheetLinks">
         <button type="button" class="btn" style="justify-content:space-between;" data-sheet-page="overview"><span>Overview</span><span class="mono muted">/overview</span></button>
-        <button type="button" class="btn" style="justify-content:space-between;" data-sheet-page="updates"><span>Updates &amp; CD</span><span class="mono muted">/updates</span></button>
-        <button type="button" class="btn" style="justify-content:space-between;" data-sheet-page="cluster" data-main-only="1"><span>Cluster &amp; Fleet</span><span class="mono muted">/cluster</span></button>
-        <button type="button" class="btn" style="justify-content:space-between;" data-sheet-page="onboarding" data-main-only="1"><span>Zero-Touch Onboarding</span><span class="mono muted">/onboarding</span></button>
-        <button type="button" class="btn" style="justify-content:space-between;" data-sheet-page="bots" data-main-only="1"><span>Central Bot Pool</span><span class="mono muted">/bots</span></button>
+        <button type="button" class="btn" style="justify-content:space-between;" data-sheet-page="users" data-main-only="1"><span>Live Users</span><span class="mono muted">/users</span></button>
+        <button type="button" class="btn" style="justify-content:space-between;" data-sheet-page="cluster" data-main-only="1"><span>Nodes &amp; Vitals</span><span class="mono muted">/cluster</span></button>
+        <button type="button" class="btn" style="justify-content:space-between;" data-sheet-page="updates"><span>Rollouts &amp; CD</span><span class="mono muted">/updates</span></button>
+        <button type="button" class="btn" style="justify-content:space-between;" data-sheet-page="bots" data-main-only="1"><span>Bot Pool</span><span class="mono muted">/bots</span></button>
+        <button type="button" class="btn" style="justify-content:space-between;" data-sheet-page="onboarding" data-main-only="1"><span>Onboarding</span><span class="mono muted">/onboarding</span></button>
         <button type="button" class="btn" style="justify-content:space-between;" data-sheet-page="catalog" data-main-only="1"><span>Catalog &amp; Viewers</span><span class="mono muted">/catalog</span></button>
-        <button type="button" class="btn" style="justify-content:space-between;" data-sheet-page="releases" data-main-only="1"><span>Android Releases</span><span class="mono muted">/releases</span></button>
+        <button type="button" class="btn" style="justify-content:space-between;" data-sheet-page="releases" data-main-only="1"><span>App Releases</span><span class="mono muted">/releases</span></button>
         <button type="button" class="btn" style="justify-content:space-between;" data-sheet-page="files" data-main-only="1"><span>Recent Files</span><span class="mono muted">/files</span></button>
-        <button type="button" class="btn" style="justify-content:space-between;" data-sheet-page="logs"><span>System Logs</span><span class="mono muted">/logs</span></button>
+        <button type="button" class="btn" style="justify-content:space-between;" data-sheet-page="mail" data-main-only="1"><span>Mail &amp; Signups</span><span class="mono muted">/mail</span></button>
+        <button type="button" class="btn" style="justify-content:space-between;" data-sheet-page="logs"><span>Structured Logs</span><span class="mono muted">/logs</span></button>
         <button type="button" class="btn" style="justify-content:space-between;" data-sheet-page="settings"><span>Settings &amp; Security</span><span class="mono muted">/settings</span></button>
       </div>
     </div>
   </div>
 
-  <!-- QUICK JUMP MODAL -->
+  <!-- COMMAND PALETTE / QUICK JUMP MODAL -->
   <div id="jumpModal" class="modal-bg hidden">
-    <div class="modal" style="max-width:560px;">
-      <div class="card-title">
-        <span>Switch Admin Page</span>
-        <button type="button" class="btn btn-sm" id="closeJumpModalBtn">Close</button>
+    <div class="modal" style="max-width:540px;padding:12px;">
+      <div style="display:flex;align-items:center;gap:10px;padding:4px 6px 10px;border-bottom:1px solid var(--border);margin-bottom:8px;">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="color:var(--muted);"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="cmdSearchInput" type="text" placeholder="Jump to page, inspect node, or open Mail & Signups..." style="flex:1;background:transparent;border:none;outline:none;color:var(--text);font-size:13px;">
+        <button type="button" class="btn btn-sm" id="closeJumpModalBtn">ESC</button>
       </div>
+      <div id="cmdDynamicResults" style="display:flex;flex-direction:column;gap:4px;margin-bottom:8px;"></div>
       <div class="split-2">
         <button type="button" class="btn" style="justify-content:space-between;" data-jump-modal="overview"><span>Overview</span><span class="mono muted">/overview</span></button>
-        <button type="button" class="btn" style="justify-content:space-between;" data-jump-modal="updates"><span>Updates &amp; CD</span><span class="mono muted">/updates</span></button>
-        <button type="button" class="btn" style="justify-content:space-between;" data-jump-modal="cluster" data-main-only="1"><span>Cluster &amp; Fleet</span><span class="mono muted">/cluster</span></button>
-        <button type="button" class="btn" style="justify-content:space-between;" data-jump-modal="onboarding" data-main-only="1"><span>Onboarding Wizard</span><span class="mono muted">/onboarding</span></button>
-        <button type="button" class="btn" style="justify-content:space-between;" data-jump-modal="bots" data-main-only="1"><span>Central Bot Pool</span><span class="mono muted">/bots</span></button>
-        <button type="button" class="btn" style="justify-content:space-between;" data-jump-modal="catalog" data-main-only="1"><span>Catalog &amp; Viewers</span><span class="mono muted">/catalog</span></button>
-        <button type="button" class="btn" style="justify-content:space-between;" data-jump-modal="releases" data-main-only="1"><span>Android Releases</span><span class="mono muted">/releases</span></button>
+        <button type="button" class="btn" style="justify-content:space-between;" data-jump-modal="users" data-main-only="1"><span>Live Users</span><span class="mono muted">/users</span></button>
+        <button type="button" class="btn" style="justify-content:space-between;" data-jump-modal="cluster" data-main-only="1"><span>Nodes &amp; Vitals</span><span class="mono muted">/cluster</span></button>
+        <button type="button" class="btn" style="justify-content:space-between;" data-jump-modal="updates"><span>Rollouts &amp; CD</span><span class="mono muted">/updates</span></button>
+        <button type="button" class="btn" style="justify-content:space-between;" data-jump-modal="bots" data-main-only="1"><span>Bot Pool</span><span class="mono muted">/bots</span></button>
+        <button type="button" class="btn" style="justify-content:space-between;" data-jump-modal="onboarding" data-main-only="1"><span>Onboarding</span><span class="mono muted">/onboarding</span></button>
+        <button type="button" class="btn" style="justify-content:space-between;" data-jump-modal="mail" data-main-only="1"><span>Mail &amp; Signups</span><span class="mono muted">/mail</span></button>
+        <button type="button" class="btn" style="justify-content:space-between;" data-jump-modal="catalog" data-main-only="1"><span>Catalog</span><span class="mono muted">/catalog</span></button>
+        <button type="button" class="btn" style="justify-content:space-between;" data-jump-modal="releases" data-main-only="1"><span>Releases</span><span class="mono muted">/releases</span></button>
         <button type="button" class="btn" style="justify-content:space-between;" data-jump-modal="files" data-main-only="1"><span>Recent Files</span><span class="mono muted">/files</span></button>
-        <button type="button" class="btn" style="justify-content:space-between;" data-jump-modal="logs"><span>System Logs</span><span class="mono muted">/logs</span></button>
-        <button type="button" class="btn" style="justify-content:space-between;" data-jump-modal="settings"><span>Settings &amp; Security</span><span class="mono muted">/settings</span></button>
+        <button type="button" class="btn" style="justify-content:space-between;" data-jump-modal="logs"><span>Logs</span><span class="mono muted">/logs</span></button>
+        <button type="button" class="btn" style="justify-content:space-between;" data-jump-modal="settings"><span>Settings</span><span class="mono muted">/settings</span></button>
       </div>
     </div>
   </div>
@@ -234,13 +250,11 @@
   <div id="envModal" class="modal-bg hidden">
     <div class="modal">
       <div class="card-title">
-        <span>Export .env Settings (for Koyeb / VPS)</span>
+        <span>Export .env Settings</span>
         <button type="button" class="btn btn-sm" id="closeModalBtn">Close</button>
       </div>
-      <p class="muted" style="margin-top:0;">
-        Runtime edits apply immediately and persist cleanly in PostgreSQL / <code>DATA_DIR/settings.json</code>.
-      </p>
-      <textarea id="envExportText" class="mono" rows="15" readonly></textarea>
+      <p class="muted" style="margin-top:0;">Runtime edits apply immediately and persist in PostgreSQL / <code>settings.json</code>. SMTP passwords are never exported.</p>
+      <textarea id="envExportText" class="mono" rows="14" readonly></textarea>
       <div style="margin-top:12px;display:flex;justify-content:flex-end;gap:8px;">
         <button type="button" class="btn btn-primary" id="copyEnvBtn">Copy .env Block</button>
       </div>
@@ -254,9 +268,7 @@
         <span>Link Owner Telegram Account (Bot Promoter)</span>
         <button type="button" class="btn btn-sm" id="closePromoterModalBtn">Close</button>
       </div>
-      <p class="muted" style="margin-top:0;">
-        Sign in once with your Telegram account. Your session is stored <strong>AES-256-GCM encrypted</strong> in PostgreSQL on Main so Main can auto-promote newly pasted bots across your channels &amp; groups.
-      </p>
+      <p class="muted" style="margin-top:0;">Session is stored <strong>AES-256-GCM encrypted</strong> in PostgreSQL on Main so Main can auto-promote newly pasted bots across your channels &amp; groups.</p>
       <div id="pmStepPhone" style="display:flex;flex-direction:column;gap:8px;margin-bottom:12px;">
         <label for="pmPhoneInput" class="muted">Telegram Phone Number (International Format)</label>
         <div style="display:flex;gap:8px;flex-wrap:wrap;">
@@ -280,7 +292,7 @@
       </div>
       <div id="pmErr" class="err-msg"></div>
       <div style="border-top:1px solid var(--border);padding-top:12px;">
-        <div style="font-size:0.82rem;font-weight:700;margin-bottom:6px;">Or Import Aged <code>addbots.session.json</code> (Recommended to Skip 24h Cooldown)</div>
+        <div style="font-size:0.82rem;font-weight:700;margin-bottom:6px;">Or Import Aged <code>addbots.session.json</code></div>
         <input id="pmSessionFile" class="input" type="file" accept=".json,application/json" style="margin-bottom:8px;" />
         <div style="display:flex;justify-content:flex-end;">
           <button type="button" class="btn btn-sm" id="pmImportJsonBtn">Import Selected Session File</button>
@@ -296,46 +308,19 @@
         <span id="avModalTitle">Attach Existing VPS to Fleet</span>
         <button type="button" class="btn btn-sm" id="closeAttachVpsModalBtn">Close</button>
       </div>
-      <p class="muted" id="avModalDesc" style="margin-top:0;">
-        Enroll existing VPS nodes (like <code>node3.hxdev.in</code>–<code>node6.hxdev.in</code>) using either an SSH Password or OpenSSH Private Key for 1-click GitHub updates, restarts, logs, and deletion.
-      </p>
+      <p class="muted" id="avModalDesc" style="margin-top:0;">Enroll existing VPS nodes using an SSH Password or OpenSSH Private Key for 1-click updates, restarts, logs, and deletion.</p>
       <div class="form-grid" style="margin-bottom:12px;">
-        <div class="field">
-          <label for="avNodeUrl">Node HTTPS URL</label>
-          <input id="avNodeUrl" class="input mono" type="text" placeholder="https://node4.hxdev.in" />
-        </div>
-        <div class="field">
-          <label for="avRole">Role</label>
-          <select id="avRole">
-            <option value="hybrid">hybrid (Tier-2)</option>
-            <option value="stream_app">stream_app (Tier-1 App)</option>
-            <option value="standby">standby (Tier-3)</option>
-          </select>
-        </div>
-        <div class="field">
-          <label for="avSshHost">SSH Host / IP</label>
-          <input id="avSshHost" class="input mono" type="text" placeholder="node4.hxdev.in" />
-        </div>
-        <div class="field">
-          <label for="avSshPort">SSH Port</label>
-          <input id="avSshPort" class="input mono" type="number" value="22" />
-        </div>
-        <div class="field">
-          <label for="avSshUser">SSH User</label>
-          <input id="avSshUser" class="input mono" type="text" value="root" />
-        </div>
-        <div class="field">
-          <label for="avSshPass">SSH Password (optional if SSH key set)</label>
-          <input id="avSshPass" class="input" type="password" autocomplete="new-password" placeholder="Leave blank on Edit to keep current" />
-        </div>
-        <div class="field">
-          <label for="avServiceName">Systemd Service Name (optional)</label>
-          <input id="avServiceName" class="input mono" type="text" placeholder="tg-dirl.service or tg-dirl-node3.service" />
-        </div>
+        <div class="field"><label for="avNodeUrl">Node HTTPS URL</label><input id="avNodeUrl" class="input mono" type="text" placeholder="https://node4.hxdev.in" /></div>
+        <div class="field"><label for="avRole">Role</label><select id="avRole"><option value="hybrid">hybrid (Tier-2)</option><option value="stream_app">stream_app (Tier-1 App)</option><option value="standby">standby (Tier-3)</option></select></div>
+        <div class="field"><label for="avSshHost">SSH Host / IP</label><input id="avSshHost" class="input mono" type="text" placeholder="node4.hxdev.in" /></div>
+        <div class="field"><label for="avSshPort">SSH Port</label><input id="avSshPort" class="input mono" type="number" value="22" /></div>
+        <div class="field"><label for="avSshUser">SSH User</label><input id="avSshUser" class="input mono" type="text" value="root" /></div>
+        <div class="field"><label for="avSshPass">SSH Password (optional if key set)</label><input id="avSshPass" class="input" type="password" autocomplete="new-password" placeholder="Leave blank on Edit to keep current" /></div>
+        <div class="field"><label for="avServiceName">Systemd Service Name (optional)</label><input id="avServiceName" class="input mono" type="text" placeholder="tg-dirl.service" /></div>
       </div>
       <div class="field" style="margin-bottom:12px;">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:5px;">
-          <label for="avSshKey" style="margin:0;">SSH Private Key (OpenSSH PEM, optional — AES-256-GCM encrypted in PostgreSQL)</label>
+          <label for="avSshKey" style="margin:0;">SSH Private Key (OpenSSH PEM, AES-256-GCM encrypted)</label>
           <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
             <input id="avSshKeyFile" type="file" accept=".pem,.key,.ppk,.txt,id_rsa,id_ed25519" class="hidden" />
             <button type="button" class="btn btn-sm" id="avSshKeyUploadBtn">Upload .pem / .key</button>
@@ -343,7 +328,7 @@
             <button type="button" class="btn btn-sm hidden" id="avSshKeyClearBtn">Clear</button>
           </div>
         </div>
-        <textarea id="avSshKey" class="input mono" rows="3" placeholder="-----BEGIN OPENSSH PRIVATE KEY----- (leave blank to use password or keep existing key)"></textarea>
+        <textarea id="avSshKey" class="input mono" rows="3" placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"></textarea>
       </div>
       <label class="toggle-row" style="margin-bottom:12px;">
         <span>Also register / sync in Main live cluster routing</span>
@@ -355,7 +340,7 @@
     </div>
   </div>
 
-  <!-- REMOVE NODE CONFIRMATION MODAL -->
+  <!-- REMOVE NODE MODAL -->
   <div id="removeNodeModal" class="modal-bg hidden">
     <div class="modal" style="max-width:520px;">
       <div class="card-title">

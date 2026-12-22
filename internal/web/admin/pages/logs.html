@@ -1,20 +1,55 @@
 <section id="page-logs" class="admin-page hidden">
-  <div class="card">
-    <div class="card-title">
-      <span>Live Structured Logs (Last 250)</span>
-      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
-        <input id="logSearchInput" class="input" type="search" style="width:190px;max-width:100%;" placeholder="Search log entries...">
-        <select id="logLevelFilter" style="width:auto;padding:6px 10px;">
+  <div class="cp-surface-flush">
+    <div class="strip-5" id="logSevStrip">
+      <button type="button" class="strip-cell active" data-log-sev="all">
+        <div class="strip-lbl"><span class="dot" style="background:var(--text-2);"></span>All Entries</div>
+        <div class="strip-val" id="logCntAll">0</div>
+      </button>
+      <button type="button" class="strip-cell" data-log-sev="info">
+        <div class="strip-lbl"><span class="dot" style="background:var(--ok);"></span>Info</div>
+        <div class="strip-val" id="logCntInfo">0</div>
+      </button>
+      <button type="button" class="strip-cell" data-log-sev="warn">
+        <div class="strip-lbl"><span class="dot" style="background:var(--warn);"></span>Warnings</div>
+        <div class="strip-val" id="logCntWarn">0</div>
+      </button>
+      <button type="button" class="strip-cell" data-log-sev="error">
+        <div class="strip-lbl"><span class="dot" style="background:var(--err);"></span>Errors</div>
+        <div class="strip-val" id="logCntErr">0</div>
+      </button>
+      <button type="button" class="strip-cell" data-log-sev="debug">
+        <div class="strip-lbl"><span class="dot" style="background:var(--violet);"></span>Debug</div>
+        <div class="strip-val" id="logCntDebug">0</div>
+      </button>
+    </div>
+  </div>
+
+  <div class="cp-surface-flush">
+    <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;padding:12px 16px;border-bottom:1px solid var(--border);">
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;flex:1;min-width:220px;">
+        <input id="logSearchInput" class="input" type="search" style="max-width:260px;height:31px;" placeholder="Search message, user, node, bot...">
+        <select id="logLevelFilter" style="width:auto;height:31px;padding:4px 10px;">
           <option value="all">All Levels</option>
           <option value="info">Info</option>
           <option value="warn">Warn</option>
           <option value="error">Error</option>
           <option value="debug">Debug</option>
         </select>
+      </div>
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+        <button type="button" class="btn btn-sm" id="copyLogsBtn">Copy Visible</button>
         <button type="button" class="btn btn-sm" id="pauseLogsBtn">Pause Tail</button>
         <button type="button" class="btn btn-sm btn-primary" id="refreshLogsBtn">Refresh</button>
       </div>
     </div>
-    <div id="logBox" class="log-box"></div>
+    <div style="padding:14px;">
+      <div class="vps-term">
+        <div class="vps-term-head">
+          <strong class="mono" id="logMetaHeader">stdout &middot; ring buffer (last 250)</strong>
+          <span class="mono muted">UTC &middot; zap</span>
+        </div>
+        <div id="logBox" class="log-box" style="border-radius:0;min-height:340px;"></div>
+      </div>
+    </div>
   </div>
 </section>

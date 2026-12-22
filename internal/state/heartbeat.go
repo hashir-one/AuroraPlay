@@ -50,9 +50,23 @@ type HeartbeatPayload struct {
 	EWMATTFBMS           int64   `json:"ewma_ttfb_ms"`
 	FloodWaits1m         int     `json:"flood_waits_1m"`
 	ErrorRate1m          float64 `json:"error_rate_1m"`
-	RSSMB                int64   `json:"rss_mb"`
-	MemLimitMB           int64   `json:"mem_limit_mb"`
-	SentAtUnixMS         int64   `json:"sent_at_unix_ms,omitempty"`
+	RSSMB                int64               `json:"rss_mb"`
+	MemLimitMB           int64               `json:"mem_limit_mb"`
+	SentAtUnixMS         int64               `json:"sent_at_unix_ms,omitempty"`
+	ProcUptimeSec        int64               `json:"proc_uptime_sec,omitempty"`
+	DiskTotalBytes       uint64              `json:"disk_total_bytes,omitempty"`
+	DiskFreeBytes        uint64              `json:"disk_free_bytes,omitempty"`
+	DiskUsedPct          float64             `json:"disk_used_pct,omitempty"`
+	CacheHitPct          float64             `json:"cache_hit_pct,omitempty"`
+	SubcacheHitPct       float64             `json:"subcache_hit_pct,omitempty"`
+	CacheBytes           int64               `json:"cache_bytes,omitempty"`
+	CacheCapMB           int                 `json:"cache_cap_mb,omitempty"`
+	BytesServed          int64               `json:"bytes_served,omitempty"`
+	TotalRequests        int64               `json:"total_requests,omitempty"`
+	PartyActiveRooms     int                 `json:"party_active_rooms,omitempty"`
+	TLSDaysLeft          int                 `json:"tls_days_left,omitempty"`
+	Sys                  *SystemMetrics      `json:"sys,omitempty"`
+	LiveUsers            *LiveUsersSummary   `json:"live_users,omitempty"`
 }
 
 // HeartbeatPusher pushes HMAC-authenticated worker telemetry to Main every ~4s

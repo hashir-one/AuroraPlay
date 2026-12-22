@@ -1,4 +1,52 @@
 <section id="page-cluster" class="admin-page hidden">
+  <!-- Single-Surface Hardware & Fleet Strip -->
+  <div class="cp-surface-flush">
+    <div class="strip-6">
+      <div class="strip-cell">
+        <div class="strip-lbl"><span class="dot" style="background:var(--ok);"></span>Nodes Online</div>
+        <div class="strip-val" id="clKpiOnline">0/0</div>
+        <div class="strip-sub" id="clKpiCores">- cores</div>
+      </div>
+      <div class="strip-cell">
+        <div class="strip-lbl"><span class="dot" style="background:var(--violet);"></span>Avg CPU</div>
+        <div class="strip-val" id="clKpiCpu">-</div>
+        <div class="strip-sub" id="clKpiLoad">load -</div>
+      </div>
+      <div class="strip-cell">
+        <div class="strip-lbl"><span class="dot" style="background:var(--sky);"></span>RAM Pool</div>
+        <div class="strip-val" id="clKpiRam">-</div>
+        <div class="strip-sub" id="clKpiRamSub">-</div>
+      </div>
+      <div class="strip-cell">
+        <div class="strip-lbl"><span class="dot" style="background:var(--warn);"></span>Swap Used</div>
+        <div class="strip-val" id="clKpiSwap">-</div>
+        <div class="strip-sub">VPS overflow</div>
+      </div>
+      <div class="strip-cell">
+        <div class="strip-lbl"><span class="dot" style="background:var(--primary);"></span>Disk Pool</div>
+        <div class="strip-val" id="clKpiDisk">-</div>
+        <div class="strip-sub" id="clKpiDiskSub">-</div>
+      </div>
+      <div class="strip-cell">
+        <div class="strip-lbl"><span class="dot" style="background:var(--ok);"></span>Soonest TLS</div>
+        <div class="strip-val" id="clKpiTls">-</div>
+        <div class="strip-sub" id="clKpiTlsSub">-</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Sleek Per-Node Vitals Card Grid (clickable -> 3-tab Inspector Drawer) -->
+  <div class="cp-surface">
+    <div class="card-title">
+      <span>Live Node Vitals Cards</span>
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+        <button type="button" class="btn btn-sm" id="clProbeTopBtn">Probe Fleet</button>
+        <button type="button" class="btn btn-sm btn-primary" data-jump="onboarding">+ Attach VPS</button>
+      </div>
+    </div>
+    <div id="nodeVitalsCardsGrid" class="cp-card-grid-2"></div>
+  </div>
+
   <div class="card" id="fleetJobPanel" style="display:none;">
     <div class="card-title">
       <div>

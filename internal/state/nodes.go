@@ -67,9 +67,24 @@ type RemoteNodeStatus struct {
 	EWMATTFBMS           int64     `json:"ewma_ttfb_ms,omitempty"`
 	FloodWaits1m         int       `json:"flood_waits_1m,omitempty"`
 	ErrorRate1m          float64   `json:"error_rate_1m,omitempty"`
-	RSSMB                int64     `json:"rss_mb,omitempty"`
-	MemLimitMB           int64     `json:"mem_limit_mb,omitempty"`
-	LoadScore            float64   `json:"load_score,omitempty"`
+	RSSMB                int64             `json:"rss_mb,omitempty"`
+	MemLimitMB           int64             `json:"mem_limit_mb,omitempty"`
+	ProcUptimeSec        int64             `json:"proc_uptime_sec,omitempty"`
+	DiskTotalBytes       uint64            `json:"disk_total_bytes,omitempty"`
+	DiskFreeBytes        uint64            `json:"disk_free_bytes,omitempty"`
+	DiskUsedPct          float64           `json:"disk_used_pct,omitempty"`
+	CacheHitPct          float64           `json:"cache_hit_pct,omitempty"`
+	SubcacheHitPct       float64           `json:"subcache_hit_pct,omitempty"`
+	CacheBytes           int64             `json:"cache_bytes,omitempty"`
+	CacheCapMB           int               `json:"cache_cap_mb,omitempty"`
+	BytesServed          int64             `json:"bytes_served,omitempty"`
+	TotalRequests        int64             `json:"total_requests,omitempty"`
+	PartyActiveRooms     int               `json:"party_active_rooms,omitempty"`
+	ClockSkewMS          int64             `json:"clock_skew_ms,omitempty"`
+	TLSDaysLeft          int               `json:"tls_days_left,omitempty"`
+	Sys                  *SystemMetrics    `json:"sys,omitempty"`
+	LiveUsers            *LiveUsersSummary `json:"live_users,omitempty"`
+	LoadScore            float64           `json:"load_score,omitempty"`
 	SyncSource           string    `json:"sync_source,omitempty"`
 	LatencyMS            int64     `json:"latency_ms"`
 	LastChecked          time.Time `json:"last_checked,omitempty"`
@@ -391,6 +406,34 @@ func (np *NodePool) ApplyHeartbeat(hb HeartbeatPayload) bool {
 	next.ErrorRate1m = hb.ErrorRate1m
 	next.RSSMB = hb.RSSMB
 	next.MemLimitMB = hb.MemLimitMB
+	next.ProcUptimeSec = hb.ProcUptimeSec
+	next.DiskTotalBytes = hb.DiskTotalBytes
+	next.DiskFreeBytes = hb.DiskFreeBytes
+	next.DiskUsedPct = hb.DiskUsedPct
+	next.CacheHitPct = hb.CacheHitPct
+	next.SubcacheHitPct = hb.SubcacheHitPct
+	next.CacheBytes = hb.CacheBytes
+	next.CacheCapMB = hb.CacheCapMB
+	next.BytesServed = hb.BytesServed
+	next.TotalRequests = hb.TotalRequests
+	next.PartyActiveRooms = hb.PartyActiveRooms
+	if hb.TLSDaysLeft > 0 {
+		next.TLSDaysLeft = hb.TLSDaysLeft
+	}
+	if hb.SentAtUnixMS > 0 {
+		next.ClockSkewMS = now.UnixMilli() - hb.SentAtUnixMS
+	}
+	if hb.Sys != nil {
+		cp := *hb.Sys
+		next.Sys = &cp
+	}
+	if hb.LiveUsers != nil {
+		lu := *hb.LiveUsers
+		if len(hb.LiveUsers.Sessions) > 0 {
+			lu.Sessions = append([]ActiveSessionView(nil), hb.LiveUsers.Sessions...)
+		}
+		next.LiveUsers = &lu
+	}
 	next.Ready = hb.Ready
 	next.Healthy = hb.Ready
 	next.Standby = hb.Standby && !hb.Ready
@@ -596,8 +639,22 @@ func (np *NodePool) probeOne(ctx context.Context, baseURL string) RemoteNodeStat
 		EWMATTFBMS           int64    `json:"ewma_ttfb_ms"`
 		FloodWaits1m         int      `json:"flood_waits_1m"`
 		ErrorRate1m          float64  `json:"error_rate_1m"`
-		RSSMB                int64    `json:"rss_mb"`
-		MemLimitMB           int64    `json:"mem_limit_mb"`
+		RSSMB                int64             `json:"rss_mb"`
+		MemLimitMB           int64             `json:"mem_limit_mb"`
+		ProcUptimeSec        int64             `json:"proc_uptime_sec"`
+		DiskTotalBytes       uint64            `json:"disk_total_bytes"`
+		DiskFreeBytes        uint64            `json:"disk_free_bytes"`
+		DiskUsedPct          float64           `json:"disk_used_pct"`
+		CacheHitPct          float64           `json:"cache_hit_pct"`
+		SubcacheHitPct       float64           `json:"subcache_hit_pct"`
+		CacheBytes           int64             `json:"cache_bytes"`
+		CacheCapMB           int               `json:"cache_cap_mb"`
+		BytesServed          int64             `json:"bytes_served"`
+		TotalRequests        int64             `json:"total_requests"`
+		PartyActiveRooms     int               `json:"party_active_rooms"`
+		TLSDaysLeft          int               `json:"tls_days_left"`
+		Sys                  *SystemMetrics    `json:"sys"`
+		LiveUsers            *LiveUsersSummary `json:"live_users"`
 	}
 	if jErr := json.Unmarshal(body, &payload); jErr == nil {
 		st.Mode = payload.Mode
@@ -627,6 +684,31 @@ func (np *NodePool) probeOne(ctx context.Context, baseURL string) RemoteNodeStat
 		st.ErrorRate1m = payload.ErrorRate1m
 		st.RSSMB = payload.RSSMB
 		st.MemLimitMB = payload.MemLimitMB
+		st.ProcUptimeSec = payload.ProcUptimeSec
+		st.DiskTotalBytes = payload.DiskTotalBytes
+		st.DiskFreeBytes = payload.DiskFreeBytes
+		st.DiskUsedPct = payload.DiskUsedPct
+		st.CacheHitPct = payload.CacheHitPct
+		st.SubcacheHitPct = payload.SubcacheHitPct
+		st.CacheBytes = payload.CacheBytes
+		st.CacheCapMB = payload.CacheCapMB
+		st.BytesServed = payload.BytesServed
+		st.TotalRequests = payload.TotalRequests
+		st.PartyActiveRooms = payload.PartyActiveRooms
+		if payload.TLSDaysLeft > 0 {
+			st.TLSDaysLeft = payload.TLSDaysLeft
+		}
+		if payload.Sys != nil {
+			cp := *payload.Sys
+			st.Sys = &cp
+		}
+		if payload.LiveUsers != nil {
+			lu := *payload.LiveUsers
+			if len(payload.LiveUsers.Sessions) > 0 {
+				lu.Sessions = append([]ActiveSessionView(nil), payload.LiveUsers.Sessions...)
+			}
+			st.LiveUsers = &lu
+		}
 		if payload.Ready != nil {
 			st.Ready = *payload.Ready
 		} else {

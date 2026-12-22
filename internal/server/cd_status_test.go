@@ -207,3 +207,26 @@ func TestAdminCDStatusAndWorkerModeScoping(t *testing.T) {
 		t.Fatalf("expected worker /api/cd/status to omit fleet_matrix and jobs")
 	}
 }
+
+func TestNotifyCDRolloutEmailRespectsRule(t *testing.T) {
+	cfg := &config.Config{
+		Port:          "8080",
+		BotMode:       "full",
+		BaseURL:       "https://oracle.hxdev.in",
+		AdminPath:     "/ops",
+		BrandName:     "AuroraPlay",
+		SMTPEnabled:   false,
+		SMTPHost:      "127.0.0.1",
+		SMTPPort:      2525,
+		SMTPRecipients: "ops@example.com",
+		SMTPAlertRules: config.DefaultSMTPAlertRules(),
+	}
+	srv := &Server{cfg: cfg}
+	if srv.notifyCDRolloutEmail("CONVERGED", "ok", "v2.4.0", "ok", nil) {
+		t.Fatalf("expected false when SMTP disabled")
+	}
+	cfg.SMTPEnabled = true
+	if !srv.notifyCDRolloutEmail("CONVERGED", "ok", "v2.4.0", "ok", [][2]string{{"Tag", "v2.4.0"}}) {
+		t.Fatalf("expected CD email to enqueue when SMTP and cd_rollout rule are enabled")
+	}
+}

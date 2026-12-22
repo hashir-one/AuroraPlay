@@ -2121,6 +2121,27 @@ func (s *Server) handleVPSFleetUpgradeAll(w http.ResponseWriter, r *http.Request
 		jobMu.Unlock()
 		_ = s.onboardStore.UpdateOnboardingJob(ctx, finalSnap)
 
+		badgeTxt, badgeCol := "CONVERGED", "ok"
+		titleTxt := fmt.Sprintf("Fleet 50/50 Rollout Passed (%d node(s))", len(w1)+len(w2))
+		subTxt := fmt.Sprintf("All targeted worker nodes passed health checks cleanly on job %s.", finalSnap.JobID)
+		if failures > 0 {
+			badgeTxt, badgeCol = "ROLLOUT FAIL", "err"
+			titleTxt = fmt.Sprintf("Fleet Rollout Failed (%d failure(s))", failures)
+			subTxt = finalSnap.LastError
+		}
+		targetTag := upOpts.ExpectedCommit
+		if targetTag == "" {
+			targetTag = "latest"
+		}
+		s.notifyCDRolloutEmail(badgeTxt, badgeCol, titleTxt, subTxt, [][2]string{
+			{"Job ID", finalSnap.JobID},
+			{"Expected Commit", targetTag},
+			{"Wave 1 / Wave 2", fmt.Sprintf("%d / %d node(s)", len(w1), len(w2))},
+			{"Failures", fmt.Sprintf("%d", failures)},
+			{"Circuit Breaker", map[bool]string{true: "Enabled", false: "Disabled"}[useCB]},
+			{"Finished (UTC)", time.Now().UTC().Format("2006-01-02 15:04:05")},
+		})
+
 		if s.nodes != nil {
 			pCtx, cancelProbe := context.WithTimeout(ctx, 8*time.Second)
 			_ = s.nodes.ProbeAll(pCtx)
@@ -2194,18 +2215,34 @@ func (s *Server) handleAdminCDNotify(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid notification JSON"})
 		return
 	}
+	lowTitle := strings.ToLower(req.Title + " " + req.Body)
+	badgeTxt, badgeCol := "CD UPDATE", "ok"
+	if strings.Contains(lowTitle, "fail") || strings.Contains(lowTitle, "error") || strings.Contains(lowTitle, "halt") {
+		badgeTxt, badgeCol = "CD FAILED", "err"
+	} else if strings.Contains(lowTitle, "rollback") || strings.Contains(lowTitle, "warn") {
+		badgeTxt, badgeCol = "ROLLBACK", "warn"
+	}
+	mailQueued := s.notifyCDRolloutEmail(badgeTxt, badgeCol, req.Title, req.Body, [][2]string{
+		{"Source", "aurora-update-main"},
+		{"Timestamp (UTC)", time.Now().UTC().Format("2006-01-02 15:04:05")},
+	})
+
 	alerter, ok := s.apkPubFn.(OwnerDeployAlerter)
 	if !ok || alerter == nil {
+		if mailQueued {
+			writeJSON(w, http.StatusOK, map[string]any{"sent": false, "email_queued": true})
+			return
+		}
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "telegram deploy alerter unavailable"})
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 	defer cancel()
 	if err := alerter.SendOwnerDeployAlert(ctx, req.Title, req.Body); err != nil {
-		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
+		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error(), "email_queued": mailQueued})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"sent": true})
+	writeJSON(w, http.StatusOK, map[string]any{"sent": true, "email_queued": mailQueued})
 }
 
 func (s *Server) handleVPSFleetRestartOne(w http.ResponseWriter, r *http.Request) {

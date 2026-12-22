@@ -1,70 +1,165 @@
 <section id="page-overview" class="admin-page">
-  <div class="kpi-grid">
-    <div class="kpi-card">
-      <div class="kpi-label"><span>Live Bandwidth</span><span class="mono" id="kpiBwShare">0 Mbps</span></div>
-      <div class="kpi-val" id="kpiBw">0.00 MiB/s</div>
-      <div class="track"><div class="track-fill" id="kpiBwBar" style="width:0%;background:var(--primary);"></div></div>
-      <div class="kpi-sub" id="kpiBwMbps">0.0 Mbps (3s avg)</div>
-    </div>
-    <div class="kpi-card">
-      <div class="kpi-label"><span>Active Streams</span><span class="mono" id="kpiActiveUtil">0%</span></div>
-      <div class="kpi-val" id="kpiActive">0</div>
-      <div class="track"><div class="track-fill" id="kpiActiveBar" style="width:0%;background:var(--ok);"></div></div>
-      <div class="kpi-sub" id="kpiActiveCap">Max 48</div>
-    </div>
-    <div class="kpi-card">
-      <div class="kpi-label"><span>Total Streamed</span></div>
-      <div class="kpi-val" id="kpiBytes">0 B</div>
-      <div class="kpi-sub" id="kpiReqs">0 requests</div>
-    </div>
-    <div class="kpi-card">
-      <div class="kpi-label"><span>Local Bots Ready</span></div>
-      <div class="kpi-val" id="kpiWorkers">0 / 0</div>
-      <div class="kpi-sub" id="kpiWorkersSub">Bots (0-4 GB)</div>
-    </div>
-    <div class="kpi-card">
-      <div class="kpi-label"><span>Uptime &amp; Cache</span></div>
-      <div class="kpi-val" id="kpiUptime">0s</div>
-      <div class="kpi-sub" id="kpiCache">0/0 MB | 0 hits</div>
+  <!-- Single-Surface Live Audience Strip (Coordinator) -->
+  <div class="cp-surface-flush" data-main-only="1">
+    <div class="strip-6">
+      <button type="button" class="strip-cell" data-jump="users">
+        <div class="strip-lbl"><span class="dot" style="background:var(--primary);"></span>Active Users</div>
+        <div class="strip-val" id="kpiUsers">0</div>
+        <div class="strip-sub" id="kpiUsersSub">0 threads</div>
+      </button>
+      <button type="button" class="strip-cell" data-jump="users">
+        <div class="strip-lbl"><span class="dot" style="background:var(--ok);"></span>Streaming</div>
+        <div class="strip-val" id="kpiStreaming">0</div>
+        <div class="strip-sub" id="kpiStreamingSub">0 app &middot; 0 watch</div>
+      </button>
+      <button type="button" class="strip-cell" data-jump="users">
+        <div class="strip-lbl"><span class="dot" style="background:var(--sky);"></span>Downloading</div>
+        <div class="strip-val" id="kpiDownloading">0</div>
+        <div class="strip-sub" id="kpiDownloadingSub">0 active</div>
+      </button>
+      <button type="button" class="strip-cell" data-jump="users">
+        <div class="strip-lbl"><span class="dot" style="background:var(--violet);"></span>Music</div>
+        <div class="strip-val" id="kpiMusic">0</div>
+        <div class="strip-sub">Audio proxy</div>
+      </button>
+      <button type="button" class="strip-cell" data-jump="users">
+        <div class="strip-lbl"><span class="dot" style="background:var(--ok);"></span>Watch Party</div>
+        <div class="strip-val" id="kpiParty">0</div>
+        <div class="strip-sub" id="kpiPartySub">rooms live</div>
+      </button>
+      <div class="strip-cell">
+        <div class="strip-lbl"><span class="dot" style="background:var(--primary);"></span>Throughput</div>
+        <div class="strip-val" id="kpiBw">0.00</div>
+        <div class="strip-sub" id="kpiBwMbps">MiB/s &middot; 0.0 Mbps</div>
+      </div>
     </div>
   </div>
 
-  <div class="two-col">
-    <div class="card">
-      <div class="card-title">
-        <span>Live Throughput (Last 60s)</span>
-        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
-          <span class="badge mono" id="chartHoverBadge">Peak: 0.00 MiB/s</span>
-          <span class="mono muted" id="chartPeak">Peak: 0.00 MiB/s</span>
+  <!-- Hidden backwards-compatible counters updated by existing app.js -->
+  <div class="hidden">
+    <span id="kpiBwShare"></span><div id="kpiBwBar"></div>
+    <span id="kpiActiveUtil"></span><span id="kpiActive"></span><div id="kpiActiveBar"></div><span id="kpiActiveCap"></span>
+    <span id="kpiBytes"></span><span id="kpiReqs"></span>
+    <span id="kpiWorkers"></span><span id="kpiWorkersSub"></span>
+    <span id="kpiUptime"></span><span id="kpiCache"></span>
+  </div>
+
+  <!-- Airy 68 / 32 Hero Observability Split -->
+  <div class="cp-split-68">
+    <div class="cp-surface" style="display:flex;flex-direction:column;gap:12px;">
+      <div style="display:flex;flex-wrap:wrap;align-items:flex-start;justify-content:space-between;gap:10px;">
+        <div>
+          <div style="font-size:11px;font-weight:500;color:var(--muted);" id="heroMetricLabel">Throughput</div>
+          <div style="display:flex;align-items:baseline;gap:8px;margin-top:2px;">
+            <span id="heroMetricVal" style="font-size:28px;font-weight:600;line-height:1.1;" class="num">0.00</span>
+            <span id="heroMetricUnit" class="muted" style="font-size:12px;">MiB/s</span>
+            <span class="badge mono" id="chartHoverBadge">Peak: 0.00 MiB/s</span>
+          </div>
+        </div>
+        <div class="cp-seg" id="heroMetricSeg">
+          <button type="button" data-metric="bps" class="active">Traffic</button>
+          <button type="button" data-metric="users">Users</button>
+          <button type="button" data-metric="ttfb_ms">TTFB</button>
+          <button type="button" data-metric="cpu_pct">CPU</button>
+          <button type="button" data-metric="ram_pct">RAM</button>
         </div>
       </div>
       <div class="chart-box">
-        <svg id="bwChart" class="bw-chart" viewBox="0 0 600 160" preserveAspectRatio="none"></svg>
+        <svg id="bwChart" class="bw-chart" viewBox="0 0 680 200" preserveAspectRatio="none"></svg>
+      </div>
+      <div style="display:flex;flex-wrap:wrap;align-items:center;gap:22px;padding-top:10px;border-top:1px solid var(--border-soft);font-size:11.5px;">
+        <div><span class="muted">Min</span> <span class="mono" id="chartMin" style="font-weight:600;margin-left:4px;">0</span></div>
+        <div><span class="muted">Avg</span> <span class="mono" id="chartAvg" style="font-weight:600;margin-left:4px;">0</span></div>
+        <div><span class="muted">Peak</span> <span class="mono" id="chartPeak" style="font-weight:600;margin-left:4px;">0.00 MiB/s</span></div>
+        <div style="margin-left:auto;display:flex;align-items:center;gap:8px;" class="muted" data-main-only="1">
+          <span class="dot" id="ovSmtpDot" style="background:var(--warn);"></span>
+          <button type="button" class="btn btn-sm" style="height:24px;padding:0 8px;font-size:11px;" id="ovSmtpPill" data-jump="mail">SMTP Off</button>
+        </div>
       </div>
     </div>
 
-    <div class="card">
-      <div class="card-title"><span>Runtime &amp; Memory</span></div>
+    <!-- Right: Audience Composition Donut + Cluster Health -->
+    <div class="cp-surface" style="display:flex;flex-direction:column;justify-content:space-between;gap:14px;">
+      <div style="display:flex;align-items:center;justify-content:space-between;">
+        <span style="font-size:13px;font-weight:600;" data-main-only="1">Audience Split</span>
+        <span style="font-size:13px;font-weight:600;" class="hidden" data-worker-only="1">Node Health</span>
+        <span class="badge mono" id="ovHealthBadge">OK</span>
+      </div>
+      <div style="display:flex;align-items:center;gap:18px;">
+        <div id="audienceDonutBox" style="width:108px;height:108px;flex-shrink:0;"></div>
+        <div id="audienceLegend" style="flex:1;display:flex;flex-direction:column;gap:8px;font-size:12px;"></div>
+      </div>
+      <div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;padding-top:12px;border-top:1px solid var(--border-soft);font-size:11px;">
+        <div><div class="muted">CPU</div><div class="mono" id="ovCpuVal" style="font-weight:600;margin-top:2px;">-</div></div>
+        <div><div class="muted">RAM</div><div class="mono" id="ovRamVal" style="font-weight:600;margin-top:2px;">-</div></div>
+        <div><div class="muted">Disk</div><div class="mono" id="ovDiskVal" style="font-weight:600;margin-top:2px;">-</div></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Always-Visible Live Cluster Topology Diagram (Coordinator) -->
+  <div class="cp-surface" data-main-only="1" style="display:flex;flex-direction:column;gap:10px;">
+    <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;">
+      <div>
+        <div style="font-size:13px;font-weight:600;">Live Cluster Topology</div>
+        <div class="muted" style="font-size:11.5px;">Animated edges show active streams &middot; Bottom bar shows disk usage &middot; Click any node to open the 3-tab Inspector</div>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;">
+        <button type="button" class="btn btn-sm" id="ovProbeFleetBtn">Probe Fleet</button>
+        <button type="button" class="btn btn-sm btn-primary" data-jump="updates">50/50 Deploy</button>
+      </div>
+    </div>
+    <div style="overflow-x:auto;">
+      <svg id="topologySvg" class="topo-svg" viewBox="0 0 700 242"></svg>
+    </div>
+  </div>
+
+  <!-- Tabbed Workspace + Runtime & Alerts Column (Coordinator) -->
+  <div class="cp-split-68" data-main-only="1">
+    <div class="cp-surface-flush">
+      <div class="cp-tabs" id="ovWsTabs">
+        <button type="button" class="cp-tab active" data-ov-tab="users">Live Users</button>
+        <button type="button" class="cp-tab" data-ov-tab="nodes">Nodes &amp; Vitals</button>
+        <button type="button" class="cp-tab" data-ov-tab="ips">Client IPs</button>
+      </div>
+      <div id="ovTabUsers" class="table-wrap">
+        <table>
+          <thead><tr><th>User</th><th>Activity</th><th>Media / File</th><th>Node</th><th>Threads</th><th>Duration</th></tr></thead>
+          <tbody id="ovLiveUsersBody"></tbody>
+        </table>
+      </div>
+      <div id="ovTabNodes" class="table-wrap hidden">
+        <table>
+          <thead><tr><th>Node</th><th>CPU</th><th>RAM</th><th>Disk</th><th>Rate</th><th>Bots</th><th>Skew</th></tr></thead>
+          <tbody id="ovNodesBody"></tbody>
+        </table>
+      </div>
+      <div id="ovTabIps" class="table-wrap hidden">
+        <table>
+          <thead><tr><th>Client IP</th><th>Active Connections</th></tr></thead>
+          <tbody id="activeIPsTable"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="cp-surface" style="display:flex;flex-direction:column;gap:10px;">
+      <div style="display:flex;align-items:center;justify-content:space-between;padding-bottom:10px;border-bottom:1px solid var(--border-soft);">
+        <span style="font-size:13px;font-weight:600;">Runtime &amp; Diagnostics</span>
+        <button type="button" class="btn btn-sm" style="height:24px;padding:0 8px;" data-jump="logs">Logs</button>
+      </div>
       <table>
         <tbody id="runtimeMemTable"></tbody>
       </table>
     </div>
   </div>
 
-  <div class="card">
+  <!-- Dedicated Worker Node Studio (Worker Mode) -->
+  <div class="cp-surface hidden" data-worker-only="1" id="workerGaugesCard">
     <div class="card-title">
-      <span>Active Streams by Client IP</span>
-      <div style="display:flex;gap:8px;flex-wrap:wrap;">
-        <button type="button" class="btn btn-sm" data-jump="logs">Inspect Logs</button>
-        <button type="button" class="btn btn-sm" data-jump="settings">Tuning</button>
-      </div>
+      <span>Node Hardware Gauges</span>
+      <span class="mono muted" id="workerOsMeta">-</span>
     </div>
-    <div class="table-wrap">
-      <table>
-        <thead><tr><th>Client IP</th><th>Active Connections</th></tr></thead>
-        <tbody id="activeIPsTable"></tbody>
-      </table>
-    </div>
+    <div id="workerGaugesRow" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:16px;padding:8px 0;"></div>
   </div>
 
   <div class="card hidden" id="workerLocalBotsCard" data-worker-only="1">

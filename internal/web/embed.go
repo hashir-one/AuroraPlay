@@ -62,6 +62,9 @@ var adminJS string
 //go:embed admin/pages/overview.html
 var adminPageOverview string
 
+//go:embed admin/pages/users.html
+var adminPageUsers string
+
 //go:embed admin/pages/cluster.html
 var adminPageCluster string
 
@@ -86,6 +89,9 @@ var adminPageLogs string
 //go:embed admin/pages/updates.html
 var adminPageUpdates string
 
+//go:embed admin/pages/mail.html
+var adminPageMail string
+
 //go:embed admin/pages/settings.html
 var adminPageSettings string
 
@@ -96,12 +102,14 @@ type embeddedAdminPage struct {
 
 var embeddedAdminPages = []embeddedAdminPage{
 	{slug: "overview", html: adminPageOverview},
+	{slug: "users", html: adminPageUsers},
 	{slug: "cluster", html: adminPageCluster},
 	{slug: "onboarding", html: adminPageOnboarding},
 	{slug: "bots", html: adminPageBots},
 	{slug: "catalog", html: adminPageCatalog},
 	{slug: "releases", html: adminPageReleases},
 	{slug: "files", html: adminPageFiles},
+	{slug: "mail", html: adminPageMail},
 	{slug: "logs", html: adminPageLogs},
 	{slug: "updates", html: adminPageUpdates},
 	{slug: "settings", html: adminPageSettings},

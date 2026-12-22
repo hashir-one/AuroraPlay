@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"os"
@@ -358,19 +359,13 @@ func (s *Server) handleAdminOverview(w http.ResponseWriter, r *http.Request) {
 		bwSeries, liveBPS = s.state.Bandwidth.Series(60)
 	}
 
-	var entries, capMB int
-	var hits, misses int64
-	if s.cacheCtrl != nil {
-		entries, capMB, hits, misses = s.cacheCtrl.CacheStats()
-	}
-
+	entries, capMB, hits, misses, chunkBytes, subHits, subMisses, hitPct, subHitPct := s.collectCacheMetrics()
 	var remoteNodes []state.RemoteNodeStatus
 	if s.nodes != nil {
 		remoteNodes = s.nodes.Statuses()
 	} else {
 		remoteNodes = []state.RemoteNodeStatus{}
 	}
-
 	var kaSnap state.KeepAliveSnapshot
 	if s.keepAlive != nil {
 		kaSnap = s.keepAlive.Snapshot()
@@ -383,11 +378,51 @@ func (s *Server) handleAdminOverview(w http.ResponseWriter, r *http.Request) {
 			Statuses:    []state.KeepAliveStatus{},
 		}
 	}
-
 	dbConnected := false
 	if s.state != nil && s.state.HasDatabase() {
 		dbConnected = s.state.DatabaseHealthy(r.Context())
 	}
+	rssMB, memLimitMB := state.ReadProcessMemoryMB()
+	tt := s.collectTransferTelemetry()
+	sys := state.CollectSystemMetrics()
+	diskPath := s.cfg.DataDir
+	if diskPath == "" {
+		diskPath = "/"
+	}
+	diskTot, diskFree, diskUsedPct, diskOK := diskSpaceStats(diskPath)
+	tlsDays := s.cachedTLSDaysLeft()
+	lu := s.collectAggregatedLiveUsers(60)
+	rangeParam := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("range")))
+	if rangeParam == "" {
+		rangeParam = "5m"
+	}
+	var historyPts []state.MetricPoint
+	if s.history != nil {
+		historyPts = s.history.Slice(rangeParam)
+	}
+	alerts := make([]map[string]any, 0, 8)
+	if s.cfg.IsMaintenanceMode() {
+		alerts = append(alerts, map[string]any{"sev": "warn", "node": s.cfg.NodeKey(), "title": "Maintenance mode active", "detail": "Public playback paused; owners only."})
+	}
+	if s.cfg.DatabaseURL != "" && !dbConnected {
+		alerts = append(alerts, map[string]any{"sev": "err", "node": s.cfg.NodeKey(), "title": "PostgreSQL offline", "detail": "Health ping failed."})
+	}
+	if tt.FloodWaits1m > 0 {
+		alerts = append(alerts, map[string]any{"sev": "warn", "node": s.cfg.NodeKey(), "title": fmt.Sprintf("FLOOD_WAIT active (%d/min)", tt.FloodWaits1m), "detail": "Automatic bot rotation engaged."})
+	}
+	if diskOK && diskUsedPct >= 90.0 {
+		alerts = append(alerts, map[string]any{"sev": "err", "node": s.cfg.NodeKey(), "title": fmt.Sprintf("Low disk on %s (%.1f%% used)", s.cfg.NodeKey(), diskUsedPct), "detail": "Free space below 10%."})
+	}
+	for _, rn := range remoteNodes {
+		if !rn.Healthy && !rn.Standby && rn.Error != "" {
+			alerts = append(alerts, map[string]any{"sev": "err", "node": rn.NodeID, "title": rn.NodeID + " offline", "detail": rn.Error})
+		} else if rn.DiskUsedPct >= 88.0 {
+			alerts = append(alerts, map[string]any{"sev": "warn", "node": rn.NodeID, "title": fmt.Sprintf("%s disk %.1f%% used", rn.NodeID, rn.DiskUsedPct), "detail": "Below 12% free headroom."})
+		} else if rn.ClockSkewMS > 5000 || rn.ClockSkewMS < -5000 {
+			alerts = append(alerts, map[string]any{"sev": "warn", "node": rn.NodeID, "title": fmt.Sprintf("%s clock skew %dms", rn.NodeID, rn.ClockSkewMS), "detail": "HMAC signatures reject >60s drift."})
+		}
+	}
+	smtpSnap := s.cfg.SnapshotRuntime().SMTP
 
 	buildInfo := version.Current()
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -403,6 +438,33 @@ func (s *Server) handleAdminOverview(w http.ResponseWriter, r *http.Request) {
 		"maintenance_mode":       s.cfg.IsMaintenanceMode(),
 		"max_concurrent_streams": s.cfg.GetMaxConcurrentStreams(),
 		"max_streams_per_ip":     s.cfg.GetMaxStreamsPerIP(),
+		"party_active_rooms":     s.party.activeCount(),
+		"tls_days_left":          tlsDays,
+		"range":                  rangeParam,
+		"history":                historyPts,
+		"live_users":             lu,
+		"alerts":                 alerts,
+		"smtp": map[string]any{
+			"enabled":             smtpSnap.Enabled,
+			"preset":              smtpSnap.Preset,
+			"host":                smtpSnap.Host,
+			"password_configured": smtpSnap.PasswordConfigured,
+			"signup_mail":         smtpSnap.Rules.UserSignup,
+		},
+		"transfer_telemetry": map[string]any{
+			"ewma_chunk_bps":  tt.EWMAChunkBPS,
+			"ewma_ttfb_ms":    tt.EWMATTFBMS,
+			"flood_waits_1m":  tt.FloodWaits1m,
+			"error_rate_1m":   tt.ErrorRate1m,
+			"inflight_chunks": tt.InflightChunks,
+		},
+		"disk": map[string]any{
+			"ok":          diskOK,
+			"total_bytes": diskTot,
+			"free_bytes":  diskFree,
+			"used_pct":    diskUsedPct,
+		},
+		"sys": sys,
 		"database": map[string]any{
 			"configured": s.cfg.DatabaseURL != "",
 			"connected":  dbConnected,
@@ -426,20 +488,27 @@ func (s *Server) handleAdminOverview(w http.ResponseWriter, r *http.Request) {
 			}
 			return s.botCtrl.Summary(r.Context())
 		}(),
-		"keepalive":        kaSnap,
-		"active_ips":       activeIPs,
+		"keepalive":  kaSnap,
+		"active_ips": activeIPs,
 		"cache": map[string]any{
-			"entries":     entries,
-			"capacity_mb": capMB,
-			"hits":        hits,
-			"misses":      misses,
+			"entries":         entries,
+			"capacity_mb":     capMB,
+			"hits":            hits,
+			"misses":          misses,
+			"chunk_bytes":     chunkBytes,
+			"hit_rate_pct":    hitPct,
+			"sub_hits":        subHits,
+			"sub_misses":      subMisses,
+			"subcache_hit_pct": subHitPct,
 		},
 		"runtime": map[string]any{
-			"heap_alloc": ms.HeapAlloc,
-			"sys":        ms.Sys,
-			"goroutines": runtime.NumGoroutine(),
-			"num_cpu":    runtime.NumCPU(),
-			"gomaxprocs": runtime.GOMAXPROCS(0),
+			"heap_alloc":   ms.HeapAlloc,
+			"sys":          ms.Sys,
+			"rss_mb":       rssMB,
+			"mem_limit_mb": memLimitMB,
+			"goroutines":   runtime.NumGoroutine(),
+			"num_cpu":      runtime.NumCPU(),
+			"gomaxprocs":   runtime.GOMAXPROCS(0),
 		},
 	})
 }

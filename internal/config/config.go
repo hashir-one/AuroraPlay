@@ -131,6 +131,22 @@ type Config struct {
 	KeepAliveIncludeWorkers    bool
 	KeepAliveURLs              []string
 
+	// Outbound SMTP / Gmail App Password alerting (password sealed with AES-256-GCM in SMTPPasswordEnc)
+	SMTPEnabled       bool
+	SMTPPreset        string
+	SMTPHost          string
+	SMTPPort          int
+	SMTPTLSMode       string
+	SMTPUsername      string
+	SMTPPasswordEnc   string
+	SMTPFromName      string
+	SMTPFromEmail     string
+	SMTPRecipients    string
+	SMTPSubjectPrefix string
+	SMTPCooldownMin   int
+	SMTPAlertRules    SMTPAlertRules
+	smtpRulesSet      bool
+
 	// Baseline snapshot captured from env/.env before persisted settings overlay
 	envDefaults     *RuntimeSettings
 	settingsBackend SettingsBackend

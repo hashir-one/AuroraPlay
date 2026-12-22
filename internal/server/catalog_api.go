@@ -315,6 +315,7 @@ func (s *Server) handleAppRegister(w http.ResponseWriter, r *http.Request) {
 		display = username
 	}
 	s.log.Info("Registered new watch-only app user", zap.String("user", userKey), zap.String("ip", ip))
+	s.notifyUserSignupEmail(r.Context(), userKey, display, ip, r.UserAgent())
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":           true,
 		"token":        tok,
@@ -652,15 +653,26 @@ func (s *Server) handleAppTitleDetail(w http.ResponseWriter, r *http.Request, au
 			}()
 		}
 
+		var mirrorURLs, tier1URLs, tier2URLs []string
+		if s.nodes != nil {
+			tier1URLs, tier2URLs = s.nodes.AppStreamMirrorTiers(s.cfg.GetStreamOverflowPct())
+			mirrorURLs = make([]string, 0, len(tier1URLs)+len(tier2URLs))
+			mirrorURLs = append(mirrorURLs, tier1URLs...)
+			mirrorURLs = append(mirrorURLs, tier2URLs...)
+		}
+
 		return map[string]any{
-			"title":          s.toTitleDTO(baseURL, auth.RawToken, detail.Title),
-			"files":          filesDTO,
-			"seasons":        seasonsDTO,
-			"subtitles":      subtitlesDTO,
-			"cast":           extras.Cast,
-			"trailer_url":    extras.TrailerURL,
-			"similar_titles": s.toTitleDTOs(baseURL, auth.RawToken, extras.SimilarTitles),
-			"progress":       detail.Progress,
+			"title":                s.toTitleDTO(baseURL, auth.RawToken, detail.Title),
+			"files":                filesDTO,
+			"seasons":              seasonsDTO,
+			"subtitles":            subtitlesDTO,
+			"cast":                 extras.Cast,
+			"trailer_url":          extras.TrailerURL,
+			"similar_titles":       s.toTitleDTOs(baseURL, auth.RawToken, extras.SimilarTitles),
+			"progress":             detail.Progress,
+			"mirror_urls":          mirrorURLs,
+			"stream_tier1_urls":    tier1URLs,
+			"stream_overflow_urls": tier2URLs,
 		}, http.StatusOK, nil
 	})
 }

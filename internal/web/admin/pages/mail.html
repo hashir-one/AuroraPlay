@@ -1,0 +1,186 @@
+<section id="page-mail" class="admin-page hidden">
+  <div class="cp-surface-flush">
+    <div class="strip-6">
+      <div class="strip-cell">
+        <div class="strip-lbl"><span class="dot" id="mailDotRelay" style="background:var(--warn);"></span>Relay</div>
+        <div class="strip-val" id="mailKpiRelay">Off</div>
+        <div class="strip-sub" id="mailKpiHost">smtp.gmail.com</div>
+      </div>
+      <div class="strip-cell">
+        <div class="strip-lbl"><span class="dot" style="background:var(--ok);"></span>Auth</div>
+        <div class="strip-val" id="mailKpiAuth">Unset</div>
+        <div class="strip-sub">AES-256-GCM</div>
+      </div>
+      <div class="strip-cell">
+        <div class="strip-lbl"><span class="dot" style="background:var(--primary);"></span>Triggers</div>
+        <div class="strip-val" id="mailKpiRules">7/8</div>
+        <div class="strip-sub">Async queue</div>
+      </div>
+      <div class="strip-cell">
+        <div class="strip-lbl"><span class="dot" id="mailDotSignup" style="background:var(--ok);"></span>Signup Mail</div>
+        <div class="strip-val" id="mailKpiSignup">Every</div>
+        <div class="strip-sub">/api/app/register</div>
+      </div>
+      <div class="strip-cell">
+        <div class="strip-lbl"><span class="dot" style="background:var(--sky);"></span>Sent Log</div>
+        <div class="strip-val" id="mailKpiSent">0</div>
+        <div class="strip-sub">Last 50 attempts</div>
+      </div>
+      <div class="strip-cell">
+        <div class="strip-lbl"><span class="dot" style="background:var(--violet);"></span>Avg RTT</div>
+        <div class="strip-val" id="mailKpiRtt">-</div>
+        <div class="strip-sub" id="mailKpiPort">STARTTLS 587</div>
+      </div>
+    </div>
+  </div>
+
+  <div class="cp-surface-flush">
+    <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;border-bottom:1px solid var(--border);padding-right:16px;">
+      <div class="cp-tabs" style="border-bottom:none;" id="mailTabs">
+        <button type="button" class="cp-tab active" data-mail-tab="smtp">Gmail / SMTP Setup</button>
+        <button type="button" class="cp-tab" data-mail-tab="rules">Alert Triggers (8)</button>
+        <button type="button" class="cp-tab" data-mail-tab="log">Delivery Log</button>
+      </div>
+      <div style="display:flex;align-items:center;gap:8px;padding:6px 0;">
+        <button type="button" class="btn btn-sm btn-brand" id="mailTestBtn">Send Test Email</button>
+        <button type="button" class="btn btn-sm btn-primary" id="mailSaveBtn">Save &amp; Apply</button>
+      </div>
+    </div>
+
+    <!-- SMTP Config Tab -->
+    <div id="mailPanelSmtp" style="padding:18px;">
+      <div class="cp-split-60">
+        <div style="display:flex;flex-direction:column;gap:14px;">
+          <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;">
+            <label class="toggle-row" style="flex:1;min-width:200px;">
+              <span>Enable Outbound Email Alerts</span>
+              <input type="checkbox" id="mailEnabled">
+            </label>
+            <div class="cp-seg" id="mailPresetSeg">
+              <button type="button" class="active" data-preset="gmail">Gmail</button>
+              <button type="button" data-preset="outlook">Outlook</button>
+              <button type="button" data-preset="zoho">Zoho</button>
+              <button type="button" data-preset="custom">Custom</button>
+            </div>
+          </div>
+
+          <div class="form-grid">
+            <div class="field">
+              <label for="mailHost">SMTP Host</label>
+              <input id="mailHost" class="input mono" type="text" placeholder="smtp.gmail.com">
+            </div>
+            <div class="field">
+              <label for="mailPort">Port &amp; Encryption</label>
+              <select id="mailPort" class="mono">
+                <option value="587">587 (STARTTLS)</option>
+                <option value="465">465 (Implicit TLS)</option>
+                <option value="2525">2525 (Alt TLS)</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="mailUser">Gmail / SMTP Username</label>
+              <input id="mailUser" class="input mono" type="email" placeholder="yourname@gmail.com">
+            </div>
+            <div class="field">
+              <label for="mailCooldown">Resource Cooldown (min)</label>
+              <input id="mailCooldown" class="input mono" type="number" min="1" max="1440" value="30">
+            </div>
+          </div>
+
+          <div class="field">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+              <label for="mailPass">Google App Password (16 letters — spaces auto-stripped)</label>
+              <span id="mailPassBadge" class="badge">Not Saved</span>
+            </div>
+            <input id="mailPass" class="input mono" type="password" autocomplete="new-password" placeholder="Leave blank to keep saved password">
+          </div>
+
+          <div class="form-grid">
+            <div class="field">
+              <label for="mailFromName">From Display Name</label>
+              <input id="mailFromName" class="input" type="text" placeholder="AuroraPlay Alerts">
+            </div>
+            <div class="field">
+              <label for="mailPrefix">Subject Prefix</label>
+              <input id="mailPrefix" class="input mono" type="text" placeholder="[AuroraPlay]">
+            </div>
+          </div>
+
+          <div class="field">
+            <label for="mailRecipients">Notify Recipients (comma-separated)</label>
+            <input id="mailRecipients" class="input mono" type="text" placeholder="you@gmail.com, ops@hxdev.in">
+          </div>
+        </div>
+
+        <div style="display:flex;flex-direction:column;gap:12px;">
+          <div class="cp-inset" style="font-size:12px;display:flex;flex-direction:column;gap:8px;">
+            <div style="font-weight:600;">Quick Gmail App Password Setup</div>
+            <ol style="margin:0;padding-left:18px;color:var(--text-2);line-height:1.65;">
+              <li>Open <code>myaccount.google.com/security</code></li>
+              <li>Enable <strong>2-Step Verification</strong></li>
+              <li>Create an <strong>App password</strong> named <code>AuroraPlay</code></li>
+              <li>Paste the 16-letter code above &amp; click <strong>Send Test Email</strong></li>
+            </ol>
+            <div class="muted" style="font-size:11px;">Sealed with AES-256-GCM using <code>SECRET_KEY</code>. Never returned in API responses or <code>.env</code> exports.</div>
+          </div>
+
+          <div class="vps-term">
+            <div class="vps-term-head">
+              <strong class="mono">SMTP DIAGNOSTIC TRACE</strong>
+              <span id="mailTraceBadge" class="mono muted">Idle</span>
+            </div>
+            <div class="vps-term-body" id="mailTraceBox" style="min-height:120px;">Ready — click "Send Test Email" to verify DNS &rarr; TCP &rarr; STARTTLS &rarr; AUTH &rarr; SENT.</div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Rules Tab -->
+    <div id="mailPanelRules" class="hidden" style="padding:18px;">
+      <div class="cp-card-grid-2">
+        <label class="toggle-row">
+          <div><div style="font-weight:600;">New User Signup (Every Signup)</div><div class="muted" style="font-size:11px;">Username, display name, client, IP &amp; account count on registration</div></div>
+          <input type="checkbox" id="mailRuleSignup">
+        </label>
+        <label class="toggle-row">
+          <div><div style="font-weight:600;">Node Offline / Recovered</div><div class="muted" style="font-size:11px;">Fires after 90s unreachable + recovery alert across workers</div></div>
+          <input type="checkbox" id="mailRuleOffline">
+        </label>
+        <label class="toggle-row">
+          <div><div style="font-weight:600;">Low Disk / High RAM / Swap / CPU</div><div class="muted" style="font-size:11px;">Disk &lt;10%, RAM &gt;90%, Swap &gt;75%, Load &gt;1.8&times; cores</div></div>
+          <input type="checkbox" id="mailRuleResources">
+        </label>
+        <label class="toggle-row">
+          <div><div style="font-weight:600;">Clock Skew Warning</div><div class="muted" style="font-size:11px;">Worker clock drift &gt;5s vs Coordinator</div></div>
+          <input type="checkbox" id="mailRuleSkew">
+        </label>
+        <label class="toggle-row">
+          <div><div style="font-weight:600;">TLS Certificate Expiry</div><div class="muted" style="font-size:11px;">Warns when HTTPS certificate drops &le;14 days left</div></div>
+          <input type="checkbox" id="mailRuleTLS">
+        </label>
+        <label class="toggle-row">
+          <div><div style="font-weight:600;">MTProto FLOOD_WAIT Spike</div><div class="muted" style="font-size:11px;">&ge;5 Telegram flood waits/min</div></div>
+          <input type="checkbox" id="mailRuleFlood">
+        </label>
+        <label class="toggle-row">
+          <div><div style="font-weight:600;">50/50 CD Rollouts &amp; Rollbacks</div><div class="muted" style="font-size:11px;">Wave completions, canary failures &amp; N-1 rollbacks</div></div>
+          <input type="checkbox" id="mailRuleCD">
+        </label>
+        <label class="toggle-row">
+          <div><div style="font-weight:600;">Daily Health Digest</div><div class="muted" style="font-size:11px;">Reserved 08:00 UTC summary toggle</div></div>
+          <input type="checkbox" id="mailRuleDigest">
+        </label>
+      </div>
+    </div>
+
+    <!-- Delivery Log Tab -->
+    <div id="mailPanelLog" class="hidden">
+      <div class="table-wrap">
+        <table id="mailLogTable">
+          <thead><tr><th>Time</th><th>Event</th><th>Recipients</th><th>Subject</th><th>Status</th><th>RTT</th></tr></thead>
+          <tbody id="mailLogBody"></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+</section>
