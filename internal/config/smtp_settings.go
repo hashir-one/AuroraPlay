@@ -75,9 +75,9 @@ type ResolvedSMTP struct {
 }
 
 func (c *Config) effectiveSMTPLocked() SMTPSettingsSnapshot {
+	rules := c.SMTPAlertRules
 	if !c.smtpRulesSet {
-		c.SMTPAlertRules = DefaultSMTPAlertRules()
-		c.smtpRulesSet = true
+		rules = DefaultSMTPAlertRules()
 	}
 	preset := strings.ToLower(strings.TrimSpace(c.SMTPPreset))
 	if preset == "" {
@@ -129,7 +129,7 @@ func (c *Config) effectiveSMTPLocked() SMTPSettingsSnapshot {
 		Recipients:         strings.TrimSpace(c.SMTPRecipients),
 		SubjectPrefix:      prefix,
 		CooldownMin:        cd,
-		Rules:              c.SMTPAlertRules,
+		Rules:              rules,
 	}
 }
 
