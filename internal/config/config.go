@@ -147,6 +147,15 @@ type Config struct {
 	SMTPAlertRules    SMTPAlertRules
 	smtpRulesSet      bool
 
+	// External music recommendation enrichment (ReccoBeats + MusicBrainz + ListenBrainz Labs)
+	MusicExternalRecsEnabled bool
+	MusicReccoBeatsBaseURL   string
+	MusicListenBrainzBaseURL string
+	MusicMusicBrainzBaseURL  string
+	MusicMBUserAgent         string
+	MusicLBRecordingAlgo     string
+	MusicLBArtistAlgo        string
+
 	// Baseline snapshot captured from env/.env before persisted settings overlay
 	envDefaults     *RuntimeSettings
 	settingsBackend SettingsBackend
@@ -268,6 +277,13 @@ func Load(envFile string) (*Config, error) {
 		KeepAliveIntervalSec:       getEnvInt("KEEPALIVE_INTERVAL_SEC", 240),
 		KeepAliveIncludeWorkers:    getEnvBool("KEEPALIVE_INCLUDE_WORKERS", true),
 		KeepAliveURLs:              NormalizeWorkerNodes(splitList(os.Getenv("KEEPALIVE_URLS"))),
+		MusicExternalRecsEnabled:   getEnvBool("MUSIC_EXTERNAL_RECS_ENABLED", true),
+		MusicReccoBeatsBaseURL:     getEnvDefault("MUSIC_RECCOBEATS_BASE_URL", "https://api.reccobeats.com/v1"),
+		MusicListenBrainzBaseURL:   getEnvDefault("MUSIC_LISTENBRAINZ_BASE_URL", "https://labs.api.listenbrainz.org"),
+		MusicMusicBrainzBaseURL:    getEnvDefault("MUSIC_MUSICBRAINZ_BASE_URL", "https://musicbrainz.org/ws/2"),
+		MusicMBUserAgent:           getEnvDefault("MUSIC_MB_USER_AGENT", "AuroraPlay/2.4.0 (https://play.hxdev.in)"),
+		MusicLBRecordingAlgo:       strings.TrimSpace(os.Getenv("MUSIC_LB_REC_ALGO")),
+		MusicLBArtistAlgo:          strings.TrimSpace(os.Getenv("MUSIC_LB_ARTIST_ALGO")),
 	}
 	cfg.KeepAliveEnabled = getEnvBool("KEEPALIVE_ENABLED", !strings.EqualFold(cfg.BotMode, "worker"))
 

@@ -305,6 +305,18 @@ func runServer(envPath string) error {
 			iptvSvc = iptv.NewService(cfg, log, pgStore)
 			httpSrv.AttachIPTV(iptvSvc)
 			musicSvc := music.NewService(music.NewPGStore(pgStore), music.NewJioSaavnProvider("", nil))
+			extRecsCfg := music.ExternalRecsConfig{
+				Enabled:           cfg.MusicExternalRecsEnabled,
+				ReccoBeatsBaseURL: cfg.MusicReccoBeatsBaseURL,
+				ListenBrainzBase:  cfg.MusicListenBrainzBaseURL,
+				MusicBrainzBase:   cfg.MusicMusicBrainzBaseURL,
+				MBUserAgent:       cfg.MusicMBUserAgent,
+				LBRecordingAlgo:   cfg.MusicLBRecordingAlgo,
+				LBArtistAlgo:      cfg.MusicLBArtistAlgo,
+			}
+			musicEnricher := music.NewEnricher(extRecsCfg, musicSvc.Store, musicSvc.Provider, nil)
+			musicSvc.AttachEnricher(musicEnricher)
+			musicEnricher.Start(ctx)
 			httpSrv.AttachMusic(musicSvc)
 			h.AttachMusic(newBotMusicAdapter(musicSvc))
 			musicSched = music.NewScheduler(musicSvc.Store, log)

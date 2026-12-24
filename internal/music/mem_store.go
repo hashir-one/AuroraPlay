@@ -53,7 +53,9 @@ type MemoryStore struct {
 		songID string
 		count  int64
 	}
-	state map[string]string
+	state        map[string]string
+	trackMeta    map[string]db.MusicTrackMetaRecord
+	extNeighbors map[string]db.MusicExternalNeighborRecord
 }
 
 // NewMemoryStore initializes an empty thread-safe MemoryStore.
@@ -74,7 +76,9 @@ func NewMemoryStore() *MemoryStore {
 			songID string
 			count  int64
 		}),
-		state: make(map[string]string),
+		state:        make(map[string]string),
+		trackMeta:    make(map[string]db.MusicTrackMetaRecord),
+		extNeighbors: make(map[string]db.MusicExternalNeighborRecord),
 	}
 }
 
@@ -1020,5 +1024,72 @@ func (m *MemoryStore) PruneOldData(_ context.Context, eventBefore, historyBefore
 			delete(m.history, uk)
 		}
 	}
+	return nil
+}
+
+func (m *MemoryStore) DeleteUserTasteEntity(_ context.Context, userKey, entityType, entityValue string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	cur := m.tastes[userKey]
+	if len(cur) == 0 {
+		return nil
+	}
+	next := make([]db.MusicTasteRecord, 0, len(cur))
+	for _, r := range cur {
+		if r.EntityType == entityType && strings.EqualFold(strings.TrimSpace(r.EntityValue), strings.TrimSpace(entityValue)) {
+			continue
+		}
+		next = append(next, r)
+	}
+	m.tastes[userKey] = next
+	return nil
+}
+
+func (m *MemoryStore) GetTrackMetaBatch(_ context.Context, songIDs []string) (map[string]db.MusicTrackMetaRecord, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make(map[string]db.MusicTrackMetaRecord, len(songIDs))
+	for _, id := range songIDs {
+		if rec, ok := m.trackMeta[id]; ok {
+			out[id] = rec
+		}
+	}
+	return out, nil
+}
+
+func (m *MemoryStore) UpsertTrackMeta(_ context.Context, rec db.MusicTrackMetaRecord) error {
+	if rec.SongID == "" {
+		return nil
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.trackMeta == nil {
+		m.trackMeta = make(map[string]db.MusicTrackMetaRecord)
+	}
+	m.trackMeta[rec.SongID] = rec
+	return nil
+}
+
+func extNeighborKey(source, entityType, entityKey string) string {
+	return source + "\x00" + entityType + "\x00" + entityKey
+}
+
+func (m *MemoryStore) GetExternalNeighbors(_ context.Context, source, entityType, entityKey string) (db.MusicExternalNeighborRecord, bool, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	rec, ok := m.extNeighbors[extNeighborKey(source, entityType, entityKey)]
+	return rec, ok, nil
+}
+
+func (m *MemoryStore) UpsertExternalNeighbors(_ context.Context, rec db.MusicExternalNeighborRecord) error {
+	if rec.Source == "" || rec.EntityType == "" || rec.EntityKey == "" {
+		return nil
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.extNeighbors == nil {
+		m.extNeighbors = make(map[string]db.MusicExternalNeighborRecord)
+	}
+	m.extNeighbors[extNeighborKey(rec.Source, rec.EntityType, rec.EntityKey)] = rec
 	return nil
 }

@@ -6,6 +6,7 @@ import (
 	"crypto/des"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
 	"math"
 	"net/http"
@@ -474,11 +475,14 @@ func TestHandlersAuthAndProfileIsolation(t *testing.T) {
 
 type stubCatalogProvider struct {
 	CatalogProvider
-	suggestions    []Song
-	artistsByID    map[string]*Artist
-	searchArtist   *SearchArtistsResult
-	songsByID      []Song
-	songsByIDCalls atomic.Int32
+	suggestions      []Song
+	artistsByID      map[string]*Artist
+	searchArtist     *SearchArtistsResult
+	searchSongsFn    func(q string) *SearchSongsResult
+	searchSongsCalls atomic.Int32
+	browseModules    *BrowseModules
+	songsByID        []Song
+	songsByIDCalls   atomic.Int32
 }
 
 func (s *stubCatalogProvider) GetSongsByID(_ context.Context, _ []string) ([]Song, error) {
@@ -489,6 +493,9 @@ func (s *stubCatalogProvider) GetSongsByID(_ context.Context, _ []string) ([]Son
 	return nil, ErrSongNotFound
 }
 func (s *stubCatalogProvider) GetBrowseModules(_ context.Context) (*BrowseModules, error) {
+	if s.browseModules != nil {
+		return s.browseModules, nil
+	}
 	return &BrowseModules{}, nil
 }
 func (s *stubCatalogProvider) GetSongSuggestions(_ context.Context, _ string, _ int) ([]Song, error) {
@@ -509,6 +516,10 @@ func (s *stubCatalogProvider) SearchArtists(_ context.Context, q string, _, _ in
 	}, nil
 }
 func (s *stubCatalogProvider) SearchSongs(_ context.Context, q string, _, _ int) (*SearchSongsResult, error) {
+	s.searchSongsCalls.Add(1)
+	if s.searchSongsFn != nil {
+		return s.searchSongsFn(q), nil
+	}
 	return &SearchSongsResult{
 		Results: []Song{{ID: "sr_1", Name: q + " Hit", Language: "malayalam", Artists: SongArtists{Primary: []ArtistRef{{ID: "a_sr", Name: q}}}}},
 	}, nil
@@ -820,5 +831,340 @@ func TestStreamProxyCacheBitrateCascadeAndRefresh(t *testing.T) {
 	_, bytesUsed, _, _ := proxy.BlockCacheStats()
 	if bytesUsed > musicChunkCacheBytes {
 		t.Fatalf("expected block cache bounded <= %d bytes, got %d", musicChunkCacheBytes, bytesUsed)
+	}
+}
+
+func TestMontagemRadioNoDriftAndSmartVariantHygiene(t *testing.T) {
+	store := NewMemoryStore()
+	ctx := context.Background()
+
+	// Seed listener with strong Malayalam onboarding + followed Malayalam artist + liked Malayalam songs + trending
+	onb := OnboardingState{
+		Completed: true,
+		Languages: []string{"Malayalam"},
+		Artists:   []OnboardingArtistOption{{ID: "ar_sushin", Name: "Sushin Shyam", Language: "malayalam"}},
+	}
+	rawOnb, _ := json.Marshal(onb)
+	_ = store.SetState(ctx, "onboarding:user:drift", string(rawOnb))
+	_ = store.SetFollowing(ctx, "user:drift", "ar_sushin", "Sushin Shyam", "", true)
+	mlSong := Song{ID: "ml_1", Name: "Illuminati", Language: "malayalam", Year: "2024", Artists: SongArtists{Primary: []ArtistRef{{ID: "ar_sushin", Name: "Sushin Shyam"}}}}
+	mlLike := Song{ID: "ml_2", Name: "Jaada", Language: "malayalam", Year: "2023", Artists: SongArtists{Primary: []ArtistRef{{ID: "ar_sushin", Name: "Sushin Shyam"}}}}
+	montSeed := Song{ID: "m_seed", Name: "MONTAGEM VAI VAI", Language: "portuguese", Year: "2025", Artists: SongArtists{Primary: []ArtistRef{{ID: "ar_rushex", Name: "Rushex"}}}}
+	_ = store.UpsertSongs(ctx, []Song{mlSong, mlLike, montSeed})
+	wantLike := true
+	_, _ = store.SetLike(ctx, "user:drift", "ml_2", &wantLike)
+	_ = store.RecordEvent(ctx, MusicEvent{UserKey: "other", SessionID: "s", SongID: "ml_1", EventType: "play_complete"})
+	sched := NewScheduler(store, nil)
+	_ = sched.RecomputeTrending(ctx)
+
+	prov := &stubCatalogProvider{
+		suggestions: []Song{
+			{ID: "p_1", Name: "MONTAGEM ONDA (Slowed + Reverb)", Language: "portuguese", Year: "2024", Artists: SongArtists{Primary: []ArtistRef{{ID: "ar_vtze", Name: "vtze archive"}}}},
+			{ID: "p_2", Name: "Drift Phonk (Sped Up)", Language: "portuguese", Year: "2025", Artists: SongArtists{Primary: []ArtistRef{{ID: "ar_kord", Name: "Kordhell"}}}},
+			{ID: "p_ring", Name: "Montagem Ringtone", Language: "portuguese", Year: "2025", Artists: SongArtists{Primary: []ArtistRef{{ID: "ar_spam", Name: "Spam"}}}},
+			{ID: "p_4", Name: "Funk Brasileiro Edit", Language: "portuguese", Year: "2025", Artists: SongArtists{Primary: []ArtistRef{{ID: "ar_br", Name: "DJ Flux"}}}},
+		},
+		searchSongsFn: func(q string) *SearchSongsResult {
+			return &SearchSongsResult{Results: []Song{{ID: "p_fb", Name: q + " Drift", Language: "portuguese"}}}
+		},
+		artistsByID: map[string]*Artist{
+			"ar_sushin": {
+				ID: "ar_sushin", Name: "Sushin Shyam",
+				TopSongs: []Song{mlSong, mlLike, {ID: "ml_3", Name: "Kuthanthram", Language: "malayalam"}},
+			},
+			"ar_rushex": {
+				ID: "ar_rushex", Name: "Rushex",
+				TopSongs: []Song{{ID: "p_3", Name: "Automotivo Ultra", Language: "portuguese", Year: "2025", Artists: SongArtists{Primary: []ArtistRef{{ID: "ar_rushex", Name: "Rushex"}}}}},
+			},
+		},
+	}
+
+	recs := NewRecommendations(store, prov)
+	for _, mode := range []string{"search", "radio"} {
+		out, err := recs.NextRadioWithOptions(ctx, "user:drift", "m_seed", RadioOptions{Limit: 10, Mode: mode})
+		if err != nil {
+			t.Fatalf("NextRadioWithOptions(%s) failed: %v", mode, err)
+		}
+		if len(out) == 0 {
+			t.Fatalf("expected non-empty %s queue", mode)
+		}
+		for _, s := range out {
+			if strings.EqualFold(s.Language, "malayalam") || s.ID == "ml_1" || s.ID == "ml_2" || s.ID == "ml_3" {
+				t.Fatalf("Malayalam default-taste track leaked into %s Montagem radio: %+v", mode, out)
+			}
+		}
+		// Slowed+Reverb and Sped-Up phonk must rank above spam Ringtone
+		if out[len(out)-1].ID != "p_ring" && len(out) >= 3 {
+			// Verify slowed/sped-up appeared ahead of ringtone
+			ringIdx, slowIdx := -1, -1
+			for i, s := range out {
+				if s.ID == "p_ring" {
+					ringIdx = i
+				}
+				if s.ID == "p_1" {
+					slowIdx = i
+				}
+			}
+			if ringIdx >= 0 && slowIdx > ringIdx {
+				t.Fatalf("expected slowed phonk p_1 ranked ahead of ringtone p_ring in %s mode: %+v", mode, out)
+			}
+		}
+	}
+}
+
+func TestIntraLanguageMoodShiftAndSkipAnchorReset(t *testing.T) {
+	store := NewMemoryStore()
+	ctx := context.Background()
+
+	// User has strong Hindi ballad baseline
+	b1 := Song{ID: "h_bal_1", Name: "Sad Acoustic Ballad", Language: "hindi", Artists: SongArtists{Primary: []ArtistRef{{ID: "ar_bal", Name: "Ballad Singer"}}}}
+	b2 := Song{ID: "h_bal_2", Name: "Romantic Melody Lofi", Language: "hindi", Artists: SongArtists{Primary: []ArtistRef{{ID: "ar_bal", Name: "Ballad Singer"}}}}
+	hParty := Song{ID: "h_party_seed", Name: "Club Party Bass Banger", Language: "hindi", Artists: SongArtists{Primary: []ArtistRef{{ID: "ar_dj", Name: "DJ Storm"}}}}
+	_ = store.UpsertSongs(ctx, []Song{b1, b2, hParty})
+	wantTrue := true
+	_, _ = store.SetLike(ctx, "user:mood", "h_bal_1", &wantTrue)
+	_, _ = store.SetLike(ctx, "user:mood", "h_bal_2", &wantTrue)
+	_ = store.SetFollowing(ctx, "user:mood", "ar_bal", "Ballad Singer", "", true)
+
+	prov := &stubCatalogProvider{
+		suggestions: []Song{
+			{ID: "h_p1", Name: "Dance Party Club Mix", Language: "hindi", Artists: SongArtists{Primary: []ArtistRef{{ID: "ar_dj2", Name: "DJ Beat"}}}},
+			{ID: "h_p2", Name: "Gym Bass Anthem", Language: "hindi", Artists: SongArtists{Primary: []ArtistRef{{ID: "ar_dj3", Name: "MC Bass"}}}},
+		},
+		artistsByID: map[string]*Artist{
+			"ar_bal": {ID: "ar_bal", Name: "Ballad Singer", TopSongs: []Song{b1, b2}},
+		},
+	}
+
+	recs := NewRecommendations(store, prov)
+	out, err := recs.NextRadioWithOptions(ctx, "user:mood", "h_party_seed", RadioOptions{Limit: 8, Mode: "radio"})
+	if err != nil {
+		t.Fatalf("NextRadioWithOptions mood shift failed: %v", err)
+	}
+	for _, s := range out {
+		if s.ID == "h_bal_1" || s.ID == "h_bal_2" {
+			t.Fatalf("expected Hindi ballad likes suppressed during party mood shift, got %+v", out)
+		}
+	}
+
+	// Verify 2 consecutive early skips clear stale session anchor
+	recs.ApplyLiveSignal("user:mood", "play_engaged", hParty)
+	if recs.snapshotAnchor("user:mood") == nil {
+		t.Fatal("expected session anchor populated after play_engaged")
+	}
+	recs.ApplyLiveSignal("user:mood", "skip", Song{ID: "skip1"})
+	recs.ApplyLiveSignal("user:mood", "skip", Song{ID: "skip2"})
+	if recs.snapshotAnchor("user:mood") != nil {
+		t.Fatal("expected session anchor cleared after 2 consecutive skips")
+	}
+}
+
+func TestDailyMixRotationMoodClusterAndRefresh(t *testing.T) {
+	store := NewMemoryStore()
+	ctx := context.Background()
+
+	onb := OnboardingState{
+		Completed: true,
+		Languages: []string{"English", "Hindi"},
+		Artists: []OnboardingArtistOption{
+			{ID: "ar_1", Name: "Artist One", Language: "english"},
+			{ID: "ar_2", Name: "Artist Two", Language: "hindi"},
+		},
+		UpdatedAt: time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC),
+	}
+	raw, _ := json.Marshal(onb)
+	_ = store.SetState(ctx, "onboarding:user:mix", string(raw))
+
+	// Phonk history triggers dynamic "Phonk & High-Energy" vibe mix
+	phonk := Song{ID: "ph_seed", Name: "MONTAGEM X", Language: "portuguese", Artists: SongArtists{Primary: []ArtistRef{{ID: "ar_p", Name: "Phonk DJ"}}}}
+	_ = store.UpsertSongs(ctx, []Song{phonk})
+	_ = store.RecordEvent(ctx, MusicEvent{UserKey: "user:mix", SessionID: "s", SongID: "ph_seed", EventType: "play_start"})
+
+	makeBatch := func(prefix, lang string) []Song {
+		res := make([]Song, 0, 10)
+		for i := 1; i <= 10; i++ {
+			res = append(res, Song{
+				ID:       fmt.Sprintf("%s_%d", prefix, i),
+				Name:     fmt.Sprintf("%s Song %d", prefix, i),
+				Language: lang,
+				Artists:  SongArtists{Primary: []ArtistRef{{ID: fmt.Sprintf("a_%s_%d", prefix, i), Name: fmt.Sprintf("%s Singer %d", prefix, i)}}},
+			})
+		}
+		return res
+	}
+	prov := &stubCatalogProvider{
+		suggestions: makeBatch("ph", "portuguese"),
+		searchSongsFn: func(q string) *SearchSongsResult {
+			ql := strings.ToLower(q)
+			if strings.Contains(ql, "artist one") {
+				return &SearchSongsResult{Results: makeBatch("a1", "english")}
+			}
+			if strings.Contains(ql, "artist two") {
+				return &SearchSongsResult{Results: makeBatch("a2", "hindi")}
+			}
+			if strings.Contains(ql, "phonk dj") {
+				return &SearchSongsResult{Results: makeBatch("pdj", "portuguese")}
+			}
+			if strings.Contains(ql, "hindi") {
+				return &SearchSongsResult{Results: makeBatch("hi", "hindi")}
+			}
+			return &SearchSongsResult{Results: makeBatch("en", "english")}
+		},
+		artistsByID: map[string]*Artist{
+			"ar_1": {ID: "ar_1", Name: "Artist One", TopSongs: makeBatch("t1", "english"), SimilarArtists: []ArtistRef{{ID: "ar_s1", Name: "Sim One"}}},
+			"ar_2": {ID: "ar_2", Name: "Artist Two", TopSongs: makeBatch("t2", "hindi"), SimilarArtists: []ArtistRef{{ID: "ar_s2", Name: "Sim Two"}}},
+			"ar_s1": {ID: "ar_s1", Name: "Sim One", TopSongs: makeBatch("sim1", "english")},
+			"ar_s2": {ID: "ar_s2", Name: "Sim Two", TopSongs: makeBatch("sim2", "hindi")},
+		},
+	}
+
+	recs := NewRecommendations(store, prov)
+	recs.now = func() time.Time { return time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC) }
+	f1, err := recs.BuildHomeFeedWithOptions(ctx, "user:mix", "Hashir", false)
+	if err != nil {
+		t.Fatalf("BuildHomeFeed day 1 failed: %v", err)
+	}
+	foundVibe := false
+	seenAcross := make(map[string]string)
+	for _, m := range f1.DailyMixes {
+		if m.Title == "Phonk & High-Energy" {
+			foundVibe = true
+		}
+		for _, s := range m.Songs {
+			if prev, dup := seenAcross[s.ID]; dup && prev != m.ID {
+				t.Fatalf("expected cross-mix deduplication, song %s appeared in both %s and %s", s.ID, prev, m.ID)
+			}
+			seenAcross[s.ID] = m.ID
+		}
+	}
+	if !foundVibe {
+		t.Fatalf("expected dynamic Phonk & High-Energy vibe mix, got %+v", f1.DailyMixes)
+	}
+
+	// Next day rotates Daily Mix 1 subtitle/order
+	recs.now = func() time.Time { return time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC) }
+	f2, err := recs.BuildHomeFeedWithOptions(ctx, "user:mix", "Hashir", false)
+	if err != nil {
+		t.Fatalf("BuildHomeFeed day 2 failed: %v", err)
+	}
+	if len(f1.DailyMixes) > 0 && len(f2.DailyMixes) > 0 &&
+		f1.DailyMixes[0].Subtitle == f2.DailyMixes[0].Subtitle &&
+		f1.DailyMixes[0].Songs[0].ID == f2.DailyMixes[0].Songs[0].ID {
+		t.Fatalf("expected Daily Mix 1 to rotate between days, got identical %+v vs %+v", f1.DailyMixes[0].Subtitle, f2.DailyMixes[0].Subtitle)
+	}
+
+	// forceRefresh=true busts cache and rotates salt immediately within the same day
+	f3, err := recs.BuildHomeFeedWithOptions(ctx, "user:mix", "Hashir", true)
+	if err != nil {
+		t.Fatalf("BuildHomeFeed refresh failed: %v", err)
+	}
+	if len(f2.DailyMixes) > 0 && len(f3.DailyMixes) > 0 &&
+		f2.DailyMixes[0].Subtitle == f3.DailyMixes[0].Subtitle &&
+		f2.DailyMixes[0].Songs[0].ID == f3.DailyMixes[0].Songs[0].ID {
+		t.Fatalf("expected forceRefresh to rotate Daily Mix 1 immediately")
+	}
+}
+
+func TestTuneTasteUpdatesHomeAndDailyMixesImmediately(t *testing.T) {
+	store := NewMemoryStore()
+	ctx := context.Background()
+
+	prov := &stubCatalogProvider{
+		browseModules: &BrowseModules{
+			Trending: []Song{
+				{ID: "tr_ml", Name: "Malayalam Global Hit", Language: "malayalam"},
+				{ID: "tr_en", Name: "English Global Hit", Language: "english"},
+			},
+			Playlists: []PlaylistItem{
+				{ID: "pl_ml", Name: "Malayalam Hits", Language: "malayalam"},
+				{ID: "pl_en", Name: "English Pop Top 50", Language: "english"},
+			},
+			Albums: []Album{
+				{ID: "al_ml", Name: "Malayalam OST", Language: "malayalam"},
+				{ID: "al_en", Name: "After Hours", Language: "english"},
+			},
+		},
+		searchSongsFn: func(q string) *SearchSongsResult {
+			if strings.Contains(strings.ToLower(q), "weeknd") {
+				return &SearchSongsResult{Results: []Song{
+					{ID: "wk_1", Name: "Blinding Lights", Language: "english", Artists: SongArtists{Primary: []ArtistRef{{ID: "ar_wk", Name: "The Weeknd"}}}},
+					{ID: "wk_2", Name: "Starboy", Language: "english", Artists: SongArtists{Primary: []ArtistRef{{ID: "ar_wk", Name: "The Weeknd"}}}},
+				}}
+			}
+			return &SearchSongsResult{Results: []Song{
+				{ID: "en_1", Name: "English Trending Hit", Language: "english", Artists: SongArtists{Primary: []ArtistRef{{ID: "ar_en", Name: "Pop Star"}}}},
+			}}
+		},
+		artistsByID: map[string]*Artist{
+			"ar_wk": {ID: "ar_wk", Name: "The Weeknd", TopSongs: []Song{
+				{ID: "wk_1", Name: "Blinding Lights", Language: "english", Artists: SongArtists{Primary: []ArtistRef{{ID: "ar_wk", Name: "The Weeknd"}}}},
+			}},
+		},
+	}
+
+	sv := NewService(store, prov)
+	mux := http.NewServeMux()
+	sv.RegisterRoutes(mux, func(next func(http.ResponseWriter, *http.Request, AuthContext)) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			next(w, r, AuthContext{OwnerKey: "u:tune", UserKey: "u:tune", DisplayName: "Tune", Token: "t"})
+		}
+	})
+	doReq := func(method, path, body string) *httptest.ResponseRecorder {
+		var rd io.Reader
+		if body != "" {
+			rd = strings.NewReader(body)
+		}
+		req := httptest.NewRequest(method, path, rd)
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// 1. Initial onboarding: Malayalam + Sushin Shyam
+	if r := doReq(http.MethodPost, "/api/music/onboarding", `{"languages":["Malayalam"],"artists":[{"id":"ar_sushin","name":"Sushin Shyam","language":"malayalam"}]}`); r.Code != 200 {
+		t.Fatalf("initial onboarding failed: %d %s", r.Code, r.Body.String())
+	}
+	// Populate home cache with Malayalam
+	_ = doReq(http.MethodGet, "/api/music/home", "")
+
+	// 2. Re-tune taste to English + The Weeknd
+	if r := doReq(http.MethodPost, "/api/music/onboarding", `{"languages":["English"],"artists":[{"id":"ar_wk","name":"The Weeknd","language":"english"}]}`); r.Code != 200 {
+		t.Fatalf("re-tune onboarding failed: %d %s", r.Code, r.Body.String())
+	}
+	// Old onboarding artist must be unfollowed
+	if stillFollow, _ := store.IsFollowing(ctx, "u:tune", "ar_sushin"); stillFollow {
+		t.Fatal("expected deselected onboarding artist ar_sushin unfollowed on re-tune")
+	}
+
+	// 3. Home feed must immediately reflect English & The Weeknd across mixes, trending, playlists, albums
+	homeRec := doReq(http.MethodGet, "/api/music/home", "")
+	var homeResp struct {
+		OK   bool     `json:"ok"`
+		Data HomeFeed `json:"data"`
+	}
+	if err := json.Unmarshal(homeRec.Body.Bytes(), &homeResp); err != nil {
+		t.Fatal(err)
+	}
+	if len(homeResp.Data.Trending) == 0 || homeResp.Data.Trending[0].Language != "english" {
+		t.Fatalf("expected English trending first after Tune Taste, got %+v", homeResp.Data.Trending)
+	}
+	if len(homeResp.Data.Playlists) == 0 || homeResp.Data.Playlists[0].ID != "pl_en" {
+		t.Fatalf("expected English playlist ranked first after Tune Taste, got %+v", homeResp.Data.Playlists)
+	}
+	if len(homeResp.Data.Albums) == 0 || homeResp.Data.Albums[0].ID != "al_en" {
+		t.Fatalf("expected English album ranked first after Tune Taste, got %+v", homeResp.Data.Albums)
+	}
+	if len(homeResp.Data.DailyMixes) == 0 || !strings.Contains(homeResp.Data.DailyMixes[0].Subtitle, "The Weeknd") {
+		t.Fatalf("expected Daily Mix 1 spotlighting The Weeknd immediately after Tune Taste, got %+v", homeResp.Data.DailyMixes)
+	}
+
+	// 4. Closing modal with skipped:true must NOT wipe completed preferences
+	if r := doReq(http.MethodPost, "/api/music/onboarding", `{"skipped":true,"languages":[],"artists":[]}`); r.Code != 200 {
+		t.Fatalf("skip guard call failed: %d", r.Code)
+	}
+	saved := sv.Recs.loadOnboardingState(ctx, "u:tune")
+	if saved == nil || len(saved.Languages) != 1 || saved.Languages[0] != "English" || len(saved.Artists) != 1 || saved.Artists[0].ID != "ar_wk" {
+		t.Fatalf("expected skipped:true not to wipe existing completed prefs, got %+v", saved)
 	}
 }

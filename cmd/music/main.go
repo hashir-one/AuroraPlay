@@ -106,6 +106,9 @@ func buildSandboxHandler(ctx context.Context, pgStore *db.Store, logger *zap.Log
 
 	provider := music.NewJioSaavnProvider("", nil)
 	svc := music.NewService(mStore, provider)
+	enricher := music.NewEnricher(music.LoadExternalRecsConfigFromEnv(), mStore, provider, nil)
+	svc.AttachEnricher(enricher)
+	enricher.Start(ctx)
 	sched := music.NewScheduler(mStore, logger)
 	sched.Start(ctx, 20*time.Minute)
 

@@ -33,6 +33,18 @@ type Service struct {
 	Lyrics   *LyricsResolver
 	Proxy    *StreamProxy
 	Recs     *Recommendations
+	Enricher *Enricher
+}
+
+// AttachEnricher connects the cached external recommendation enricher to both Service and Recommendations.
+func (sv *Service) AttachEnricher(e *Enricher) {
+	if sv == nil {
+		return
+	}
+	sv.Enricher = e
+	if sv.Recs != nil {
+		sv.Recs.AttachEnricher(e)
+	}
 }
 
 // NewService constructs a wired Aurora Music Service.
@@ -71,6 +83,7 @@ func (sv *Service) RegisterRoutes(mux *http.ServeMux, requireAuth AuthMiddleware
 
 	mux.HandleFunc("GET /api/music/songs/{id}", requireAuth(sv.handleGetSong))
 	mux.HandleFunc("GET /api/music/songs/{id}/lyrics", requireAuth(sv.handleGetLyrics))
+	mux.HandleFunc("GET /api/music/songs/{id}/features", requireAuth(sv.handleGetSongFeatures))
 	mux.HandleFunc("GET /api/music/songs/{id}/suggestions", requireAuth(sv.handleRadioNext))
 	mux.HandleFunc("GET /api/music/radio/next", requireAuth(sv.handleRadioNext))
 
@@ -147,7 +160,9 @@ func (sv *Service) hydrateFeedProxy(auth AuthContext, feed *HomeFeed) {
 }
 
 func (sv *Service) handleHome(w http.ResponseWriter, r *http.Request, auth AuthContext) {
-	feed, err := sv.Recs.BuildHomeFeed(r.Context(), auth.UserKey, auth.DisplayName)
+	rawRefresh := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("refresh")))
+	forceRefresh := rawRefresh == "1" || rawRefresh == "true"
+	feed, err := sv.Recs.BuildHomeFeedWithOptions(r.Context(), auth.UserKey, auth.DisplayName, forceRefresh)
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -281,6 +296,27 @@ func (sv *Service) handleGetLyrics(w http.ResponseWriter, r *http.Request, _ Aut
 	writeJSONOK(w, res)
 }
 
+func (sv *Service) handleGetSongFeatures(w http.ResponseWriter, r *http.Request, _ AuthContext) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	if id == "" {
+		writeJSONError(w, http.StatusBadRequest, "missing song id")
+		return
+	}
+	if sv.Enricher == nil {
+		writeJSONOK(w, TrackMeta{SongID: id, LookupStatus: "disabled"})
+		return
+	}
+	cached := sv.Enricher.GetTrackMetaCached(r.Context(), []string{id})
+	if m, ok := cached[id]; ok {
+		writeJSONOK(w, m)
+		return
+	}
+	if song, ok := sv.resolveAndCacheSong(r.Context(), id); ok {
+		sv.Enricher.EnqueueSong(song)
+	}
+	writeJSONOK(w, TrackMeta{SongID: id, LookupStatus: "pending"})
+}
+
 func (sv *Service) handleRadioNext(w http.ResponseWriter, r *http.Request, auth AuthContext) {
 	seed := strings.TrimSpace(r.PathValue("id"))
 	if seed == "" {
@@ -292,6 +328,7 @@ func (sv *Service) handleRadioNext(w http.ResponseWriter, r *http.Request, auth 
 	}
 	_, limit := parsePageLimit(r, 1, 15)
 	mode := strings.TrimSpace(r.URL.Query().Get("mode"))
+	anchorID := strings.TrimSpace(r.URL.Query().Get("anchor_id"))
 	var excludeIDs []string
 	if rawEx := strings.TrimSpace(r.URL.Query().Get("exclude_ids")); rawEx != "" {
 		for _, part := range strings.Split(rawEx, ",") {
@@ -306,6 +343,7 @@ func (sv *Service) handleRadioNext(w http.ResponseWriter, r *http.Request, auth 
 	songs, err := sv.Recs.NextRadioWithOptions(r.Context(), auth.UserKey, seed, RadioOptions{
 		Limit:      limit,
 		Mode:       mode,
+		AnchorID:   anchorID,
 		ExcludeIDs: excludeIDs,
 	})
 	if err != nil {
@@ -364,6 +402,9 @@ func (sv *Service) handleGetArtist(w http.ResponseWriter, r *http.Request, auth 
 	}
 	_, blockedArtists := sv.Recs.loadBlockSets(r.Context(), auth.UserKey)
 	ar.IsBlocked = blockedArtists[ar.ID] || blockedArtists[strings.ToLower(ar.Name)]
+	if sv.Enricher != nil && ar.Name != "" {
+		sv.Enricher.EnqueueArtist(ar.ID, ar.Name)
+	}
 	writeJSONOK(w, ar)
 }
 
@@ -436,6 +477,9 @@ func (sv *Service) handleRecordEvent(w http.ResponseWriter, r *http.Request, aut
 	}
 	if sv.Recs != nil {
 		sv.Recs.ApplyLiveSignal(auth.UserKey, req.EventType, signalSong)
+	}
+	if sv.Enricher != nil && (req.EventType == "play_start" || req.EventType == "play_engaged") && signalSong.Name != "" {
+		sv.Enricher.EnqueueSong(signalSong)
 	}
 	writeJSONOK(w, map[string]bool{"recorded": true})
 }
@@ -613,6 +657,9 @@ func (sv *Service) handleSetBlocked(w http.ResponseWriter, r *http.Request, auth
 		writeJSONError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	if sv.Recs != nil {
+		sv.Recs.InvalidateUserHome(auth.UserKey)
+	}
 	writeJSONOK(w, map[string]bool{"blocked": true})
 }
 
@@ -626,6 +673,9 @@ func (sv *Service) handleDeleteBlocked(w http.ResponseWriter, r *http.Request, a
 	if err := sv.Store.SetBlocked(r.Context(), auth.UserKey, eType, eID, "", false); err != nil {
 		writeJSONError(w, http.StatusInternalServerError, err.Error())
 		return
+	}
+	if sv.Recs != nil {
+		sv.Recs.InvalidateUserHome(auth.UserKey)
 	}
 	writeJSONOK(w, map[string]bool{"blocked": false})
 }
@@ -657,6 +707,9 @@ func (sv *Service) handleFollowArtist(w http.ResponseWriter, r *http.Request, au
 		writeJSONError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	if sv.Recs != nil {
+		sv.Recs.InvalidateUserHome(auth.UserKey)
+	}
 	writeJSONOK(w, map[string]bool{"following": true})
 }
 
@@ -669,6 +722,9 @@ func (sv *Service) handleUnfollowArtist(w http.ResponseWriter, r *http.Request, 
 	if err := sv.Store.SetFollowing(r.Context(), auth.UserKey, aid, "", "", false); err != nil {
 		writeJSONError(w, http.StatusInternalServerError, err.Error())
 		return
+	}
+	if sv.Recs != nil {
+		sv.Recs.InvalidateUserHome(auth.UserKey)
 	}
 	writeJSONOK(w, map[string]bool{"following": false})
 }
@@ -914,6 +970,16 @@ func (sv *Service) handleSaveOnboarding(w http.ResponseWriter, r *http.Request, 
 		})
 	}
 
+	prev := sv.Recs.loadOnboardingState(r.Context(), auth.UserKey)
+	// Guard against accidental wipe when a user closes ("X") Tune Taste after already completing onboarding.
+	if req.Skipped && prev != nil && prev.Completed && !prev.Skipped {
+		writeJSONOK(w, map[string]any{
+			"saved": true,
+			"state": prev,
+		})
+		return
+	}
+
 	state := OnboardingState{
 		Completed: true,
 		Skipped:   req.Skipped,
@@ -925,6 +991,33 @@ func (sv *Service) handleSaveOnboarding(w http.ResponseWriter, r *http.Request, 
 	if err := sv.Store.SetState(r.Context(), "onboarding:"+auth.UserKey, string(raw)); err != nil {
 		writeJSONError(w, http.StatusInternalServerError, err.Error())
 		return
+	}
+
+	// Remove deselected onboarding languages & artists so re-tuning immediately shifts Home & Radio.
+	newLangSet := make(map[string]bool, len(langs))
+	for _, l := range langs {
+		newLangSet[strings.ToLower(l)] = true
+	}
+	newArtIDSet := make(map[string]bool, len(artists))
+	newArtNameSet := make(map[string]bool, len(artists))
+	for _, ar := range artists {
+		newArtIDSet[ar.ID] = true
+		newArtNameSet[strings.ToLower(ar.Name)] = true
+	}
+	if prev != nil && !prev.Skipped {
+		for _, oldLang := range prev.Languages {
+			if !newLangSet[strings.ToLower(strings.TrimSpace(oldLang))] {
+				_ = sv.Store.DeleteUserTasteEntity(r.Context(), auth.UserKey, "language", oldLang)
+			}
+		}
+		for _, oldArt := range prev.Artists {
+			if oldArt.ID != "" && !newArtIDSet[oldArt.ID] {
+				_ = sv.Store.SetFollowing(r.Context(), auth.UserKey, oldArt.ID, "", "", false)
+			}
+			if oldArt.Name != "" && !newArtNameSet[strings.ToLower(strings.TrimSpace(oldArt.Name))] {
+				_ = sv.Store.DeleteUserTasteEntity(r.Context(), auth.UserKey, "artist", oldArt.Name)
+			}
+		}
 	}
 
 	// Follow selected artists & seed persistent taste affinity rows immediately
@@ -951,6 +1044,9 @@ func (sv *Service) handleSaveOnboarding(w http.ResponseWriter, r *http.Request, 
 	}
 	if len(tasteRows) > 0 {
 		_ = sv.Store.UpsertUserTastes(r.Context(), tasteRows)
+	}
+	if sv.Recs != nil {
+		sv.Recs.ResetUserLiveTasteForOnboarding(auth.UserKey)
 	}
 
 	writeJSONOK(w, map[string]any{

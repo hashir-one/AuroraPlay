@@ -111,6 +111,30 @@ type MusicFollowingRecord struct {
 	CreatedAt  time.Time `json:"created_at"`
 }
 
+// MusicExternalNeighborRecord caches external similarity graphs (ReccoBeats recs, ListenBrainz similar artists/recordings, MusicBrainz artist MBIDs/tags).
+type MusicExternalNeighborRecord struct {
+	Source        string          `json:"source"`
+	EntityType    string          `json:"entity_type"`
+	EntityKey     string          `json:"entity_key"`
+	NeighborsJSON json.RawMessage `json:"neighbors_json"`
+	FetchedAt     time.Time       `json:"fetched_at"`
+	ExpiresAt     time.Time       `json:"expires_at"`
+}
+
+// MusicTrackMetaRecord caches external audio features, MBIDs, ISRCs, and genre/mood tags for a song.
+type MusicTrackMetaRecord struct {
+	SongID        string          `json:"song_id"`
+	ReccoBeatsID  string          `json:"reccobeats_id"`
+	ISRC          string          `json:"isrc"`
+	MBRecordingID string          `json:"mb_recording_id"`
+	MBArtistID    string          `json:"mb_artist_id"`
+	AudioJSON     json.RawMessage `json:"audio_json"`
+	TagsJSON      json.RawMessage `json:"tags_json"`
+	LookupStatus  string          `json:"lookup_status"`
+	FetchedAt     time.Time       `json:"fetched_at"`
+	ExpiresAt     time.Time       `json:"expires_at"`
+}
+
 // MusicNowPlayingRecord stores cross-device song playback resume position + saved queue.
 type MusicNowPlayingRecord struct {
 	UserKey     string               `json:"user_key"`
@@ -1241,5 +1265,129 @@ func (s *Store) PruneOldMusicData(ctx context.Context, eventBefore, historyBefor
 		return err
 	}
 	_, err := s.pool.Exec(ctx, `DELETE FROM tg_music_history WHERE played_at < $1`, historyBefore.UTC())
+	return err
+}
+
+// DeleteMusicUserTasteEntity removes a single user taste row (case-insensitive entity value), used when re-tuning onboarding.
+func (s *Store) DeleteMusicUserTasteEntity(ctx context.Context, userKey, entityType, entityValue string) error {
+	if s == nil || s.pool == nil || userKey == "" || entityType == "" || entityValue == "" {
+		return nil
+	}
+	_, err := s.pool.Exec(ctx, `
+DELETE FROM tg_music_user_taste
+WHERE user_key = $1 AND entity_type = $2 AND LOWER(entity_value) = LOWER($3)`,
+		userKey, entityType, strings.TrimSpace(entityValue),
+	)
+	return err
+}
+
+// GetMusicTrackMetaBatch loads cached external audio/MBID/tag metadata for a batch of song IDs.
+func (s *Store) GetMusicTrackMetaBatch(ctx context.Context, songIDs []string) (map[string]MusicTrackMetaRecord, error) {
+	out := make(map[string]MusicTrackMetaRecord, len(songIDs))
+	if s == nil || s.pool == nil || len(songIDs) == 0 {
+		return out, nil
+	}
+	rows, err := s.pool.Query(ctx, `
+SELECT song_id, reccobeats_id, isrc, mb_recording_id, mb_artist_id, audio_json, tags_json, lookup_status, fetched_at, expires_at
+FROM tg_music_track_meta
+WHERE song_id = ANY($1)`, songIDs)
+	if err != nil {
+		return out, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var r MusicTrackMetaRecord
+		if err := rows.Scan(&r.SongID, &r.ReccoBeatsID, &r.ISRC, &r.MBRecordingID, &r.MBArtistID, &r.AudioJSON, &r.TagsJSON, &r.LookupStatus, &r.FetchedAt, &r.ExpiresAt); err != nil {
+			return out, err
+		}
+		out[r.SongID] = r
+	}
+	return out, rows.Err()
+}
+
+// UpsertMusicTrackMeta persists or refreshes external metadata for a song.
+func (s *Store) UpsertMusicTrackMeta(ctx context.Context, r MusicTrackMetaRecord) error {
+	if s == nil || s.pool == nil || r.SongID == "" {
+		return nil
+	}
+	if len(r.AudioJSON) == 0 {
+		r.AudioJSON = json.RawMessage(`{}`)
+	}
+	if len(r.TagsJSON) == 0 {
+		r.TagsJSON = json.RawMessage(`[]`)
+	}
+	if r.LookupStatus == "" {
+		r.LookupStatus = "ok"
+	}
+	now := time.Now().UTC()
+	if r.FetchedAt.IsZero() {
+		r.FetchedAt = now
+	}
+	if r.ExpiresAt.IsZero() {
+		r.ExpiresAt = now.Add(30 * 24 * time.Hour)
+	}
+	_, err := s.pool.Exec(ctx, `
+INSERT INTO tg_music_track_meta (song_id, reccobeats_id, isrc, mb_recording_id, mb_artist_id, audio_json, tags_json, lookup_status, fetched_at, expires_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+ON CONFLICT (song_id) DO UPDATE SET
+	reccobeats_id = EXCLUDED.reccobeats_id,
+	isrc = EXCLUDED.isrc,
+	mb_recording_id = EXCLUDED.mb_recording_id,
+	mb_artist_id = EXCLUDED.mb_artist_id,
+	audio_json = EXCLUDED.audio_json,
+	tags_json = EXCLUDED.tags_json,
+	lookup_status = EXCLUDED.lookup_status,
+	fetched_at = EXCLUDED.fetched_at,
+	expires_at = EXCLUDED.expires_at`,
+		r.SongID, r.ReccoBeatsID, r.ISRC, r.MBRecordingID, r.MBArtistID, r.AudioJSON, r.TagsJSON, r.LookupStatus, r.FetchedAt.UTC(), r.ExpiresAt.UTC(),
+	)
+	return err
+}
+
+// GetMusicExternalNeighbors loads a cached external neighbor graph row if present.
+func (s *Store) GetMusicExternalNeighbors(ctx context.Context, source, entityType, entityKey string) (MusicExternalNeighborRecord, bool, error) {
+	if s == nil || s.pool == nil || source == "" || entityType == "" || entityKey == "" {
+		return MusicExternalNeighborRecord{}, false, nil
+	}
+	var r MusicExternalNeighborRecord
+	err := s.pool.QueryRow(ctx, `
+SELECT source, entity_type, entity_key, neighbors_json, fetched_at, expires_at
+FROM tg_music_external_neighbors
+WHERE source = $1 AND entity_type = $2 AND entity_key = $3`,
+		source, entityType, entityKey,
+	).Scan(&r.Source, &r.EntityType, &r.EntityKey, &r.NeighborsJSON, &r.FetchedAt, &r.ExpiresAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return MusicExternalNeighborRecord{}, false, nil
+	}
+	if err != nil {
+		return MusicExternalNeighborRecord{}, false, err
+	}
+	return r, true, nil
+}
+
+// UpsertMusicExternalNeighbors persists or refreshes a cached external neighbor graph row.
+func (s *Store) UpsertMusicExternalNeighbors(ctx context.Context, r MusicExternalNeighborRecord) error {
+	if s == nil || s.pool == nil || r.Source == "" || r.EntityType == "" || r.EntityKey == "" {
+		return nil
+	}
+	if len(r.NeighborsJSON) == 0 {
+		r.NeighborsJSON = json.RawMessage(`[]`)
+	}
+	now := time.Now().UTC()
+	if r.FetchedAt.IsZero() {
+		r.FetchedAt = now
+	}
+	if r.ExpiresAt.IsZero() {
+		r.ExpiresAt = now.Add(30 * 24 * time.Hour)
+	}
+	_, err := s.pool.Exec(ctx, `
+INSERT INTO tg_music_external_neighbors (source, entity_type, entity_key, neighbors_json, fetched_at, expires_at)
+VALUES ($1, $2, $3, $4, $5, $6)
+ON CONFLICT (source, entity_type, entity_key) DO UPDATE SET
+	neighbors_json = EXCLUDED.neighbors_json,
+	fetched_at = EXCLUDED.fetched_at,
+	expires_at = EXCLUDED.expires_at`,
+		r.Source, r.EntityType, r.EntityKey, r.NeighborsJSON, r.FetchedAt.UTC(), r.ExpiresAt.UTC(),
+	)
 	return err
 }

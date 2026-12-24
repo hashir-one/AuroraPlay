@@ -739,7 +739,35 @@ CREATE TABLE IF NOT EXISTS tg_music_state (
 	key TEXT PRIMARY KEY,
 	value TEXT NOT NULL DEFAULT '',
 	updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-);`
+);
+
+CREATE TABLE IF NOT EXISTS tg_music_track_meta (
+	song_id TEXT PRIMARY KEY,
+	reccobeats_id TEXT NOT NULL DEFAULT '',
+	isrc TEXT NOT NULL DEFAULT '',
+	mb_recording_id TEXT NOT NULL DEFAULT '',
+	mb_artist_id TEXT NOT NULL DEFAULT '',
+	audio_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+	tags_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+	lookup_status TEXT NOT NULL DEFAULT 'pending',
+	fetched_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+	expires_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_tg_music_track_meta_exp ON tg_music_track_meta (expires_at);
+CREATE INDEX IF NOT EXISTS idx_tg_music_track_meta_rb ON tg_music_track_meta (reccobeats_id) WHERE reccobeats_id <> '';
+
+CREATE TABLE IF NOT EXISTS tg_music_external_neighbors (
+	source TEXT NOT NULL,
+	entity_type TEXT NOT NULL,
+	entity_key TEXT NOT NULL,
+	neighbors_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+	fetched_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+	expires_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+	PRIMARY KEY (source, entity_type, entity_key)
+);
+
+CREATE INDEX IF NOT EXISTS idx_tg_music_ext_neighbors_exp ON tg_music_external_neighbors (expires_at);`
 	_, err := s.pool.Exec(ctx, ddl)
 	return err
 }

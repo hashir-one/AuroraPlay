@@ -3,7 +3,9 @@ package music
 import (
 	"context"
 	"encoding/json"
+	"hash/fnv"
 	"math"
+	"math/rand/v2"
 	"sort"
 	"strconv"
 	"strings"
@@ -12,27 +14,61 @@ import (
 	"unicode"
 )
 
-// RadioOptions configures adaptive Spotify-style Taste Radio queue generation.
+const (
+	sessionAnchorIdleTTL = 45 * time.Minute
+	dailyMixCacheTTL     = 15 * time.Minute
+	dailyMixMaxUsers     = 128
+)
+
+// RadioOptions configures adaptive, seed-anchored Taste Radio queue generation.
 type RadioOptions struct {
 	Limit      int
-	Mode       string   // "search" (closer to searched seed) or "radio" (default continuous blend)
+	Mode       string   // "search" (strictly seed-anchored) or "radio" (continuous blend w/ off-profile dampening)
+	AnchorID   string   // Optional explicit session anchor song ID for queue refills
 	ExcludeIDs []string // Track IDs already queued or recently skipped by the listener
+}
+
+type sessionAnchor struct {
+	seedSongID  string
+	lang        string
+	vibeBucket  string
+	tags        []string
+	recentSongs []Song
+	centroid    *AudioFeatures
+	vibeNative  bool
+	earlySkips  int
+	updatedAt   time.Time
 }
 
 type userLiveTaste struct {
 	weights       map[string]float64
 	recentSkips   map[string]time.Time
 	sessionPlayed map[string]time.Time
+	anchor        *sessionAnchor
 	updatedAt     time.Time
+}
+
+type dailyMixCacheEntry struct {
+	dayBucket string
+	salt      uint64
+	mixes     []PersonalizedMix
+	expiresAt time.Time
 }
 
 // Recommendations powers personalized Home feeds, Daily Mixes, Onboarding catalogs, and Taste Radio queues.
 type Recommendations struct {
 	store    Store
 	provider CatalogProvider
+	enricher *Enricher
+	now      func() time.Time
 
 	liveMu     sync.RWMutex
 	liveDeltas map[string]*userLiveTaste
+
+	homeMu       sync.RWMutex
+	homeCache    map[string]dailyMixCacheEntry
+	homeOrder    []string
+	refreshSalts map[string]uint64
 
 	artistCacheMu sync.RWMutex
 	artistCache   map[string]OnboardingArtistOption
@@ -44,10 +80,47 @@ func NewRecommendations(store Store, provider CatalogProvider) *Recommendations 
 	return &Recommendations{
 		store:         store,
 		provider:      provider,
+		now:           func() time.Time { return time.Now().UTC() },
 		liveDeltas:    make(map[string]*userLiveTaste),
+		homeCache:     make(map[string]dailyMixCacheEntry),
+		refreshSalts:  make(map[string]uint64),
 		artistCache:   make(map[string]OnboardingArtistOption),
 		artistCacheAt: make(map[string]time.Time),
 	}
+}
+
+// AttachEnricher connects the cached ReccoBeats / MusicBrainz / ListenBrainz enrichment engine.
+func (rec *Recommendations) AttachEnricher(e *Enricher) {
+	if rec != nil {
+		rec.enricher = e
+	}
+}
+
+// InvalidateUserHome clears the cached Daily Mixes for userKey so the next Home load reflects fresh prefs/mood.
+func (rec *Recommendations) InvalidateUserHome(userKey string) {
+	if rec == nil || userKey == "" {
+		return
+	}
+	rec.homeMu.Lock()
+	delete(rec.homeCache, userKey)
+	rec.refreshSalts[userKey]++
+	rec.homeMu.Unlock()
+}
+
+// ResetUserLiveTasteForOnboarding clears ephemeral live language/artist weights & anchor when the user
+// explicitly re-tunes Taste Onboarding so Home and Radio pivot immediately.
+func (rec *Recommendations) ResetUserLiveTasteForOnboarding(userKey string) {
+	if rec == nil || userKey == "" {
+		return
+	}
+	rec.liveMu.Lock()
+	if st, ok := rec.liveDeltas[userKey]; ok {
+		st.weights = make(map[string]float64)
+		st.anchor = nil
+		st.updatedAt = rec.now().UTC()
+	}
+	rec.liveMu.Unlock()
+	rec.InvalidateUserHome(userKey)
 }
 
 type scoredCandidate struct {
@@ -56,9 +129,8 @@ type scoredCandidate struct {
 	reason string
 }
 
-// ApplyLiveSignal updates in-memory real-time taste weights when a listener likes, completes,
-// engages past 30 seconds, repeats, or skips a song — giving instant session steering without waiting
-// for the periodic background scheduler.
+// ApplyLiveSignal updates in-memory real-time taste weights and the rolling session-mood anchor
+// when a listener starts, engages, completes, likes, repeats, or skips a song.
 func (rec *Recommendations) ApplyLiveSignal(userKey, eventType string, song Song) {
 	if rec == nil || userKey == "" {
 		return
@@ -83,10 +155,19 @@ func (rec *Recommendations) ApplyLiveSignal(userKey, eventType string, song Song
 		return
 	}
 
-	now := time.Now().UTC()
-	rec.liveMu.Lock()
-	defer rec.liveMu.Unlock()
+	now := rec.now().UTC()
+	var cachedAF *AudioFeatures
+	var cachedTags []string
+	if rec.enricher != nil && song.ID != "" {
+		if mMap := rec.enricher.GetTrackMetaCached(context.Background(), []string{song.ID}); len(mMap) > 0 {
+			m := mMap[song.ID]
+			cachedAF = m.Audio
+			cachedTags = m.Tags
+		}
+	}
 
+	vibeChanged := false
+	rec.liveMu.Lock()
 	if len(rec.liveDeltas) > 1000 {
 		for k, v := range rec.liveDeltas {
 			if now.Sub(v.updatedAt) > 2*time.Hour {
@@ -108,9 +189,27 @@ func (rec *Recommendations) ApplyLiveSignal(userKey, eventType string, song Song
 	if song.ID != "" {
 		if eventType == "skip" {
 			st.recentSkips[song.ID] = now
+			if st.anchor != nil {
+				st.anchor.earlySkips++
+				// After 2 consecutive skips, loosen/clear the stale anchor so the next engaged song re-anchors cleanly.
+				if st.anchor.earlySkips >= 2 {
+					st.anchor = nil
+				}
+			}
 		}
-		if eventType == "play_start" || eventType == "play_engaged" || eventType == "play_complete" {
-			st.sessionPlayed[song.ID] = now
+		if eventType == "play_start" || eventType == "play_engaged" || eventType == "play_complete" || eventType == "like" {
+			if eventType != "like" {
+				st.sessionPlayed[song.ID] = now
+			}
+			prevVibe := ""
+			if st.anchor != nil && now.Sub(st.anchor.updatedAt) <= sessionAnchorIdleTTL {
+				prevVibe = st.anchor.vibeBucket
+			}
+			newAnchor := rec.updateSessionAnchorLocked(st.anchor, song, cachedAF, cachedTags, now)
+			st.anchor = newAnchor
+			if newAnchor != nil && newAnchor.vibeBucket != "" && newAnchor.vibeBucket != prevVibe && (eventType == "play_engaged" || eventType == "like" || eventType == "play_complete") {
+				vibeChanged = true
+			}
 		}
 		if len(st.recentSkips) > 80 {
 			for id, ts := range st.recentSkips {
@@ -128,41 +227,108 @@ func (rec *Recommendations) ApplyLiveSignal(userKey, eventType string, song Song
 		}
 	}
 
-	if delta == 0 {
-		return
-	}
-	bump := func(key string, amt float64) {
-		if key == "" {
-			return
+	if delta != 0 {
+		bump := func(key string, amt float64) {
+			if key == "" {
+				return
+			}
+			next := st.weights[key] + amt
+			if next > 12.0 {
+				next = 12.0
+			} else if next < -12.0 {
+				next = -12.0
+			}
+			st.weights[key] = next
 		}
-		next := st.weights[key] + amt
-		if next > 12.0 {
-			next = 12.0
-		} else if next < -12.0 {
-			next = -12.0
+		if art := strings.ToLower(strings.TrimSpace(primaryArtistName(song))); art != "" {
+			bump("artist:"+art, delta)
 		}
-		st.weights[key] = next
+		if lang := strings.ToLower(strings.TrimSpace(song.Language)); lang != "" {
+			bump("language:"+lang, delta*0.65)
+		}
+		if alb := strings.ToLower(strings.TrimSpace(song.Album.ID)); alb != "" {
+			bump("album:"+alb, delta*0.50)
+		}
 	}
-	if art := strings.ToLower(strings.TrimSpace(primaryArtistName(song))); art != "" {
-		bump("artist:"+art, delta)
-	}
-	if lang := strings.ToLower(strings.TrimSpace(song.Language)); lang != "" {
-		bump("language:"+lang, delta*0.65)
-	}
-	if alb := strings.ToLower(strings.TrimSpace(song.Album.ID)); alb != "" {
-		bump("album:"+alb, delta*0.50)
+	rec.liveMu.Unlock()
+
+	if eventType == "like" || eventType == "unlike" || vibeChanged {
+		rec.InvalidateUserHome(userKey)
 	}
 }
 
-// NextRadio generates an endless radio queue seeded by seedSongID, combining collaborative co-plays,
-// user taste affinity scores, JioSaavn station suggestions, trending songs, blocklist exclusions,
-// and consecutive-artist diversity capping (max 2 back-to-back songs by the same primary artist).
+func (rec *Recommendations) updateSessionAnchorLocked(cur *sessionAnchor, song Song, af *AudioFeatures, tags []string, now time.Time) *sessionAnchor {
+	if cur == nil || now.Sub(cur.updatedAt) > sessionAnchorIdleTTL {
+		cur = &sessionAnchor{}
+	}
+	cur.earlySkips = 0
+	cur.updatedAt = now
+	if cur.seedSongID == "" {
+		cur.seedSongID = song.ID
+	}
+	if lang := strings.ToLower(strings.TrimSpace(song.Language)); lang != "" {
+		cur.lang = lang
+	}
+	vibe := classifyVibeBucket(song, af, tags)
+	if vibe != "" {
+		cur.vibeBucket = vibe
+	}
+	if isVariantNativeText(song.Name, primaryArtistName(song), song.Album.Name, tags) {
+		cur.vibeNative = true
+	}
+	if len(tags) > 0 {
+		cur.tags = mergeUniqueTags(cur.tags, tags, 12)
+	}
+	// Maintain rolling window of last 5 distinct songs in this session
+	filtered := make([]Song, 0, 5)
+	filtered = append(filtered, song)
+	for _, prev := range cur.recentSongs {
+		if prev.ID != song.ID && len(filtered) < 5 {
+			filtered = append(filtered, prev)
+		}
+	}
+	cur.recentSongs = filtered
+
+	if af != nil {
+		if cur.centroid == nil {
+			cp := *af
+			cur.centroid = &cp
+		} else {
+			cur.centroid = AverageAudioFeatures([]AudioFeatures{*cur.centroid, *af})
+		}
+	}
+	return cur
+}
+
+func (rec *Recommendations) snapshotAnchor(userKey string) *sessionAnchor {
+	if rec == nil || userKey == "" {
+		return nil
+	}
+	now := rec.now().UTC()
+	rec.liveMu.RLock()
+	defer rec.liveMu.RUnlock()
+	st, ok := rec.liveDeltas[userKey]
+	if !ok || st.anchor == nil || now.Sub(st.anchor.updatedAt) > sessionAnchorIdleTTL {
+		return nil
+	}
+	cp := *st.anchor
+	cp.recentSongs = append([]Song(nil), st.anchor.recentSongs...)
+	cp.tags = append([]string(nil), st.anchor.tags...)
+	if st.anchor.centroid != nil {
+		c := *st.anchor.centroid
+		cp.centroid = &c
+	}
+	return &cp
+}
+
+// NextRadio generates an endless radio queue seeded by seedSongID.
 func (rec *Recommendations) NextRadio(ctx context.Context, userKey, seedSongID string, limit int) ([]Song, error) {
 	return rec.NextRadioWithOptions(ctx, userKey, seedSongID, RadioOptions{Limit: limit, Mode: "radio"})
 }
 
-// NextRadioWithOptions generates a BaRT-inspired personalized Radio queue that blends seed similarity,
-// followed/similar-artist discovery, real-time session taste deltas, variant hygiene, and queue deduplication.
+// NextRadioWithOptions generates a seed-anchored, audio- & scene-aware Radio queue blending
+// JioSaavn station suggestions, cached ReccoBeats audio features/recommendations, ListenBrainz Labs
+// collaborative neighbors, smart variant hygiene, and dynamic off-profile mood shift protection.
 func (rec *Recommendations) NextRadioWithOptions(ctx context.Context, userKey, seedSongID string, opts RadioOptions) ([]Song, error) {
 	limit := opts.Limit
 	if limit <= 0 || limit > 50 {
@@ -199,7 +365,7 @@ func (rec *Recommendations) NextRadioWithOptions(ctx context.Context, userKey, s
 		}
 	}
 
-	// 1. Assemble unified real-time taste context (30-day decayed taste + onboarding priors + following + live deltas)
+	// 1. Assemble taste context, blocklists & rolling session anchor
 	blockedSongs, blockedArtists := rec.loadBlockSets(ctx, userKey)
 	ptc := rec.loadProfileTasteContext(ctx, userKey, true)
 	tasteMap := ptc.tasteMap
@@ -211,14 +377,85 @@ func (rec *Recommendations) NextRadioWithOptions(ctx context.Context, userKey, s
 	recentSkips := ptc.recentSkips
 	topUserLang := ptc.topUserLang
 
-	// 2. Multi-source candidate retrieval (concurrent external provider calls bounded by timeout)
+	anchor := rec.snapshotAnchor(userKey)
+	var anchorSong Song
+	if opts.AnchorID != "" && opts.AnchorID != seedSongID {
+		if as, aOK := rec.ensureSong(ctx, strings.TrimSpace(opts.AnchorID)); aOK {
+			anchorSong = as
+		}
+	} else if anchor != nil && len(anchor.recentSongs) > 0 && anchor.earlySkips < 2 {
+		anchorSong = anchor.recentSongs[0]
+	}
+
+	// 2. External metadata: inline 650ms cap strictly on cold mode="search" seeds; async on mode="radio"
+	var seedMeta TrackMeta
+	var extNeighbors []ExternalNeighbor
+	if rec.enricher != nil && rec.enricher.Enabled() && ok {
+		if mode == "search" {
+			seedMeta, extNeighbors = rec.enricher.ResolveSeedInline(ctx, seedSong)
+		} else {
+			if mMap := rec.enricher.GetTrackMetaCached(ctx, []string{seedSong.ID}); len(mMap) > 0 {
+				seedMeta = mMap[seedSong.ID]
+				extNeighbors = rec.enricher.GetCachedNeighborsForSong(ctx, seedSong, seedMeta)
+			}
+			rec.enricher.EnqueueSong(seedSong)
+		}
+	}
+
+	// 3. Detect inter-language AND intra-language high-contrast mood shifts (e.g. Hindi ballads -> Hindi/Malayalam party/phonk)
+	userBaselineVibe, userBaselineAudio := rec.computeUserMoodBaseline(ctx, userLikes)
+	seedVibe := classifyVibeBucket(seedSong, seedMeta.Audio, seedMeta.Tags)
+	langJump := curLang != "" && topUserLang != "" && !strings.EqualFold(curLang, topUserLang)
+	audioJump := seedMeta.Audio != nil && userBaselineAudio != nil && IsAudioMoodShift(*seedMeta.Audio, *userBaselineAudio)
+	keywordJump := (seedVibe == "high_energy" && userBaselineVibe == "calm_melody") ||
+		(seedVibe == "calm_melody" && userBaselineVibe == "high_energy")
+	offProfileJump := langJump || audioJump || keywordJump
+
+	// Suppress historical taste/liked/followed pool injection on search OR off-profile/mood shifts
+	suppressGlobalTastePool := mode == "search" || offProfileJump
+
+	// Record/refresh anchor mood for future refills cleanly when this is a search/off-profile seed
+	if ok && (mode == "search" || offProfileJump) && userKey != "" {
+		now := rec.now().UTC()
+		rec.liveMu.Lock()
+		st, exists := rec.liveDeltas[userKey]
+		if !exists {
+			st = &userLiveTaste{
+				weights:       make(map[string]float64),
+				recentSkips:   make(map[string]time.Time),
+				sessionPlayed: make(map[string]time.Time),
+			}
+			rec.liveDeltas[userKey] = st
+		}
+		if mode == "search" {
+			st.anchor = &sessionAnchor{}
+		}
+		st.anchor = rec.updateSessionAnchorLocked(st.anchor, seedSong, seedMeta.Audio, seedMeta.Tags, now)
+		st.updatedAt = now
+		rec.liveMu.Unlock()
+	}
+
+	// Reference audio vector (seed first, else anchor centroid)
+	refAudio := seedMeta.Audio
+	if refAudio == nil && anchor != nil && anchor.centroid != nil && !audioJump {
+		refAudio = anchor.centroid
+	}
+	if refAudio == nil && anchorSong.ID != "" && rec.enricher != nil {
+		if mMap := rec.enricher.GetTrackMetaCached(ctx, []string{anchorSong.ID}); len(mMap) > 0 {
+			refAudio = mMap[anchorSong.ID].Audio
+		}
+	}
+
+	// 4. Multi-source candidate retrieval
 	type candInfo struct {
-		collabCount    int64
-		stationWeight  float64
-		isTrending     bool
+		collabCount      int64
+		stationWeight    float64
+		extSource        string
+		extWeight        float64
+		isTrending       bool
 		isSimilarExplore bool
-		isLikedComfort bool
-		song           Song
+		isLikedComfort   bool
+		song             Song
 	}
 	candidates := make(map[string]*candInfo)
 	addCandidate := func(s Song, mut func(*candInfo)) {
@@ -233,7 +470,6 @@ func (rec *Recommendations) NextRadioWithOptions(ctx context.Context, userKey, s
 		mut(c)
 	}
 
-	// Local store collaborative pairs
 	var maxCollab int64 = 1
 	if rec.store != nil {
 		if pairs, err := rec.store.GetCoOccurrences(ctx, seedSongID, 35); err == nil && len(pairs) > 0 {
@@ -255,29 +491,38 @@ func (rec *Recommendations) NextRadioWithOptions(ctx context.Context, userKey, s
 
 		if trSongs, err := rec.store.GetTrending(ctx, curLang, 22); err == nil {
 			for _, s := range trSongs {
+				// On high-contrast mood shift within same language, skip clashing trending tracks
+				if suppressGlobalTastePool && seedVibe != "" {
+					if cv := classifyVibeBucket(s, nil, nil); isOppositeVibeBucket(seedVibe, cv) {
+						continue
+					}
+				}
 				addCandidate(s, func(c *candInfo) { c.isTrending = true })
 			}
 		}
-		if topUserLang != "" && topUserLang != curLang {
-			if trTaste, err := rec.store.GetTrending(ctx, topUserLang, 15); err == nil {
-				for _, s := range trTaste {
-					addCandidate(s, func(c *candInfo) { c.isTrending = true })
+		// Only inject default-taste trending & liked comfort pool when NOT anchored/shifted
+		if !suppressGlobalTastePool {
+			if topUserLang != "" && topUserLang != curLang {
+				if trTaste, err := rec.store.GetTrending(ctx, topUserLang, 15); err == nil {
+					for _, s := range trTaste {
+						addCandidate(s, func(c *candInfo) { c.isTrending = true })
+					}
 				}
 			}
-		}
-		for _, ls := range userLikes {
-			if !recentHistorySet[ls.ID] {
-				addCandidate(ls, func(c *candInfo) { c.isLikedComfort = true })
+			for _, ls := range userLikes {
+				if !recentHistorySet[ls.ID] {
+					addCandidate(ls, func(c *candInfo) { c.isLikedComfort = true })
+				}
 			}
 		}
 	}
 
+	var stationSongs []Song
 	if rec.provider != nil {
 		pCtx, cancel := context.WithTimeout(ctx, 3200*time.Millisecond)
 		var wg sync.WaitGroup
 		var mu sync.Mutex
 
-		var stationSongs []Song
 		var artistSongs []Song
 		var similarExploreSongs []Song
 		var followedTopSongs []Song
@@ -285,14 +530,14 @@ func (rec *Recommendations) NextRadioWithOptions(ctx context.Context, userKey, s
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if st, err := rec.provider.GetSongSuggestions(pCtx, seedSongID, 20); err == nil {
+			if st, err := rec.provider.GetSongSuggestions(pCtx, seedSongID, 24); err == nil {
 				mu.Lock()
 				stationSongs = st
 				mu.Unlock()
 			}
 		}()
 
-		// Fan out over up to 2 primary seed artists (e.g. both lyricist + composer/vocalist on film tracks)
+		// Fan out over up to 2 primary seed artists
 		seedArtistIDs := make([]string, 0, 2)
 		for _, a := range seedSong.Artists.Primary {
 			if a.ID != "" && len(seedArtistIDs) < 2 {
@@ -332,49 +577,96 @@ func (rec *Recommendations) NextRadioWithOptions(ctx context.Context, userKey, s
 			}(seedArtID)
 		}
 
-		// Pull up to 2 followed artists (or top positive affinity artist) for BaRT personal taste anchoring
-		var pickFollowedIDs []string
-		for _, fl := range followedList {
-			if fl.ArtistID != "" && fl.ArtistID != curArtistID && len(pickFollowedIDs) < 2 {
-				pickFollowedIDs = append(pickFollowedIDs, fl.ArtistID)
+		// Pull cached ListenBrainz similar artists for the seed artist (strictly cached, zero blocking!)
+		if rec.enricher != nil && curArtist != "" {
+			lbArtists := rec.enricher.GetCachedSimilarArtists(pCtx, curArtist, seedMeta.MBArtistID)
+			for i, lba := range lbArtists {
+				if i >= 2 || lba.Artist == "" {
+					break
+				}
+				wg.Add(1)
+				go func(aName string) {
+					defer wg.Done()
+					if sr, err := rec.provider.SearchSongs(pCtx, aName, 1, 5); err == nil && sr != nil {
+						mu.Lock()
+						for _, s := range sr.Results {
+							addCandidate(s, func(c *candInfo) {
+								c.isSimilarExplore = true
+								if c.extWeight < 0.72 {
+									c.extSource = "lb_artist"
+									c.extWeight = 0.72
+								}
+							})
+						}
+						mu.Unlock()
+					}
+				}(lba.Artist)
 			}
 		}
-		if len(pickFollowedIDs) > 0 {
-			for _, fid := range pickFollowedIDs {
-				wg.Add(1)
-				go func(artistID string) {
-					defer wg.Done()
-					if ar, err := rec.provider.GetArtist(pCtx, artistID, 0, 10, 0, "popularity", "desc"); err == nil && ar != nil {
-						mu.Lock()
-						followedTopSongs = append(followedTopSongs, ar.TopSongs...)
-						mu.Unlock()
-					}
-				}(fid)
-			}
-		} else {
-			// If user hasn't explicitly followed artists yet, pull tracks from their strongest affinity artist
-			bestArtName := ""
-			bestArtScore := 1.2
-			for k, v := range tasteMap {
-				if strings.HasPrefix(k, "artist:") && v > bestArtScore {
-					name := strings.TrimPrefix(k, "artist:")
-					if !strings.EqualFold(name, curArtist) {
-						bestArtScore = v
-						bestArtName = name
-					}
+
+		// Pull followed artists ONLY in aligned continuous taste radio (never on search/off-profile shifts)
+		if !suppressGlobalTastePool {
+			var pickFollowedIDs []string
+			for _, fl := range followedList {
+				if fl.ArtistID != "" && fl.ArtistID != curArtistID && len(pickFollowedIDs) < 2 {
+					pickFollowedIDs = append(pickFollowedIDs, fl.ArtistID)
 				}
 			}
-			if bestArtName != "" {
-				wg.Add(1)
-				go func(qArt string) {
-					defer wg.Done()
-					if sr, err := rec.provider.SearchSongs(pCtx, qArt, 1, 8); err == nil && sr != nil {
-						mu.Lock()
-						followedTopSongs = append(followedTopSongs, sr.Results...)
-						mu.Unlock()
+			if len(pickFollowedIDs) > 0 {
+				for _, fid := range pickFollowedIDs {
+					wg.Add(1)
+					go func(artistID string) {
+						defer wg.Done()
+						if ar, err := rec.provider.GetArtist(pCtx, artistID, 0, 10, 0, "popularity", "desc"); err == nil && ar != nil {
+							mu.Lock()
+							followedTopSongs = append(followedTopSongs, ar.TopSongs...)
+							mu.Unlock()
+						}
+					}(fid)
+				}
+			} else {
+				bestArtName := ""
+				bestArtScore := 1.2
+				for k, v := range tasteMap {
+					if strings.HasPrefix(k, "artist:") && v > bestArtScore {
+						name := strings.TrimPrefix(k, "artist:")
+						if !strings.EqualFold(name, curArtist) {
+							bestArtScore = v
+							bestArtName = name
+						}
 					}
-				}(bestArtName)
+				}
+				if bestArtName != "" {
+					wg.Add(1)
+					go func(qArt string) {
+						defer wg.Done()
+						if sr, err := rec.provider.SearchSongs(pCtx, qArt, 1, 8); err == nil && sr != nil {
+							mu.Lock()
+							followedTopSongs = append(followedTopSongs, sr.Results...)
+							mu.Unlock()
+						}
+					}(bestArtName)
+				}
 			}
+		}
+
+		// Resolve cached ReccoBeats + ListenBrainz similar-recording neighbors to playable JioSaavn songs
+		if rec.enricher != nil && len(extNeighbors) > 0 {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				resolved := rec.enricher.ResolveExternalToPlayable(pCtx, seedMeta, extNeighbors, seedSong, 8)
+				mu.Lock()
+				for _, r := range resolved {
+					addCandidate(r.song, func(c *candInfo) {
+						if r.score > c.extWeight {
+							c.extSource = r.source
+							c.extWeight = r.score
+						}
+					})
+				}
+				mu.Unlock()
+			}()
 		}
 
 		wg.Wait()
@@ -416,11 +708,44 @@ func (rec *Recommendations) NextRadioWithOptions(ctx context.Context, userKey, s
 		}
 	}
 
-	// 3. Normalized BaRT-inspired scoring with version hygiene & deduplication
-	seedHasVariant := hasDerivativeVariantTag(seedSong.Name)
+	// 5. Batch-read cached TrackMeta for candidates (non-blocking) & enqueue top uncached for background AF enrichment
+	candIDs := make([]string, 0, len(candidates))
+	candSongs := make([]Song, 0, len(candidates))
+	for id, c := range candidates {
+		candIDs = append(candIDs, id)
+		candSongs = append(candSongs, c.song)
+	}
+	var candMeta map[string]TrackMeta
+	if rec.enricher != nil && len(candIDs) > 0 {
+		candMeta = rec.enricher.GetTrackMetaCached(ctx, candIDs)
+		var missing []Song
+		for _, s := range candSongs {
+			if _, hit := candMeta[s.ID]; !hit {
+				missing = append(missing, s)
+			}
+		}
+		if len(missing) > 0 {
+			rec.enricher.EnqueueCandidatesBatch(missing)
+		}
+	}
+
+	// 6. Smart variant hygiene: allow slowed/reverb/sped-up/remix/instrumental on phonk/montagem/electronic seeds
+	variantNative := isVariantNativeSeed(seedSong, stationSongs, seedMeta.Tags)
+	if !variantNative && anchor != nil && anchor.vibeNative && mode == "radio" && !offProfileJump {
+		variantNative = true
+	}
+
+	// 7. Normalized hybrid scoring with dynamic weight redistribution & vibe-clash protection
 	seenStems := make(map[string]bool)
 	if seedStem != "" {
 		seenStems[seedStem] = true
+	}
+
+	baseStation, baseTaste, baseAudio, baseCollab, baseSim, baseExt, baseExplore := 0.26, 0.24, 0.16, 0.12, 0.10, 0.06, 0.06
+	if mode == "search" {
+		baseStation, baseTaste, baseAudio, baseCollab, baseSim, baseExt, baseExplore = 0.38, 0.04, 0.22, 0.10, 0.16, 0.06, 0.04
+	} else if offProfileJump {
+		baseStation, baseTaste, baseAudio, baseCollab, baseSim, baseExt, baseExplore = 0.34, 0.07, 0.22, 0.10, 0.18, 0.06, 0.03
 	}
 
 	scored := make([]scoredCandidate, 0, len(candidates))
@@ -438,7 +763,6 @@ func (rec *Recommendations) NextRadioWithOptions(ctx context.Context, userKey, s
 			continue
 		}
 
-		// Check all credited primary/featured artists for blocks, follows & affinity (crucial for multi-credit film tracks)
 		isBlockedMulti := false
 		isFollowed := (artistID != "" && followedIDs[artistID]) || (artistLower != "" && followedNames[artistLower])
 		bestArtistAffinity := tasteMap["artist:"+artistLower]
@@ -483,18 +807,21 @@ func (rec *Recommendations) NextRadioWithOptions(ctx context.Context, userKey, s
 			}
 		}
 		normTaste := math.Tanh(rawTaste / 5.5)
-		if isFollowed && normTaste < 0.78 {
+		if isFollowed && !suppressGlobalTastePool && normTaste < 0.78 {
 			normTaste = math.Min(1.0, math.Max(normTaste, 0)+0.42)
+		} else if isFollowed && suppressGlobalTastePool && c.stationWeight > 0 {
+			// Light tie-break when a followed artist naturally appears inside the seed's neighborhood
+			normTaste = math.Min(1.0, math.Max(normTaste, 0)+0.18)
 		}
 
-		// Context similarity (same language, featured overlap, release era)
+		// Context similarity (same language, featured overlap, release era, genre tag overlap)
 		var similarity float64
 		sameLang := curLang != "" && strings.EqualFold(c.song.Language, curLang)
 		if sameLang {
 			similarity += 0.45
 		}
 		if overlapCount(seedFeatured, extractArtistSet(c.song)) > 0 {
-			similarity += 0.40
+			similarity += 0.35
 		}
 		if candYear := parseYearInt(c.song.Year); seedYear > 1950 && candYear > 1950 {
 			diff := seedYear - candYear
@@ -505,8 +832,25 @@ func (rec *Recommendations) NextRadioWithOptions(ctx context.Context, userKey, s
 				similarity += 0.15
 			}
 		}
+		cm := candMeta[c.song.ID]
+		if tagOverlap := tagOverlapRatio(seedMeta.Tags, cm.Tags); tagOverlap > 0 {
+			similarity = math.Min(1.0, similarity+0.15*tagOverlap)
+		}
+		// Extra boost when matching seed's coarse vibe bucket on unindexed tracks
+		candVibe := classifyVibeBucket(c.song, cm.Audio, cm.Tags)
+		if seedVibe != "" && candVibe == seedVibe {
+			similarity = math.Min(1.0, similarity+0.15)
+		}
 
-		// Explore / comfort diversity component (BaRT)
+		// Audio feature similarity (with graceful dynamic redistribution when missing)
+		hasAudio := refAudio != nil && cm.Audio != nil
+		audioSim := 0.0
+		if hasAudio {
+			audioSim = AudioSimilarity(*refAudio, *cm.Audio)
+		}
+		hasExt := c.extWeight > 0
+
+		// Explore / comfort diversity component
 		var exploreComfort float64
 		if c.isSimilarExplore {
 			exploreComfort += 0.85
@@ -519,30 +863,62 @@ func (rec *Recommendations) NextRadioWithOptions(ctx context.Context, userKey, s
 			exploreComfort += 0.15
 		}
 
-		// Penalties: unsolicited cover/lofi/remix clones & recently heard tracks
+		// Dynamic weight redistribution so missing ReccoBeats/LB data never penalizes regional Indian music
+		wSt, wTa, wAu, wCo, wSi, wEx, wEp := baseStation, baseTaste, baseAudio, baseCollab, baseSim, baseExt, baseExplore
+		if !hasAudio {
+			wSt += wAu * 0.55
+			wSi += wAu * 0.35
+			wCo += wAu * 0.10
+			wAu = 0
+		}
+		if !hasExt {
+			wSt += wEx * 0.65
+			wSi += wEx * 0.35
+			wEx = 0
+		}
+		wSum := wSt + wTa + wAu + wCo + wSi + wEx + wEp
+		if wSum <= 0 {
+			wSum = 1
+		}
+
+		// Penalties: smart variant hygiene, audio vibe-clash guard, keyword clash guard, recent play
 		var penalty float64
-		if !seedHasVariant && hasDerivativeVariantTag(c.song.Name) {
+		if hasSpamVariantTag(c.song.Name) {
 			penalty -= 0.55
+		} else if !variantNative && hasDerivativeVariantTag(c.song.Name) {
+			penalty -= 0.55
+		}
+		if c.extWeight > 0 && suppressGlobalTastePool && !isCompatibleExternalLang(curLang, c.song.Language) && c.stationWeight == 0 {
+			continue
+		}
+		if hasAudio && IsAudioVibeClash(*refAudio, *cm.Audio) {
+			penalty -= 0.35
+		} else if suppressGlobalTastePool && isOppositeVibeBucket(seedVibe, candVibe) {
+			penalty -= 0.25
+		}
+		if suppressGlobalTastePool && langJump && !sameLang && !hasExt && c.stationWeight < 0.30 {
+			penalty -= 0.20
 		}
 		if recentHistorySet[c.song.ID] {
 			penalty -= 0.40
 		}
 
-		wStation, wTaste, wCollab, wSim, wExplore := 0.30, 0.30, 0.16, 0.12, 0.12
-		if mode == "search" {
-			wStation, wTaste, wCollab, wSim, wExplore = 0.32, 0.28, 0.16, 0.12, 0.12
-		}
-		finalScore := (wStation * c.stationWeight) +
-			(wTaste * math.Max(0, normTaste)) +
-			(wCollab * scoreCollab) +
-			(wSim * similarity) +
-			(wExplore * exploreComfort) +
-			penalty
+		finalScore := ((wSt * c.stationWeight) +
+			(wTa * math.Max(0, normTaste)) +
+			(wAu * audioSim) +
+			(wCo * scoreCollab) +
+			(wSi * similarity) +
+			(wEx * c.extWeight) +
+			(wEp * exploreComfort)) / wSum + penalty
 		if normTaste < 0 {
-			finalScore += 0.45 * normTaste
+			negScale := 0.45
+			if suppressGlobalTastePool {
+				negScale = 0.20
+			}
+			finalScore += negScale * normTaste
 		}
 
-		reason := buildRecommendationReason(seedSong.Name, c.song.Language, isFollowed, c.isSimilarExplore, scoreCollab, normTaste, c.stationWeight, c.isTrending)
+		reason := buildRecommendationReason(seedSong.Name, c.song.Language, isFollowed, c.isSimilarExplore, scoreCollab, normTaste, c.stationWeight, c.isTrending, hasAudio && audioSim >= 0.78, c.extSource)
 		s := c.song
 		s.Reason = reason
 		scored = append(scored, scoredCandidate{song: s, score: finalScore, reason: reason})
@@ -550,7 +926,7 @@ func (rec *Recommendations) NextRadioWithOptions(ctx context.Context, userKey, s
 
 	sort.SliceStable(scored, func(i, j int) bool { return scored[i].score > scored[j].score })
 
-	// Remove duplicate normalized song stems (keeping top canonical hit) before diversity rerank
+	// Remove duplicate normalized song stems before diversity rerank
 	deduped := make([]scoredCandidate, 0, len(scored))
 	for _, sc := range scored {
 		stem := normalizeTitleStem(sc.song.Name)
@@ -565,7 +941,6 @@ func (rec *Recommendations) NextRadioWithOptions(ctx context.Context, userKey, s
 		deduped = append(deduped, sc)
 	}
 
-	// Consecutive-artist diversity cap (max 2 consecutive by same primary artist) + album spread
 	finalList := diversityRerank(deduped, limit)
 	if len(finalList) > 0 && rec.store != nil {
 		_ = rec.store.UpsertSongs(ctx, finalList)
@@ -663,7 +1038,7 @@ func (rec *Recommendations) loadProfileTasteContext(ctx context.Context, userKey
 		}
 	}
 
-	now := time.Now().UTC()
+	now := rec.now().UTC()
 	rec.liveMu.RLock()
 	if st, hasLive := rec.liveDeltas[userKey]; hasLive {
 		for k, w := range st.weights {
@@ -682,6 +1057,45 @@ func (rec *Recommendations) loadProfileTasteContext(ctx context.Context, userKey
 	}
 	rec.liveMu.RUnlock()
 	return out
+}
+
+func (rec *Recommendations) computeUserMoodBaseline(ctx context.Context, likes []Song) (string, *AudioFeatures) {
+	if len(likes) == 0 {
+		return "", nil
+	}
+	var afs []AudioFeatures
+	var metaMap map[string]TrackMeta
+	if rec.enricher != nil {
+		metaMap = rec.enricher.GetTrackMetaCached(ctx, songIDsOf(likes))
+	}
+	bucketCounts := make(map[string]int)
+	for _, s := range likes {
+		var af *AudioFeatures
+		var tags []string
+		if m, ok := metaMap[s.ID]; ok {
+			af = m.Audio
+			tags = m.Tags
+			if af != nil {
+				afs = append(afs, *af)
+			}
+		}
+		if b := classifyVibeBucket(s, af, tags); b != "" {
+			bucketCounts[b]++
+		}
+	}
+	var avgAF *AudioFeatures
+	if len(afs) >= 2 {
+		avgAF = AverageAudioFeatures(afs)
+	}
+	bestBucket := ""
+	bestN := 1 // need at least 2 tracks agreeing before treating it as a baseline vibe
+	for b, n := range bucketCounts {
+		if n > bestN {
+			bestN = n
+			bestBucket = b
+		}
+	}
+	return bestBucket, avgAF
 }
 
 // ScoreSearchSongs gently boosts original tracks aligned with user taste & language while preserving exact title hits.
@@ -716,7 +1130,6 @@ func (rec *Recommendations) ScoreSearchSongs(ctx context.Context, userKey, query
 			continue
 		}
 
-		// Preserve text-relevance anchor strongly, distinguish exact canonical titles from derivative wrappers, and layer taste tie-breaks
 		isVariant := !queryHasVariant && hasDerivativeVariantTag(s.Name)
 		relScore := 1.0 - (0.35 * float64(i) / total)
 		if qNorm != "" {
@@ -760,7 +1173,6 @@ func diversityRerank(scored []scoredCandidate, limit int) []Song {
 				return false
 			}
 		}
-		// Avoid immediate same-album back-to-back stacking unless sparse
 		if s.Album.ID != "" && len(out) >= 1 && strings.EqualFold(out[len(out)-1].Album.ID, s.Album.ID) {
 			return false
 		}
@@ -776,8 +1188,6 @@ func diversityRerank(scored []scoredCandidate, limit int) []Song {
 			continue
 		}
 		out = append(out, cand.song)
-
-		// Drain any deferred tracks whose artist/album constraint is now satisfied
 		for i := 0; i < len(skipped) && len(out) < limit; {
 			if canAppend(skipped[i]) {
 				out = append(out, skipped[i])
@@ -787,7 +1197,6 @@ func diversityRerank(scored []scoredCandidate, limit int) []Song {
 			}
 		}
 	}
-	// If strict album+artist constraint left slots unfilled, fall back to artist-only diversity before appending remainder
 	for i := 0; i < len(skipped) && len(out) < limit; {
 		artist := primaryArtistName(skipped[i])
 		okArtist := true
@@ -808,10 +1217,17 @@ func diversityRerank(scored []scoredCandidate, limit int) []Song {
 	return out
 }
 
-// BuildHomeFeed constructs the Spotify-style personalized home dashboard for userKey.
+// BuildHomeFeed constructs the personalized home dashboard for userKey.
 func (rec *Recommendations) BuildHomeFeed(ctx context.Context, userKey, displayName string) (*HomeFeed, error) {
+	return rec.BuildHomeFeedWithOptions(ctx, userKey, displayName, false)
+}
+
+// BuildHomeFeedWithOptions constructs a day-rotating, taste- & mood-aware Home feed.
+// Passing forceRefresh=true advances the user's rotation salt and rebuilds Daily Mixes immediately.
+func (rec *Recommendations) BuildHomeFeedWithOptions(ctx context.Context, userKey, displayName string, forceRefresh bool) (*HomeFeed, error) {
+	now := rec.now()
 	feed := &HomeFeed{
-		Greeting: buildTimeGreeting(displayName, time.Now()),
+		Greeting: buildTimeGreeting(displayName, now),
 	}
 
 	var onboarding *OnboardingState
@@ -835,12 +1251,25 @@ func (rec *Recommendations) BuildHomeFeed(ctx context.Context, userKey, displayN
 		if st, err := rec.store.GetAnalytics(ctx, userKey, 30); err == nil {
 			feed.Stats = st
 		}
-		// Trigger cold-start onboarding only for fresh profiles that haven't completed/skipped yet
 		feed.NeedsOnboarding = onboarding == nil &&
 			len(feed.Following) == 0 &&
 			feed.Stats.TotalPlays == 0 &&
 			len(feed.JumpBackIn) == 0
 	}
+
+	dayBucket := now.UTC().Format("2006-01-02")
+	var salt uint64
+	if userKey != "" {
+		rec.homeMu.Lock()
+		if forceRefresh {
+			rec.refreshSalts[userKey]++
+			delete(rec.homeCache, userKey)
+		}
+		salt = rec.refreshSalts[userKey]
+		rec.homeMu.Unlock()
+	}
+
+	prefLangs := preferredLanguages(onboarding, feed.Stats.TopLanguages)
 
 	var modules *BrowseModules
 	if rec.provider != nil {
@@ -849,16 +1278,18 @@ func (rec *Recommendations) BuildHomeFeed(ctx context.Context, userKey, displayN
 		}
 	}
 
+	var baseTrending []Song
 	if modules != nil {
 		if len(modules.Trending) > 0 && rec.store != nil {
 			_ = rec.store.UpsertSongs(ctx, modules.Trending)
 		}
-		feed.Trending = rec.filterAndHydrate(ctx, userKey, modules.Trending)
-		feed.Charts = modules.Charts
-		feed.Playlists = modules.Playlists
-		feed.Albums = modules.Albums
+		baseTrending = modules.Trending
+		feed.Charts = rankPlaylistsByLanguages(modules.Charts, prefLangs)
+		feed.Playlists = rankPlaylistsByLanguages(modules.Playlists, prefLangs)
+		feed.Albums = rankAlbumsByLanguages(modules.Albums, prefLangs)
 	}
 
+	feed.Trending = rec.buildPersonalizedTrending(ctx, userKey, prefLangs, baseTrending, feed.JumpBackIn, dayBucket, salt)
 	if len(feed.Trending) == 0 && rec.store != nil {
 		if tr, err := rec.store.GetTrending(ctx, "", 16); err == nil && len(tr) > 0 {
 			feed.Trending = rec.filterAndHydrate(ctx, userKey, tr)
@@ -867,177 +1298,579 @@ func (rec *Recommendations) BuildHomeFeed(ctx context.Context, userKey, displayN
 		}
 	}
 
-	feed.DailyMixes = rec.buildDailyMixes(ctx, userKey, feed, onboarding)
+	// Serve Daily Mixes from bounded short-lived per-user cache unless forceRefresh/invalidated/new day
+	if userKey != "" && !forceRefresh {
+		rec.homeMu.RLock()
+		entry, ok := rec.homeCache[userKey]
+		rec.homeMu.RUnlock()
+		if ok && entry.dayBucket == dayBucket && entry.salt == salt && now.Before(entry.expiresAt) && len(entry.mixes) > 0 {
+			feed.DailyMixes = entry.mixes
+			return feed, nil
+		}
+	}
+
+	mixes := rec.buildDailyMixes(ctx, userKey, feed, onboarding, prefLangs, dayBucket, salt)
+	feed.DailyMixes = mixes
+	if userKey != "" && len(mixes) > 0 {
+		rec.homeMu.Lock()
+		if _, exists := rec.homeCache[userKey]; !exists && len(rec.homeOrder) >= dailyMixMaxUsers {
+			evict := rec.homeOrder[0]
+			rec.homeOrder = rec.homeOrder[1:]
+			delete(rec.homeCache, evict)
+		}
+		if _, exists := rec.homeCache[userKey]; !exists {
+			rec.homeOrder = append(rec.homeOrder, userKey)
+		}
+		rec.homeCache[userKey] = dailyMixCacheEntry{
+			dayBucket: dayBucket,
+			salt:      salt,
+			mixes:     mixes,
+			expiresAt: now.Add(dailyMixCacheTTL),
+		}
+		rec.homeMu.Unlock()
+	}
 	return feed, nil
 }
 
-func (rec *Recommendations) buildDailyMixes(ctx context.Context, userKey string, feed *HomeFeed, onboarding *OnboardingState) []PersonalizedMix {
+func preferredLanguages(onboarding *OnboardingState, topLangs []StatFacet) []string {
+	var out []string
+	seen := make(map[string]bool)
+	add := func(raw string) {
+		l := strings.ToLower(strings.TrimSpace(raw))
+		if l != "" && !seen[l] {
+			seen[l] = true
+			out = append(out, l)
+		}
+	}
+	// Explicit Tune Taste / onboarding selections take top priority so re-tuning updates Home immediately.
+	if onboarding != nil && !onboarding.Skipped {
+		for _, l := range onboarding.Languages {
+			add(l)
+		}
+	}
+	for _, lf := range topLangs {
+		add(lf.Name)
+	}
+	return out
+}
+
+func (rec *Recommendations) buildPersonalizedTrending(ctx context.Context, userKey string, prefLangs []string, global []Song, jumpBackIn []Song, dayBucket string, salt uint64) []Song {
+	jumpSet := make(map[string]bool, len(jumpBackIn))
+	for _, j := range jumpBackIn {
+		if j.ID != "" {
+			jumpSet[j.ID] = true
+		}
+	}
+	prefSet := make(map[string]bool, len(prefLangs))
+	for _, l := range prefLangs {
+		prefSet[l] = true
+	}
+
+	pool := make([]Song, 0, len(global)+24)
+	seen := make(map[string]bool)
+	addSong := func(s Song) {
+		if s.ID == "" || seen[s.ID] {
+			return
+		}
+		seen[s.ID] = true
+		pool = append(pool, s)
+	}
+
+	// Pull user's preferred language trending first (DB 7d chart + provider fallback if sparse)
+	langHits := 0
+	for i, lang := range prefLangs {
+		if i >= 2 {
+			break
+		}
+		if rec.store != nil {
+			if tr, err := rec.store.GetTrending(ctx, lang, 12); err == nil {
+				for _, s := range tr {
+					addSong(s)
+					langHits++
+				}
+			}
+		}
+	}
+	if langHits < 4 && len(prefLangs) > 0 && rec.provider != nil {
+		for _, s := range global {
+			if prefSet[strings.ToLower(strings.TrimSpace(s.Language))] {
+				langHits++
+			}
+		}
+		if langHits < 4 {
+			if sr, err := rec.provider.SearchSongs(ctx, prefLangs[0]+" hits", 1, 14); err == nil && sr != nil {
+				for _, s := range sr.Results {
+					addSong(s)
+				}
+			}
+		}
+	}
+	for _, s := range global {
+		addSong(s)
+	}
+
+	filtered := rec.filterAndHydrate(ctx, userKey, pool)
+	if len(filtered) == 0 {
+		return filtered
+	}
+	// Rank preferred languages & non-recently-played tracks higher with light day-seeded rotation
+	seed := hashSeed(userKey + "|trending|" + dayBucket + "|" + strconv.FormatUint(salt, 10))
+	sort.SliceStable(filtered, func(i, j int) bool {
+		si := trendingHomeScore(filtered[i], prefLangs, jumpSet, seed)
+		sj := trendingHomeScore(filtered[j], prefLangs, jumpSet, seed)
+		return si > sj
+	})
+	if len(filtered) > 18 {
+		filtered = filtered[:18]
+	}
+	return filtered
+}
+
+func trendingHomeScore(s Song, prefLangs []string, jumpSet map[string]bool, seed uint64) float64 {
+	sc := 0.0
+	sl := strings.ToLower(strings.TrimSpace(s.Language))
+	for i, pl := range prefLangs {
+		if sl == pl {
+			sc += 2.0 - 0.35*float64(i)
+			break
+		}
+	}
+	if jumpSet[s.ID] {
+		sc -= 0.7
+	}
+	// Deterministic daily jitter within [0, 0.45] so Trending rotates cleanly every day
+	j := float64(hashSeed(s.ID+strconv.FormatUint(seed, 16))%1000) / 1000.0
+	return sc + 0.45*j
+}
+
+func rankPlaylistsByLanguages(items []PlaylistItem, prefLangs []string) []PlaylistItem {
+	if len(items) <= 1 || len(prefLangs) == 0 {
+		return items
+	}
+	out := append([]PlaylistItem(nil), items...)
+	rank := func(p PlaylistItem) int {
+		low := strings.ToLower(p.Language + " " + p.Name + " " + p.Description)
+		for i, pl := range prefLangs {
+			if strings.Contains(low, pl) {
+				return i
+			}
+		}
+		return len(prefLangs) + 1
+	}
+	sort.SliceStable(out, func(i, j int) bool { return rank(out[i]) < rank(out[j]) })
+	return out
+}
+
+func rankAlbumsByLanguages(items []Album, prefLangs []string) []Album {
+	if len(items) <= 1 || len(prefLangs) == 0 {
+		return items
+	}
+	out := append([]Album(nil), items...)
+	rank := func(a Album) int {
+		low := strings.ToLower(a.Language + " " + a.Name)
+		for i, pl := range prefLangs {
+			if strings.Contains(low, pl) {
+				return i
+			}
+		}
+		return len(prefLangs) + 1
+	}
+	sort.SliceStable(out, func(i, j int) bool { return rank(out[i]) < rank(out[j]) })
+	return out
+}
+
+type artistAnchorItem struct {
+	name string
+	id   string
+}
+
+func (rec *Recommendations) buildDailyMixes(ctx context.Context, userKey string, feed *HomeFeed, onboarding *OnboardingState, prefLangs []string, dayBucket string, salt uint64) []PersonalizedMix {
 	var mixes []PersonalizedMix
 	themes := []string{"obsidian-gold", "cyan-emerald", "amber-velvet", "violet-horizon"}
+	daySeed := hashSeed(userKey + "|" + dayBucket + "|" + strconv.FormatUint(salt, 10))
+	dayIndex := int(daySeed % 100000)
 
-	// Collect candidate personal anchor artists in priority order: Top Stats -> Followed -> Onboarded -> Jump Back In
-	var anchorArtists []string
-	var anchorArtistID string
+	// Collect candidate anchor artists prioritizing explicit Tune Taste selections first
+	// so saving new artists in Tune Taste updates Home immediately instead of being buried by old stats.
+	var anchorList []artistAnchorItem
 	seenArt := make(map[string]bool)
-	addArtistAnchor := func(name, id string) {
+	addArtist := func(name, id string) {
 		n := strings.TrimSpace(name)
 		if n == "" || seenArt[strings.ToLower(n)] {
 			return
 		}
 		seenArt[strings.ToLower(n)] = true
-		anchorArtists = append(anchorArtists, n)
-		if anchorArtistID == "" && id != "" {
-			anchorArtistID = id
-		}
+		anchorList = append(anchorList, artistAnchorItem{name: n, id: strings.TrimSpace(id)})
 	}
-	for _, a := range feed.Stats.TopArtists {
-		addArtistAnchor(a.Name, "")
+	if onboarding != nil && !onboarding.Skipped {
+		for _, ar := range onboarding.Artists {
+			addArtist(ar.Name, ar.ID)
+		}
 	}
 	for _, fl := range feed.Following {
-		addArtistAnchor(fl.ArtistName, fl.ArtistID)
+		addArtist(fl.ArtistName, fl.ArtistID)
 	}
-	if onboarding != nil {
-		for _, ar := range onboarding.Artists {
-			addArtistAnchor(ar.Name, ar.ID)
-		}
+	for _, a := range feed.Stats.TopArtists {
+		addArtist(a.Name, "")
 	}
 	if len(feed.JumpBackIn) > 0 {
-		addArtistAnchor(primaryArtistName(feed.JumpBackIn[0]), "")
+		addArtist(primaryArtistName(feed.JumpBackIn[0]), "")
 	}
 
-	// Mix 1: Primary Taste / Followed Artist + Similar Artist Radio Mix
-	if len(anchorArtists) > 0 && rec.provider != nil {
-		topArtist := anchorArtists[0]
-		if sr, err := rec.provider.SearchSongs(ctx, topArtist, 1, 15); err == nil && len(sr.Results) > 0 {
-			filtered := rec.filterAndHydrate(ctx, userKey, sr.Results)
-			if len(filtered) > 0 {
-				if rec.store != nil {
-					_ = rec.store.UpsertSongs(ctx, filtered)
-				}
-				sub := topArtist + " & similar vibes"
-				if len(anchorArtists) > 1 {
-					sub = topArtist + ", " + anchorArtists[1] + " & more"
-				}
-				mixes = append(mixes, PersonalizedMix{
-					ID:          "daily-mix-1",
-					Title:       "Daily Mix 1",
-					Subtitle:    sub,
-					Theme:       themes[0],
-					CoverImages: buildCoverCollage(filtered),
-					Songs:       filtered,
-				})
+	// Cross-mix deduplication sets so each Daily Mix feels distinct
+	usedIDs := make(map[string]bool)
+	usedStems := make(map[string]bool)
+	dedupAndCap := func(raw []Song, maxCount int, allowReused bool) []Song {
+		filtered := rec.filterAndHydrate(ctx, userKey, raw)
+		cands := make([]scoredCandidate, 0, len(filtered))
+		for _, s := range filtered {
+			if s.ID == "" {
+				continue
 			}
+			stem := normalizeTitleStem(s.Name)
+			if !allowReused && (usedIDs[s.ID] || (stem != "" && usedStems[stem])) {
+				continue
+			}
+			cands = append(cands, scoredCandidate{song: s})
+		}
+		reranked := diversityRerank(cands, maxCount)
+		if len(reranked) == 0 && allowReused {
+			fb := make([]scoredCandidate, 0, len(filtered))
+			for _, s := range filtered {
+				if s.ID != "" {
+					fb = append(fb, scoredCandidate{song: s})
+				}
+			}
+			reranked = diversityRerank(fb, maxCount)
+		}
+		for _, s := range reranked {
+			usedIDs[s.ID] = true
+			if stem := normalizeTitleStem(s.Name); stem != "" {
+				usedStems[stem] = true
+			}
+		}
+		if len(reranked) > 0 && rec.store != nil {
+			_ = rec.store.UpsertSongs(ctx, reranked)
+		}
+		return reranked
+	}
+
+	// Mix 1: Rotating Artist Spotlight (rotates across top 4 anchor artists by day/salt!)
+	if len(anchorList) > 0 && rec.provider != nil {
+		poolCap := min(len(anchorList), 4)
+		pickIdx := dayIndex % poolCap
+		// On explicit Tune Taste with salt==0 & recent update (<1h), keep anchor[0] visible immediately
+		if onboarding != nil && !onboarding.Skipped && len(onboarding.Artists) > 0 && salt == 0 && rec.now().UTC().Sub(onboarding.UpdatedAt) < time.Hour {
+			pickIdx = 0
+		}
+		chosen := anchorList[pickIdx]
+		var mix1Songs []Song
+		if sr, err := rec.provider.SearchSongs(ctx, chosen.name, 1, 18); err == nil && sr != nil {
+			mix1Songs = append(mix1Songs, sr.Results...)
+		}
+		if chosen.id != "" {
+			if ar, err := rec.provider.GetArtist(ctx, chosen.id, 0, 10, 0, "popularity", "desc"); err == nil && ar != nil {
+				mix1Songs = append(mix1Songs, ar.TopSongs...)
+			}
+		}
+		deterministicShuffle(mix1Songs, hashSeed(userKey+"|mix1|"+dayBucket+"|"+strconv.FormatUint(salt, 10)))
+		songs := dedupAndCap(mix1Songs, 12, false)
+		if len(songs) > 0 {
+			sub := chosen.name + " & similar vibes"
+			if len(anchorList) > 1 {
+				other := anchorList[(pickIdx+1)%len(anchorList)]
+				sub = chosen.name + ", " + other.name + " & more"
+			}
+			mixes = append(mixes, PersonalizedMix{
+				ID:          "daily-mix-1",
+				Title:       "Daily Mix 1",
+				Subtitle:    sub,
+				Theme:       themes[0],
+				CoverImages: buildCoverCollage(songs),
+				Songs:       songs,
+			})
 		}
 	}
 
-	// Mix 2: Top Language Heavy Rotation (listening stats OR onboarding languages)
-	topLang := ""
-	if len(feed.Stats.TopLanguages) > 0 {
-		topLang = feed.Stats.TopLanguages[0].Name
-	} else if onboarding != nil && len(onboarding.Languages) > 0 {
-		topLang = onboarding.Languages[0]
-	}
-	if topLang != "" {
+	// Mix 2: Rotating Language Heavy Rotation (prioritizes Tune Taste languages & rotates daily!)
+	if len(prefLangs) > 0 {
+		lCap := min(len(prefLangs), 3)
+		langIdx := dayIndex % lCap
+		if onboarding != nil && !onboarding.Skipped && len(onboarding.Languages) > 0 && salt == 0 && rec.now().UTC().Sub(onboarding.UpdatedAt) < time.Hour {
+			langIdx = 0
+		}
+		topLang := prefLangs[langIdx]
 		var langSongs []Song
 		if rec.store != nil {
-			langSongs, _ = rec.store.GetTrending(ctx, strings.ToLower(topLang), 15)
-		}
-		if len(langSongs) < 6 && rec.provider != nil {
-			if sr, err := rec.provider.SearchSongs(ctx, topLang+" hits", 1, 15); err == nil && len(sr.Results) > 0 {
-				langSongs = sr.Results
+			if tr, err := rec.store.GetTrending(ctx, topLang, 18); err == nil {
+				langSongs = append(langSongs, tr...)
 			}
 		}
-		filtered := rec.filterAndHydrate(ctx, userKey, langSongs)
-		if len(filtered) > 0 {
-			if rec.store != nil {
-				_ = rec.store.UpsertSongs(ctx, filtered)
+		if len(langSongs) < 10 && rec.provider != nil {
+			page := 1
+			if salt > 0 || (dayIndex%2 == 1) {
+				page = 1 + (int(hashSeed(topLang+dayBucket+strconv.FormatUint(salt, 10))) % 2)
 			}
+			if sr, err := rec.provider.SearchSongs(ctx, topLang+" hits", page, 18); err == nil && sr != nil {
+				langSongs = append(langSongs, sr.Results...)
+			}
+		}
+		deterministicShuffle(langSongs, hashSeed(userKey+"|mix2|"+topLang+"|"+dayBucket+"|"+strconv.FormatUint(salt, 10)))
+		songs := dedupAndCap(langSongs, 12, false)
+		if len(songs) > 0 {
 			mixes = append(mixes, PersonalizedMix{
 				ID:          "daily-mix-2",
 				Title:       "Daily Mix 2",
 				Subtitle:    strings.Title(strings.ToLower(topLang)) + " heavy rotation",
 				Theme:       themes[1],
-				CoverImages: buildCoverCollage(filtered),
-				Songs:       filtered,
+				CoverImages: buildCoverCollage(songs),
+				Songs:       songs,
 			})
 		}
 	}
 
-	// Mix 3: On Repeat (Liked favorites OR Secondary Artist + Similar Artists Discover Mix)
-	addedMix3 := false
+	// Mix 3: Dynamic Vibe / Energy Cluster Mix (responds to phonk/Montagem/party vs chill/melody listening!)
 	if rec.store != nil && userKey != "" {
-		if likes, err := rec.store.ListLikes(ctx, userKey, 20); err == nil && len(likes) >= 2 {
-			filtered := rec.filterAndHydrate(ctx, userKey, likes)
-			if len(filtered) > 0 {
-				addedMix3 = true
+		likes, _ := rec.store.ListLikes(ctx, userKey, 35)
+		hist, _ := rec.store.GetHistory(ctx, userKey, 20)
+		anchor := rec.snapshotAnchor(userKey)
+		vibeSongs, vibeTitle, vibeSub := rec.buildVibeClusterMix(ctx, likes, hist, anchor, dayBucket, salt, userKey)
+		if len(vibeSongs) > 0 {
+			deterministicShuffle(vibeSongs, hashSeed(userKey+"|mix3|"+vibeTitle+"|"+dayBucket+"|"+strconv.FormatUint(salt, 10)))
+			songs := dedupAndCap(vibeSongs, 12, false)
+			if len(songs) > 0 {
 				mixes = append(mixes, PersonalizedMix{
-					ID:          "daily-mix-3",
-					Title:       "On Repeat",
-					Subtitle:    "Your liked favorites & deep cuts",
+					ID:          "daily-mix-vibe",
+					Title:       vibeTitle,
+					Subtitle:    vibeSub,
 					Theme:       themes[2],
-					CoverImages: buildCoverCollage(filtered),
-					Songs:       filtered,
-				})
-			}
-		}
-	}
-	if !addedMix3 && len(anchorArtists) > 1 && rec.provider != nil {
-		if sr, err := rec.provider.SearchSongs(ctx, anchorArtists[1], 1, 15); err == nil && len(sr.Results) > 0 {
-			filtered := rec.filterAndHydrate(ctx, userKey, sr.Results)
-			if len(filtered) > 0 {
-				mixes = append(mixes, PersonalizedMix{
-					ID:          "daily-mix-3",
-					Title:       "Daily Mix 3",
-					Subtitle:    anchorArtists[1] + " & inspired picks",
-					Theme:       themes[2],
-					CoverImages: buildCoverCollage(filtered),
-					Songs:       filtered,
+					CoverImages: buildCoverCollage(songs),
+					Songs:       songs,
 				})
 			}
 		}
 	}
 
-	// Mix 4 (Discovery Mix): Similar Artist Discovery if anchorArtistID available, else Trending Now
-	var discoverSongs []Song
-	discoverSub := "Fresh trending tracks & editorial picks"
-	if anchorArtistID != "" && rec.provider != nil {
-		if ar, err := rec.provider.GetArtist(ctx, anchorArtistID, 0, 5, 0, "popularity", "desc"); err == nil && ar != nil && len(ar.SimilarArtists) > 0 {
-			for i, sim := range ar.SimilarArtists {
-				if i >= 3 || sim.ID == "" {
-					break
+	// Mix 4: On Repeat & Rediscover (rotates liked tracks instead of identical newest-20 forever)
+	if rec.store != nil && userKey != "" {
+		if likes, err := rec.store.ListLikes(ctx, userKey, 40); err == nil && len(likes) >= 2 {
+			pool := append([]Song(nil), likes...)
+			deterministicShuffle(pool, hashSeed(userKey+"|repeat|"+dayBucket+"|"+strconv.FormatUint(salt, 10)))
+			songs := dedupAndCap(pool, 12, false)
+			if len(songs) > 0 {
+				sub := "Rotated favorites & deep cuts"
+				if (dayIndex+int(salt))%2 == 1 {
+					sub = "Fresh shuffle from your likes"
 				}
-				if sAr, sErr := rec.provider.GetArtist(ctx, sim.ID, 0, 5, 0, "popularity", "desc"); sErr == nil && sAr != nil {
-					discoverSongs = append(discoverSongs, sAr.TopSongs...)
-				}
-			}
-			if len(discoverSongs) > 0 {
-				discoverSub = "Artists similar to " + anchorArtists[0]
+				mixes = append(mixes, PersonalizedMix{
+					ID:          "daily-mix-3",
+					Title:       "On Repeat",
+					Subtitle:    sub,
+					Theme:       themes[0],
+					CoverImages: buildCoverCollage(songs),
+					Songs:       songs,
+				})
 			}
 		}
 	}
+
+	// Mix 5: Aurora Discovery (rotates seed artist across anchors + merges JioSaavn SimilarArtists & cached ListenBrainz similar artists!)
+	var discoverSongs []Song
+	discoverSub := "Fresh trending tracks & editorial picks"
+	if len(anchorList) > 0 && rec.provider != nil {
+		seedIdx := (dayIndex + 1) % len(anchorList)
+		if len(anchorList) == 1 {
+			seedIdx = 0
+		}
+		seedArt := anchorList[seedIdx]
+		if seedArt.id != "" {
+			if ar, err := rec.provider.GetArtist(ctx, seedArt.id, 0, 5, 0, "popularity", "desc"); err == nil && ar != nil && len(ar.SimilarArtists) > 0 {
+				sims := append([]ArtistRef(nil), ar.SimilarArtists...)
+				deterministicShuffle(sims, hashSeed(userKey+"|disc|"+dayBucket+"|"+strconv.FormatUint(salt, 10)))
+				for i, sim := range sims {
+					if i >= 3 || sim.ID == "" {
+						break
+					}
+					if sAr, sErr := rec.provider.GetArtist(ctx, sim.ID, 0, 5, 0, "popularity", "desc"); sErr == nil && sAr != nil {
+						discoverSongs = append(discoverSongs, sAr.TopSongs...)
+					}
+				}
+			}
+		}
+		// Merge cached ListenBrainz Labs similar artists (non-blocking cache lookup)
+		if rec.enricher != nil {
+			lbSims := rec.enricher.GetCachedSimilarArtists(ctx, seedArt.name, "")
+			for i, lba := range lbSims {
+				if i >= 2 || lba.Artist == "" {
+					break
+				}
+				if sr, err := rec.provider.SearchSongs(ctx, lba.Artist, 1, 5); err == nil && sr != nil {
+					discoverSongs = append(discoverSongs, sr.Results...)
+				}
+			}
+		}
+		if len(discoverSongs) > 0 {
+			discoverSub = "Artists similar to " + seedArt.name
+		}
+	}
 	if len(discoverSongs) > 0 {
-		filtered := rec.filterAndHydrate(ctx, userKey, discoverSongs)
-		if len(filtered) > 0 {
+		deterministicShuffle(discoverSongs, hashSeed(userKey+"|disc-songs|"+dayBucket+"|"+strconv.FormatUint(salt, 10)))
+		songs := dedupAndCap(discoverSongs, 12, false)
+		if len(songs) > 0 {
 			mixes = append(mixes, PersonalizedMix{
 				ID:          "daily-mix-discover",
 				Title:       "Aurora Discovery",
 				Subtitle:    discoverSub,
 				Theme:       themes[3],
-				CoverImages: buildCoverCollage(filtered),
-				Songs:       filtered,
+				CoverImages: buildCoverCollage(songs),
+				Songs:       songs,
 			})
 		}
 	} else if len(feed.Trending) > 0 {
-		mixes = append(mixes, PersonalizedMix{
-			ID:          "daily-mix-discover",
-			Title:       "Aurora Discovery",
-			Subtitle:    discoverSub,
-			Theme:       themes[3],
-			CoverImages: buildCoverCollage(feed.Trending),
-			Songs:       feed.Trending,
-		})
+		pool := append([]Song(nil), feed.Trending...)
+		deterministicShuffle(pool, hashSeed(userKey+"|disc-fb|"+dayBucket+"|"+strconv.FormatUint(salt, 10)))
+		songs := dedupAndCap(pool, 12, true)
+		if len(songs) > 0 {
+			mixes = append(mixes, PersonalizedMix{
+				ID:          "daily-mix-discover",
+				Title:       "Aurora Discovery",
+				Subtitle:    discoverSub,
+				Theme:       themes[3],
+				CoverImages: buildCoverCollage(songs),
+				Songs:       songs,
+			})
+		}
+	}
+
+	// Mix 6: Secondary-language Fresh Cuts (when listener has >= 2 preferred languages)
+	if len(prefLangs) >= 2 && rec.provider != nil {
+		secLang := prefLangs[(dayIndex+1)%len(prefLangs)]
+		if secLang != "" {
+			var secSongs []Song
+			if rec.store != nil {
+				if tr, err := rec.store.GetTrending(ctx, secLang, 14); err == nil {
+					secSongs = append(secSongs, tr...)
+				}
+			}
+			if len(secSongs) < 6 {
+				if sr, err := rec.provider.SearchSongs(ctx, secLang+" latest", 1, 14); err == nil && sr != nil {
+					secSongs = append(secSongs, sr.Results...)
+				}
+			}
+			deterministicShuffle(secSongs, hashSeed(userKey+"|mix6|"+secLang+"|"+dayBucket+"|"+strconv.FormatUint(salt, 10)))
+			songs := dedupAndCap(secSongs, 10, false)
+			if len(songs) > 0 {
+				mixes = append(mixes, PersonalizedMix{
+					ID:          "daily-mix-fresh",
+					Title:       "Fresh Cuts",
+					Subtitle:    strings.Title(strings.ToLower(secLang)) + " picks for today",
+					Theme:       themes[1],
+					CoverImages: buildCoverCollage(songs),
+					Songs:       songs,
+				})
+			}
+		}
 	}
 	return mixes
+}
+
+func (rec *Recommendations) buildVibeClusterMix(ctx context.Context, likes, hist []Song, anchor *sessionAnchor, _ string, _ uint64, _ string) ([]Song, string, string) {
+	all := make([]Song, 0, len(likes)+len(hist))
+	seen := make(map[string]bool)
+	for _, s := range append(append([]Song(nil), hist...), likes...) {
+		if s.ID != "" && !seen[s.ID] {
+			seen[s.ID] = true
+			all = append(all, s)
+		}
+	}
+	if len(all) == 0 {
+		return nil, "", ""
+	}
+	var metaMap map[string]TrackMeta
+	if rec.enricher != nil {
+		metaMap = rec.enricher.GetTrackMetaCached(ctx, songIDsOf(all))
+	}
+
+	var highEnergy, calmMelody []Song
+	hasPhonk := false
+	for _, s := range all {
+		var af *AudioFeatures
+		var tags []string
+		if m, ok := metaMap[s.ID]; ok {
+			af = m.Audio
+			tags = m.Tags
+		}
+		if isVariantNativeText(s.Name, primaryArtistName(s), s.Album.Name, tags) {
+			hasPhonk = true
+		}
+		switch classifyVibeBucket(s, af, tags) {
+		case "high_energy":
+			highEnergy = append(highEnergy, s)
+		case "calm_melody":
+			calmMelody = append(calmMelody, s)
+		}
+	}
+
+	targetBucket := ""
+	if anchor != nil && anchor.vibeBucket != "" {
+		targetBucket = anchor.vibeBucket
+	} else if len(highEnergy) >= len(calmMelody) && len(highEnergy) > 0 {
+		targetBucket = "high_energy"
+	} else if len(calmMelody) > 0 {
+		targetBucket = "calm_melody"
+	}
+	if targetBucket == "" {
+		return nil, "", ""
+	}
+
+	var seedPool []Song
+	title, sub := "Chill & Late Night", "Soft melodies & acoustic cuts"
+	if targetBucket == "high_energy" {
+		seedPool = highEnergy
+		if hasPhonk {
+			title, sub = "Phonk & High-Energy", "Montagem, drift & heavy bass"
+		} else {
+			title, sub = "Party & High-Energy", "Upbeat anthems & peak tempo"
+		}
+	} else {
+		seedPool = calmMelody
+	}
+
+	// Expand with cached ReccoBeats neighbors or JioSaavn suggestions for the top track in this mood cluster
+	if len(seedPool) > 0 {
+		top := seedPool[0]
+		if rec.enricher != nil {
+			if m, ok := metaMap[top.ID]; ok {
+				ext := rec.enricher.GetCachedNeighborsForSong(ctx, top, m)
+				if len(ext) > 0 && rec.provider != nil {
+					resolved := rec.enricher.ResolveExternalToPlayable(ctx, m, ext, top, 6)
+					for _, r := range resolved {
+						seedPool = append(seedPool, r.song)
+					}
+				}
+			}
+		}
+		if len(seedPool) < 8 && rec.provider != nil {
+			if st, err := rec.provider.GetSongSuggestions(ctx, top.ID, 12); err == nil {
+				seedPool = append(seedPool, st...)
+			}
+		}
+	}
+	return seedPool, title, sub
+}
+
+func hashSeed(s string) uint64 {
+	h := fnv.New64a()
+	_, _ = h.Write([]byte(s))
+	return h.Sum64()
+}
+
+func deterministicShuffle[T any](slice []T, seed uint64) {
+	if len(slice) <= 1 {
+		return
+	}
+	r := rand.New(rand.NewPCG(seed, seed^0x9e3779b97f4a7c15))
+	r.Shuffle(len(slice), func(i, j int) { slice[i], slice[j] = slice[j], slice[i] })
 }
 
 var onboardingLanguagePresets = map[string][]string{
@@ -1051,8 +1884,7 @@ var onboardingLanguagePresets = map[string][]string{
 	"korean":    {"BTS", "BLACKPINK", "NewJeans", "Stray Kids", "SEVENTEEN", "IU"},
 }
 
-// BuildOnboardingCatalog returns multi-language starter artists plus dynamic Spotify-style
-// Similar-Artist expansions for artists already selected in seedArtistIDs.
+// BuildOnboardingCatalog returns multi-language starter artists plus dynamic Similar-Artist expansions.
 func (rec *Recommendations) BuildOnboardingCatalog(ctx context.Context, langs []string, query string, seedArtistIDs []string) []OnboardingArtistOption {
 	if rec == nil || rec.provider == nil {
 		return nil
@@ -1067,7 +1899,6 @@ func (rec *Recommendations) BuildOnboardingCatalog(ctx context.Context, langs []
 		out = append(out, opt)
 	}
 
-	// 1. Live free-text search when user types in onboarding artist search
 	if q := strings.TrimSpace(query); q != "" {
 		if sr, err := rec.provider.SearchArtists(ctx, q, 1, 16); err == nil && sr != nil {
 			for _, ar := range sr.Results {
@@ -1081,7 +1912,6 @@ func (rec *Recommendations) BuildOnboardingCatalog(ctx context.Context, langs []
 		}
 	}
 
-	// 2. Dynamic Spotify-style Similar-Artist suggestions for selected artists
 	if len(seedArtistIDs) > 0 {
 		sCtx, cancel := context.WithTimeout(ctx, 1600*time.Millisecond)
 		var wg sync.WaitGroup
@@ -1113,7 +1943,6 @@ func (rec *Recommendations) BuildOnboardingCatalog(ctx context.Context, langs []
 		cancel()
 	}
 
-	// 3. Popular language seed artists (cached in memory across requests so modal opens cleanly)
 	if len(langs) == 0 {
 		langs = []string{"hindi", "malayalam", "tamil", "english"}
 	}
@@ -1124,8 +1953,7 @@ func (rec *Recommendations) BuildOnboardingCatalog(ctx context.Context, langs []
 	var toResolve []seedReq
 	for _, rawLang := range langs {
 		ll := strings.ToLower(strings.TrimSpace(rawLang))
-		names := onboardingLanguagePresets[ll]
-		for _, n := range names {
+		for _, n := range onboardingLanguagePresets[ll] {
 			toResolve = append(toResolve, seedReq{lang: ll, name: n})
 		}
 	}
@@ -1287,9 +2115,18 @@ func (rec *Recommendations) hydrateLikedStatus(ctx context.Context, userKey stri
 	return songs
 }
 
-func buildRecommendationReason(seedName, lang string, isFollowed, isExplore bool, scoreCollab, normTaste, stationWeight float64, isTrending bool) string {
+func buildRecommendationReason(seedName, lang string, isFollowed, isExplore bool, scoreCollab, normTaste, stationWeight float64, isTrending, matchesVibe bool, extSource string) string {
 	if isFollowed {
 		return "Followed artist"
+	}
+	if matchesVibe {
+		return "Matches the vibe"
+	}
+	if extSource == "lb_rec" || extSource == "lb_artist" {
+		return "Fans on ListenBrainz also played"
+	}
+	if extSource == "reccobeats" && stationWeight < 0.3 {
+		return "Similar scene"
 	}
 	if scoreCollab >= 0.45 && scoreCollab >= normTaste {
 		return "Fans also played"
@@ -1313,6 +2150,11 @@ func buildRecommendationReason(seedName, lang string, isFollowed, isExplore bool
 	return "Recommended for you"
 }
 
+func hasSpamVariantTag(title string) bool {
+	low := " " + strings.ToLower(strings.TrimSpace(title)) + " "
+	return strings.Contains(low, "ringtone") || strings.Contains(low, "karaoke")
+}
+
 func hasDerivativeVariantTag(title string) bool {
 	low := " " + strings.ToLower(strings.TrimSpace(title)) + " "
 	for _, tok := range []string{
@@ -1325,6 +2167,122 @@ func hasDerivativeVariantTag(title string) bool {
 		}
 	}
 	return false
+}
+
+func isVariantNativeText(title, artist, album string, tags []string) bool {
+	combined := " " + strings.ToLower(title+" "+artist+" "+album+" "+strings.Join(tags, " ")) + " "
+	for _, tok := range []string{
+		"montagem", "phonk", "funk", "drift", "krush", "jumpstyle", "hardstyle",
+		"brazil", "brasileiro", "carioca", "slowed", "reverb", "sped up", "remix",
+		"lofi", "lo-fi", "8d", "dj ", "electronic", "edm", "techno", "house", "trap",
+	} {
+		if strings.Contains(combined, tok) {
+			return true
+		}
+	}
+	return false
+}
+
+func isVariantNativeSeed(seed Song, stationSongs []Song, tags []string) bool {
+	if isVariantNativeText(seed.Name, primaryArtistName(seed), seed.Album.Name, tags) {
+		return true
+	}
+	if len(stationSongs) >= 3 {
+		var tagged int
+		for _, s := range stationSongs {
+			if hasDerivativeVariantTag(s.Name) || isVariantNativeText(s.Name, primaryArtistName(s), s.Album.Name, nil) {
+				tagged++
+			}
+		}
+		if float64(tagged)/float64(len(stationSongs)) >= 0.30 {
+			return true
+		}
+	}
+	return false
+}
+
+func classifyVibeBucket(song Song, af *AudioFeatures, tags []string) string {
+	if af != nil {
+		if af.Energy >= 0.72 || (af.Energy >= 0.62 && af.Tempo >= 122) {
+			return "high_energy"
+		}
+		if af.Energy <= 0.45 && af.Acousticness >= 0.35 {
+			return "calm_melody"
+		}
+		if af.Energy <= 0.48 && af.Tempo > 0 && af.Tempo <= 98 {
+			return "calm_melody"
+		}
+	}
+	low := " " + strings.ToLower(song.Name+" "+primaryArtistName(song)+" "+song.Album.Name+" "+strings.Join(tags, " ")) + " "
+	for _, tok := range []string{
+		"montagem", "phonk", "drift", "funk", "party", "mass", "club", "gym",
+		"workout", "kuthu", "item", "rap", "drill", "trap", "bass", "hardstyle",
+		"jumpstyle", "banger", "dance", "dj ", "edm", "techno", "rave",
+	} {
+		if strings.Contains(low, tok) {
+			return "high_energy"
+		}
+	}
+	for _, tok := range []string{
+		"sad", "ballad", "acoustic", "lofi", "lo-fi", "melody", "ghazal",
+		"sleep", "chill", "unplugged", "ambient", "classical", "lullaby",
+		"soothing", "romantic", "piano", "flute", "devotional",
+	} {
+		if strings.Contains(low, tok) {
+			return "calm_melody"
+		}
+	}
+	return ""
+}
+
+func isOppositeVibeBucket(a, b string) bool {
+	return (a == "high_energy" && b == "calm_melody") || (a == "calm_melody" && b == "high_energy")
+}
+
+func tagOverlapRatio(a, b []string) float64 {
+	if len(a) == 0 || len(b) == 0 {
+		return 0
+	}
+	setA := make(map[string]bool, len(a))
+	for _, t := range a {
+		if tt := strings.ToLower(strings.TrimSpace(t)); tt != "" {
+			setA[tt] = true
+		}
+	}
+	hits := 0
+	seen := make(map[string]bool, len(b))
+	for _, t := range b {
+		tt := strings.ToLower(strings.TrimSpace(t))
+		if tt != "" && setA[tt] && !seen[tt] {
+			seen[tt] = true
+			hits++
+		}
+	}
+	if hits == 0 {
+		return 0
+	}
+	denom := min(len(setA), len(b))
+	if denom <= 0 {
+		return 0
+	}
+	return math.Min(1.0, float64(hits)/float64(denom))
+}
+
+func mergeUniqueTags(existing, add []string, maxLen int) []string {
+	seen := make(map[string]bool, len(existing)+len(add))
+	out := make([]string, 0, min(len(existing)+len(add), maxLen))
+	for _, t := range append(append([]string(nil), existing...), add...) {
+		tt := strings.ToLower(strings.TrimSpace(t))
+		if tt == "" || seen[tt] {
+			continue
+		}
+		seen[tt] = true
+		out = append(out, tt)
+		if len(out) >= maxLen {
+			break
+		}
+	}
+	return out
 }
 
 func normalizeTitleStem(title string) string {

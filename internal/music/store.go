@@ -61,8 +61,14 @@ type Store interface {
 	ListRecentTasteEvents(ctx context.Context, since time.Time) ([]db.MusicTasteEventRow, error)
 	UpsertUserTastes(ctx context.Context, rows []db.MusicTasteRecord) error
 	ReplaceUserTastes(ctx context.Context, cutoff time.Time, rows []db.MusicTasteRecord) error
+	DeleteUserTasteEntity(ctx context.Context, userKey, entityType, entityValue string) error
 	RefreshTrending(ctx context.Context, since time.Time, perLangLimit int) error
 	PruneOldData(ctx context.Context, eventBefore, historyBefore time.Time) error
+
+	GetTrackMetaBatch(ctx context.Context, songIDs []string) (map[string]db.MusicTrackMetaRecord, error)
+	UpsertTrackMeta(ctx context.Context, rec db.MusicTrackMetaRecord) error
+	GetExternalNeighbors(ctx context.Context, source, entityType, entityKey string) (db.MusicExternalNeighborRecord, bool, error)
+	UpsertExternalNeighbors(ctx context.Context, rec db.MusicExternalNeighborRecord) error
 }
 
 func decodeSongRecord(rec db.MusicSongCacheRecord) (Song, bool) {

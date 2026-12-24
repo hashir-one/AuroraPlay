@@ -444,10 +444,30 @@ func (p *PGStore) ReplaceUserTastes(ctx context.Context, cutoff time.Time, rows 
 	return p.db.ReplaceUserMusicTastes(ctx, cutoff, rows)
 }
 
+func (p *PGStore) DeleteUserTasteEntity(ctx context.Context, userKey, entityType, entityValue string) error {
+	return p.db.DeleteMusicUserTasteEntity(ctx, userKey, entityType, entityValue)
+}
+
 func (p *PGStore) RefreshTrending(ctx context.Context, since time.Time, perLangLimit int) error {
 	return p.db.RefreshMusicTrending(ctx, since, perLangLimit)
 }
 
 func (p *PGStore) PruneOldData(ctx context.Context, eventBefore, historyBefore time.Time) error {
 	return p.db.PruneOldMusicData(ctx, eventBefore, historyBefore)
+}
+
+func (p *PGStore) GetTrackMetaBatch(ctx context.Context, songIDs []string) (map[string]db.MusicTrackMetaRecord, error) {
+	return p.db.GetMusicTrackMetaBatch(ctx, songIDs)
+}
+
+func (p *PGStore) UpsertTrackMeta(ctx context.Context, rec db.MusicTrackMetaRecord) error {
+	return p.db.UpsertMusicTrackMeta(ctx, rec)
+}
+
+func (p *PGStore) GetExternalNeighbors(ctx context.Context, source, entityType, entityKey string) (db.MusicExternalNeighborRecord, bool, error) {
+	return p.db.GetMusicExternalNeighbors(ctx, source, entityType, entityKey)
+}
+
+func (p *PGStore) UpsertExternalNeighbors(ctx context.Context, rec db.MusicExternalNeighborRecord) error {
+	return p.db.UpsertMusicExternalNeighbors(ctx, rec)
 }
