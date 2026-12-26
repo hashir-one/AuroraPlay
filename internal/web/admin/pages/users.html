@@ -93,4 +93,25 @@
       </div>
     </div>
   </div>
+
+  <!-- Personal Channel Bridge Kill-Switch & Quota Overview -->
+  <div class="cp-surface-flush" style="margin-top:14px;">
+    <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;padding:12px 16px;border-bottom:1px solid var(--border);">
+      <div>
+        <div style="font-size:13px;font-weight:600;">Personal Channels (P2P Bot Bridge)</div>
+        <div class="muted" style="font-size:11px;">Bot tokens never touch the server. Toggle Sync to quarantine vice-versa global catalog uploads per user.</div>
+      </div>
+      <span class="mono muted" id="pcSummaryLabel" style="font-size:11px;">0 linked</span>
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr><th>User</th><th>Channel</th><th>Mapped Files</th><th>Quota (hr / day)</th><th>Sync Status</th><th>Action</th></tr>
+        </thead>
+        <tbody id="pcTableBody">
+          <tr><td colspan="6" style="color:var(--muted);">No linked personal channels yet.</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
 </section>

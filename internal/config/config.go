@@ -131,6 +131,12 @@ type Config struct {
 	KeepAliveIncludeWorkers    bool
 	KeepAliveURLs              []string
 
+	// Personal Channel Bridge (optional dedicated forwarding bot + quotas + vice-versa sync)
+	BridgeBotToken             string
+	PersonalForwardPerHour     int
+	PersonalForwardPerDay      int
+	PersonalChannelSyncEnabled bool
+
 	// Outbound SMTP / Gmail App Password alerting (password sealed with AES-256-GCM in SMTPPasswordEnc)
 	SMTPEnabled       bool
 	SMTPPreset        string
@@ -284,6 +290,10 @@ func Load(envFile string) (*Config, error) {
 		MusicMBUserAgent:           getEnvDefault("MUSIC_MB_USER_AGENT", "AuroraPlay/2.4.0 (https://play.hxdev.in)"),
 		MusicLBRecordingAlgo:       strings.TrimSpace(os.Getenv("MUSIC_LB_REC_ALGO")),
 		MusicLBArtistAlgo:          strings.TrimSpace(os.Getenv("MUSIC_LB_ARTIST_ALGO")),
+		BridgeBotToken:             strings.TrimSpace(os.Getenv("BRIDGE_BOT_TOKEN")),
+		PersonalForwardPerHour:     clampInt(getEnvInt("PERSONAL_FORWARD_PER_HOUR", 30), 1, 1000),
+		PersonalForwardPerDay:      clampInt(getEnvInt("PERSONAL_FORWARD_PER_DAY", 150), 1, 5000),
+		PersonalChannelSyncEnabled: getEnvBool("PERSONAL_CHANNEL_SYNC_ENABLED", true),
 	}
 	cfg.KeepAliveEnabled = getEnvBool("KEEPALIVE_ENABLED", !strings.EqualFold(cfg.BotMode, "worker"))
 

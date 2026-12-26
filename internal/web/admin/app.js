@@ -4503,12 +4503,14 @@
 
   async function loadLiveUsersPage() {
     try {
-      const [luRes, usersRes] = await Promise.all([
+      const [luRes, usersRes, pcRes] = await Promise.all([
         api(`${ADMIN_BASE}/api/live-users`),
         isWorkerMode() ? Promise.resolve({ users: [] }) : api(`${ADMIN_BASE}/api/app-users`).catch(() => ({ users: [] })),
+        isWorkerMode() ? Promise.resolve({ channels: [] }) : api(`${ADMIN_BASE}/api/personal/channels`).catch(() => ({ channels: [] })),
       ]);
       cpLastLiveUsers = luRes.live_users || cpLastLiveUsers;
       cpLastAppUsers = usersRes.users || [];
+      renderPersonalChannelsTable(pcRes);
       const rooms = Number(luRes.party_active_rooms || 0);
       if ($('luPartyRoomsSub')) $('luPartyRoomsSub').textContent = `${rooms} ${rooms === 1 ? 'room' : 'rooms'} live`;
       if ($('luEgressLabel')) $('luEgressLabel').textContent = `${(Number(luRes.bandwidth_live_bps || 0) / 1048576).toFixed(2)} MiB/s total egress`;
@@ -4629,6 +4631,68 @@
         sb.appendChild(tr);
       });
     }
+  }
+
+  function renderPersonalChannelsTable(pcRes) {
+    const tbody = $('pcTableBody');
+    const lbl = $('pcSummaryLabel');
+    if (!tbody) return;
+    const channels = (pcRes && pcRes.channels) || [];
+    const hrLim = Number((pcRes && pcRes.quota_hour_limit) || 30);
+    const dayLim = Number((pcRes && pcRes.quota_day_limit) || 150);
+    if (lbl) lbl.textContent = `${channels.length} linked`;
+    tbody.innerHTML = '';
+    if (!channels.length) {
+      tbody.innerHTML = '<tr><td colspan="6" style="color:var(--muted);">No linked personal channels yet.</td></tr>';
+      return;
+    }
+    channels.forEach((ch) => {
+      const tr = document.createElement('tr');
+      const syncPaused = Boolean(ch.sync_disabled_by_admin);
+      const badgeCls = syncPaused ? 'badge-warn' : 'badge-ok';
+      const badgeTxt = syncPaused ? 'Quarantined' : (ch.sync_enabled ? 'Syncing' : 'Paused');
+      [
+        ch.user_key || '-',
+        `${ch.channel_title || 'Private Channel'} (${ch.channel_id || 0})`,
+        String(ch.mapped_count || 0),
+        `${ch.forwards_hour_count || 0}/${hrLim} · ${ch.forwards_day_count || 0}/${dayLim}`,
+      ].forEach((val, idx) => {
+        const td = document.createElement('td');
+        if (idx >= 2) td.className = 'mono';
+        td.textContent = val;
+        tr.appendChild(td);
+      });
+      const stTd = document.createElement('td');
+      const badge = document.createElement('span');
+      badge.className = `badge ${badgeCls}`;
+      badge.textContent = badgeTxt;
+      if (ch.quarantine_reason) badge.title = ch.quarantine_reason;
+      stTd.appendChild(badge);
+      tr.appendChild(stTd);
+
+      const actTd = document.createElement('td');
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = syncPaused ? 'btn btn-sm btn-ok' : 'btn btn-sm btn-warn';
+      btn.textContent = syncPaused ? 'Enable Sync' : 'Pause Sync';
+      btn.addEventListener('click', async () => {
+        const nextDisabled = !syncPaused;
+        const reason = nextDisabled ? (window.prompt('Optional quarantine reason:', ch.quarantine_reason || '') || '') : '';
+        try {
+          await api(`${ADMIN_BASE}/api/personal/channels/${encodeURIComponent(ch.user_key)}/sync`, {
+            method: 'POST',
+            body: JSON.stringify({ disabled: nextDisabled, reason }),
+          });
+          showToast(`${ch.user_key}: sync ${nextDisabled ? 'quarantined' : 'enabled'}`);
+          loadLiveUsersPage();
+        } catch (err) {
+          showToast(err.message);
+        }
+      });
+      actTd.appendChild(btn);
+      tr.appendChild(actTd);
+      tbody.appendChild(tr);
+    });
   }
 
   async function loadMailPage() {

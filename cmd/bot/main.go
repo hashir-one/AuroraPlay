@@ -276,6 +276,7 @@ func runServer(envPath string) error {
 	var catSvc *catalog.Service
 	var iptvSvc *iptv.Service
 	var musicSched *music.Scheduler
+	var bridgeClient *tginternal.BridgeClient
 	if cfg.IsWorkerMode() {
 		log.Info("Starting in HTTP worker-only mode (Telegram command polling disabled; sharing SECRET_KEY and LOG_CHANNEL)")
 	} else {
@@ -300,6 +301,10 @@ func runServer(envPath string) error {
 			httpSrv.AttachAppDB(pgStore)
 			catSvc = catalog.NewService(cfg, log, pgStore, pool, resolver)
 			catSvc.AttachDispatcher(dispatcher)
+			bridgeClient = tginternal.NewBridgeClient(cfg, log, pool)
+			catSvc.AttachPersonalBridge(pgStore, bridgeClient)
+			catSvc.RefreshPersonalSources(ctx)
+			httpSrv.AttachPersonalBridge(pgStore, bridgeClient, catSvc)
 			h.AttachCatalog(catSvc)
 			httpSrv.AttachCatalog(catSvc)
 			iptvSvc = iptv.NewService(cfg, log, pgStore)
@@ -337,6 +342,12 @@ func runServer(envPath string) error {
 		_ = st.Flush(shutdownCtx)
 		cancel()
 		return fmt.Errorf("start telegram pool: %w", err)
+	}
+	if bridgeClient != nil && bridgeClient.UsingDedicatedBot() {
+		if bErr := bridgeClient.Start(ctx); bErr != nil {
+			log.Warn("Dedicated BRIDGE_BOT_TOKEN failed to start (personal bridge disabled until fixed)", zap.Error(bErr))
+		}
+		defer bridgeClient.Stop()
 	}
 
 	if cfg.IsWorkerMode() && cfg.IsBotPoolEnabled() && cfg.GetMainBaseURL() != "" {

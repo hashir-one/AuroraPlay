@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"go.uber.org/zap"
+	"golang.org/x/sync/singleflight"
 
 	"tg-dirl/internal/bot"
 	"tg-dirl/internal/config"
@@ -148,8 +149,12 @@ type Server struct {
 	catalogCache *etagCacheBucket
 	liveCache    *etagCacheBucket
 	party        *partyHub
-	handoff      *handoffHub
-	bytesServed  atomic.Int64
+	handoff          *handoffHub
+	personalStore    PersonalChannelStore
+	personalBridge   *tginternal.BridgeClient
+	personalSyncHook PersonalBridgeHook
+	personalEnsureSF singleflight.Group
+	bytesServed      atomic.Int64
 	totalRequests atomic.Int64
 
 	ipMu      sync.Mutex
@@ -289,6 +294,8 @@ func NewServerWithStreamer(
 	adminMux.HandleFunc("DELETE /api/catalog/sources/{id}", s.requireAdmin(s.handleAdminDeleteCatalogSource))
 	adminMux.HandleFunc("GET /api/app-users", s.requireAdmin(s.handleAdminListAppUsers))
 	adminMux.HandleFunc("POST /api/app-users/{username}/toggle", s.requireAdmin(s.handleAdminToggleAppUser))
+	adminMux.HandleFunc("GET /api/personal/channels", s.requireAdmin(s.handleAdminListPersonalChannels))
+	adminMux.HandleFunc("POST /api/personal/channels/{userKey}/sync", s.requireAdmin(s.handleAdminTogglePersonalChannelSync))
 	adminMux.HandleFunc("GET /api/live/status", s.requireAdmin(s.handleAdminLiveStatus))
 	adminMux.HandleFunc("POST /api/live/sync", s.requireAdmin(s.handleAdminLiveSync))
 	adminMux.HandleFunc("POST /api/live/epg-sync", s.requireAdmin(s.handleAdminLiveEPGSync))
@@ -333,6 +340,14 @@ func NewServerWithStreamer(
 	mux.HandleFunc("DELETE /api/app/handoff", s.requireApp(s.handleDeleteHandoff))
 	mux.HandleFunc("GET /api/app/handoff/events", s.requireApp(s.handleHandoffSSE))
 	mux.HandleFunc("GET /api/app/handoff/ws", s.requireApp(s.handleHandoffWS))
+
+	// Personal Channel Bridge (zero bot tokens touch the server)
+	mux.HandleFunc("GET /api/personal/status", s.requireApp(s.handlePersonalStatus))
+	mux.HandleFunc("POST /api/personal/link/start", s.requireApp(s.handlePersonalLinkStart))
+	mux.HandleFunc("POST /api/personal/link/verify", s.requireApp(s.handlePersonalLinkVerify))
+	mux.HandleFunc("POST /api/personal/ensure-media", s.requireApp(s.handlePersonalEnsureMedia))
+	mux.HandleFunc("POST /api/personal/pinned-index", s.requireApp(s.handlePersonalPinnedIndex))
+	mux.HandleFunc("DELETE /api/personal/link", s.requireApp(s.handlePersonalUnlink))
 
 	// Aurora Music web studio (SPA served cleanly at /music/; /api/music/* dispatched below)
 	mux.HandleFunc("GET /music", s.handleMusicRedirect)

@@ -767,7 +767,46 @@ CREATE TABLE IF NOT EXISTS tg_music_external_neighbors (
 	PRIMARY KEY (source, entity_type, entity_key)
 );
 
-CREATE INDEX IF NOT EXISTS idx_tg_music_ext_neighbors_exp ON tg_music_external_neighbors (expires_at);`
+CREATE INDEX IF NOT EXISTS idx_tg_music_ext_neighbors_exp ON tg_music_external_neighbors (expires_at);
+
+-- Personal Channel Bridge (zero bot tokens stored on server)
+CREATE TABLE IF NOT EXISTS user_personal_channels (
+	id BIGSERIAL PRIMARY KEY,
+	user_key TEXT UNIQUE NOT NULL,
+	channel_id BIGINT UNIQUE,
+	channel_title TEXT NOT NULL DEFAULT '',
+	channel_access_hash BIGINT NOT NULL DEFAULT 0,
+	verify_code_hash TEXT NOT NULL DEFAULT '',
+	verify_expires_at TIMESTAMPTZ,
+	verified_at TIMESTAMPTZ,
+	bridge_bot_username TEXT NOT NULL DEFAULT '',
+	sync_enabled BOOLEAN NOT NULL DEFAULT TRUE,
+	sync_disabled_by_admin BOOLEAN NOT NULL DEFAULT FALSE,
+	quarantine_reason TEXT NOT NULL DEFAULT '',
+	consent_accepted_at TIMESTAMPTZ,
+	pinned_index_msg_id INT NOT NULL DEFAULT 0,
+	forwards_hour_count INT NOT NULL DEFAULT 0,
+	forwards_hour_reset TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+	forwards_day_count INT NOT NULL DEFAULT 0,
+	forwards_day_reset TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+	created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+	updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS user_channel_media_map (
+	user_channel_id BIGINT NOT NULL REFERENCES user_personal_channels(channel_id) ON DELETE CASCADE,
+	source_channel_id BIGINT NOT NULL DEFAULT 0,
+	source_msg_id INT NOT NULL,
+	tg_doc_id BIGINT NOT NULL DEFAULT 0,
+	file_size BIGINT NOT NULL DEFAULT 0,
+	user_msg_id INT NOT NULL,
+	media_id BIGINT NOT NULL DEFAULT 0,
+	created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+	PRIMARY KEY (user_channel_id, source_channel_id, source_msg_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_user_channel_media_map_doc
+	ON user_channel_media_map (user_channel_id, tg_doc_id) WHERE tg_doc_id > 0;`
 	_, err := s.pool.Exec(ctx, ddl)
 	return err
 }

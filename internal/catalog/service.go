@@ -85,10 +85,13 @@ type Service struct {
 	bgMu          sync.Mutex
 	bgCtx         context.Context
 	bgCancel      context.CancelFunc
-	sourceMu      sync.Mutex
-	sourceCancels map[int64]context.CancelFunc
-	activeSources sync.Map // channelID int64 -> bool
-	tmdbWake      chan struct{}
+	sourceMu        sync.Mutex
+	sourceCancels   map[int64]context.CancelFunc
+	activeSources   sync.Map // channelID int64 -> bool
+	personalSources sync.Map // channelID int64 -> PersonalChannelMeta
+	personalStore   PersonalChannelStore
+	personalBridge  *tginternal.BridgeClient
+	tmdbWake        chan struct{}
 	thumbPruneAt  atomic.Int64
 
 	pubStatsMu      sync.Mutex
@@ -166,10 +169,25 @@ func (s *Service) AttachDispatcher(dispatcher tg.UpdateDispatcher) {
 	if s == nil {
 		return
 	}
-	dispatcher.OnNewChannelMessage(func(ctx context.Context, _ tg.Entities, u *tg.UpdateNewChannelMessage) error {
+	dispatcher.OnNewChannelMessage(func(ctx context.Context, e tg.Entities, u *tg.UpdateNewChannelMessage) error {
 		msg, ok := u.Message.(*tg.Message)
-		if !ok || msg == nil || msg.Media == nil {
+		if !ok || msg == nil {
 			return nil
+		}
+		if s.personalBridge != nil && !s.personalBridge.UsingDedicatedBot() {
+			s.personalBridge.ObserveChannelMessage(msg, e)
+		}
+		if msg.Media == nil {
+			return nil
+		}
+		if pCh, isCh := msg.PeerID.(*tg.PeerChannel); isCh {
+			if _, isPersonal := s.personalSources.Load(pCh.ChannelID); isPersonal {
+				if s.personalBridge == nil || !s.personalBridge.UsingDedicatedBot() {
+					mCopy := msg
+					go s.HandlePersonalChannelMessage(context.Background(), pCh.ChannelID, mCopy)
+				}
+				return nil
+			}
 		}
 		chID, mine := s.classifyChannelPeer(msg.PeerID)
 		if !mine {
@@ -188,6 +206,13 @@ func (s *Service) AttachDispatcher(dispatcher tg.UpdateDispatcher) {
 	})
 	dispatcher.OnDeleteChannelMessages(func(ctx context.Context, _ tg.Entities, u *tg.UpdateDeleteChannelMessages) error {
 		if s.db == nil || s.pool == nil || u == nil {
+			return nil
+		}
+		if _, isPersonal := s.personalSources.Load(u.ChannelID); isPersonal {
+			if s.personalBridge == nil || !s.personalBridge.UsingDedicatedBot() {
+				ids := append([]int(nil), u.Messages...)
+				go s.HandlePersonalChannelDelete(context.Background(), u.ChannelID, ids)
+			}
 			return nil
 		}
 		chID, mine := s.classifyRawChannelID(u.ChannelID)
