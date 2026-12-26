@@ -6,6 +6,7 @@
 #include "core/LocalFailoverProxy.hpp"
 #include "core/VlcLauncher.hpp"
 
+#include <QDateTime>
 #include <QDesktopServices>
 #include <QFile>
 #include <QFileInfo>
@@ -25,6 +26,9 @@ AppController::AppController(AppConfigStore* config,
       m_downloads(downloads),
       m_vlc(vlc),
       m_updater(updater) {
+    if (m_proxy && m_config) {
+        m_proxy->setClusterMode(m_config->multiServerMode());
+    }
     connect(m_api, &AuroraApiClient::serverInfoReceived, this, [this](const QVariantMap& info, const QString& err) {
         if (!err.isEmpty()) return;
         applyServerInfo(info);
@@ -61,30 +65,42 @@ AppController::AppController(AppConfigStore* config,
     });
 
     connect(m_api, &AuroraApiClient::profilesReceived, this, [this](const QVariantList& list, bool canChg, const QString& err) {
+        if (!authenticated()) return;
         if (!err.isEmpty()) {
             if (err.contains(QStringLiteral("unauthorized"), Qt::CaseInsensitive) || err.contains(QStringLiteral("expired"), Qt::CaseInsensitive)) {
                 logout();
             }
             return;
         }
+        const bool wasPicked = m_profilePicked;
         m_profiles = list;
         m_canChangePassword = canChg;
         emit profilesDataChanged();
         syncActiveProfileObject();
 
         // Auto-select ONLY on fresh login/bootstrap when allowed, never after explicit switchProfileRequest()
-        if (m_allowAutoSelectProfile && !m_profilePicked && m_profiles.size() == 1) {
+        if (m_allowAutoSelectProfile && !m_profilePicked && m_pendingPinProfileId <= 0 && m_profiles.size() == 1) {
             const QVariantMap only = m_profiles.first().toMap();
             if (!only.value(QStringLiteral("has_pin")).toBool()) {
                 selectProfile(only.value(QStringLiteral("id")).toInt(), false);
+                return;
             }
         }
         emit sessionChanged();
+        if (!wasPicked && m_profilePicked) {
+            refreshHome();
+        }
     });
 
     connect(m_api, &AuroraApiClient::profilePinVerified, this, [this](int profileId, bool ok, const QString& err) {
         if (ok) {
+            const int prevPid = m_config ? m_config->activeProfileId() : 0;
+            m_pendingPinProfileId = 0;
+            m_pendingPinProfileName.clear();
             if (m_config) m_config->setActiveProfileId(profileId);
+            if (prevPid > 0 && prevPid != profileId) {
+                clearProfileScopedData();
+            }
             m_allowAutoSelectProfile = true;
             m_profilePicked = true;
             syncActiveProfileObject();
@@ -125,6 +141,9 @@ AppController::AppController(AppConfigStore* config,
     connect(m_api, &AuroraApiClient::homeReceived, this, [this](const QVariantMap& data, const QString& err) {
         m_homeLoading = false;
         emit busyChanged();
+        if (!authenticated() || !profileSelected()) {
+            return;
+        }
         if (!err.isEmpty()) {
             showToast(err);
             return;
@@ -182,17 +201,98 @@ AppController::AppController(AppConfigStore* config,
     });
 
     connect(m_api, &AuroraApiClient::titleDetailReceived, this, [this](qint64 titleId, const QVariantMap& detail, const QString& err) {
-        if (m_pendingDetailId > 0 && titleId != m_pendingDetailId) {
+        const bool isPartyLaunch = (!m_pendingPartyLaunch.isEmpty() &&
+                                    m_pendingPartyLaunch.value(QStringLiteral("title_id")).toLongLong() == titleId);
+        const bool isEpisodeHydration = (m_pendingEpisodeHydrationTitleId == titleId &&
+                                         m_currentPlayback.value(QStringLiteral("title_id")).toLongLong() == titleId);
+        if (!isPartyLaunch && !isEpisodeHydration && m_pendingDetailId > 0 && titleId != m_pendingDetailId) {
             return;
         }
-        m_detailLoading = false;
-        emit busyChanged();
+        if (!isEpisodeHydration || m_pendingDetailId == titleId) {
+            m_detailLoading = false;
+            emit busyChanged();
+        }
         if (!err.isEmpty()) {
-            showToast(err);
+            if (isEpisodeHydration) {
+                m_pendingEpisodeHydrationTitleId = 0;
+            }
+            if (isPartyLaunch) {
+                const QVariantMap room = m_pendingPartyLaunch;
+                m_pendingPartyLaunch.clear();
+                if (!room.value(QStringLiteral("stream_url")).toString().trimmed().isEmpty()) {
+                    launchPartyMediaDirect(room);
+                    return;
+                }
+            }
+            if (!isEpisodeHydration || m_pendingDetailId == titleId) {
+                showToast(err);
+            }
             return;
         }
-        m_currentDetail = detail;
-        emit detailDataChanged();
+
+        QStringList t1, over, mirrors;
+        for (const auto& v : detail.value(QStringLiteral("stream_tier1_urls")).toList()) {
+            const QString s = v.toString().trimmed();
+            if (!s.isEmpty()) t1 << s;
+        }
+        for (const auto& v : detail.value(QStringLiteral("stream_overflow_urls")).toList()) {
+            const QString s = v.toString().trimmed();
+            if (!s.isEmpty()) over << s;
+        }
+        for (const auto& v : detail.value(QStringLiteral("mirror_urls")).toList()) {
+            const QString s = v.toString().trimmed();
+            if (!s.isEmpty()) mirrors << s;
+        }
+        if (m_proxy && (!t1.isEmpty() || !over.isEmpty() || !mirrors.isEmpty())) {
+            m_proxy->setMirrorNodes(t1, over, mirrors);
+        }
+
+        if (m_pendingDetailId == 0 || m_pendingDetailId == titleId || isPartyLaunch) {
+            m_currentDetail = detail;
+            emit detailDataChanged();
+        }
+
+        // Hydrate missing episode list / next_episode when resumed directly from Continue Watching
+        if (m_currentPlayback.value(QStringLiteral("title_id")).toLongLong() == titleId &&
+            !m_currentPlayback.value(QStringLiteral("is_live")).toBool()) {
+            const bool wasMissingEps = m_currentPlayback.value(QStringLiteral("episodes")).toList().isEmpty();
+            const bool wasMissingNext = m_currentPlayback.value(QStringLiteral("next_episode")).toMap().isEmpty();
+            if (isEpisodeHydration || wasMissingEps || wasMissingNext) {
+                const int curMsgId = m_currentPlayback.value(QStringLiteral("msg_id")).toInt();
+                QVariantList hydratedEps;
+                QVariantMap hydratedNext;
+                QVariantMap hydratedCur;
+                buildEpisodeContextFromDetail(detail, curMsgId, &hydratedEps, &hydratedNext, &hydratedCur);
+                if (!hydratedEps.isEmpty()) {
+                    m_currentPlayback.insert(QStringLiteral("episodes"), hydratedEps);
+                    if (wasMissingNext && !hydratedNext.isEmpty()) {
+                        m_currentPlayback.insert(QStringLiteral("next_episode"), hydratedNext);
+                    }
+                    const QString curSub = m_currentPlayback.value(QStringLiteral("subtitle")).toString();
+                    if (!hydratedCur.isEmpty() && !curSub.contains(QRegularExpression(QStringLiteral("S\\d{2}E\\d{2}")))) {
+                        const int sNum = hydratedCur.value(QStringLiteral("season")).toInt();
+                        const int eNum = hydratedCur.value(QStringLiteral("episode")).toInt();
+                        const QString ql = m_currentPlayback.value(QStringLiteral("quality_label")).toString();
+                        if (sNum > 0 && eNum > 0) {
+                            const QString epSub = QStringLiteral("S%1E%2").arg(sNum, 2, 10, QChar('0')).arg(eNum, 2, 10, QChar('0')) +
+                                                  (ql.isEmpty() ? QString() : QStringLiteral(" \u2022 ") + ql);
+                            m_currentPlayback.insert(QStringLiteral("subtitle"), epSub);
+                        }
+                    }
+                    emit playbackChanged();
+                }
+            }
+            if (isEpisodeHydration) {
+                m_pendingEpisodeHydrationTitleId = 0;
+            }
+        }
+
+        if (isPartyLaunch) {
+            const QVariantMap room = m_pendingPartyLaunch;
+            m_pendingPartyLaunch.clear();
+            m_pendingDetailId = titleId;
+            launchPendingPartyFromDetail(titleId, detail, room);
+        }
     });
 
     connect(m_api, &AuroraApiClient::watchlistUpdated, this, [this](qint64 titleId, bool inList, const QString& err) {
@@ -297,16 +397,34 @@ AppController::AppController(AppConfigStore* config,
     connect(m_music, &MusicController::toastRequested, this, &AppController::showToast);
     connect(m_music, &MusicController::musicPlaybackStarted, this, &AppController::pauseVideoForMusic);
 
+    m_personal = new PersonalChannelController(m_config, m_api, this);
+    connect(m_personal, &PersonalChannelController::toastRequested, this, &AppController::showToast);
+
+    m_drive = new DriveController(m_config, this);
+    connect(m_drive, &DriveController::toastRequested, this, &AppController::showToast);
+    if (m_config && m_config->driveEnabled()) {
+        m_drive->ensureDaemonAttached();
+    }
+
     m_sync = new RealtimeSyncClient(m_config, m_api, this);
     connect(m_sync, &RealtimeSyncClient::toastRequested, this, &AppController::showToast);
     connect(m_sync, &RealtimeSyncClient::partyRemoteSync, this, &AppController::theaterRemoteSyncRequested);
+    connect(m_sync, &RealtimeSyncClient::partyLaunchMediaRequested, this, &AppController::launchPartyMedia);
 
     connect(this, &AppController::sessionChanged, this, [this]() {
+        const bool sessionActive = authenticated() && profileSelected();
         if (m_music) {
-            m_music->handleSessionState(authenticated(), username(), m_config ? m_config->activeProfileId() : 0);
+            const int activePid = (sessionActive && m_config) ? m_config->activeProfileId() : 0;
+            m_music->handleSessionState(sessionActive, sessionActive ? username() : QString(), activePid);
+        }
+        if (m_personal && sessionActive) {
+            m_personal->refreshStatus();
+        }
+        if (m_drive && sessionActive && m_config && m_config->driveEnabled()) {
+            m_drive->ensureDaemonAttached();
         }
         if (m_sync) {
-            if (authenticated() && profileSelected()) m_sync->startHandoffMonitor();
+            if (sessionActive) m_sync->startHandoffMonitor();
             else m_sync->stopHandoffMonitor();
         }
     });
@@ -322,6 +440,7 @@ QString AppController::themeMode() const { return m_config ? m_config->themeMode
 bool AppController::isDark() const { return themeMode() == QStringLiteral("dark"); }
 QString AppController::downloadDir() const { return m_config ? m_config->downloadDir() : QString(); }
 QString AppController::playerEngine() const { return m_config ? m_config->playerEngine() : QStringLiteral("mpv"); }
+QString AppController::multiServerMode() const { return m_config ? m_config->multiServerMode() : QStringLiteral("balanced"); }
 double AppController::volume() const { return m_config ? m_config->volume() : 100.0; }
 QString AppController::prefAudioLang() const { return m_config ? m_config->prefAudioLang() : QString(); }
 QString AppController::prefSubtitleLang() const { return m_config ? m_config->prefSubtitleLang() : QString(); }
@@ -352,18 +471,14 @@ void AppController::bootstrap() {
           qPrintable(serverUrl()),
           authenticated() ? 1 : 0,
           m_config ? m_config->activeProfileId() : 0);
-    if (m_proxy) m_proxy->start();
+    if (m_proxy) {
+        if (m_config) m_proxy->setClusterMode(m_config->multiServerMode());
+        m_proxy->start();
+    }
     if (m_api) m_api->fetchServerInfo();
     if (authenticated()) {
         m_allowAutoSelectProfile = true;
         loadProfiles();
-        if (m_config->activeProfileId() > 0) {
-            // Re-validate session & fetch profiles; home starts cleanly once profile verified
-            if (m_music) {
-                m_music->handleSessionState(true, username(), m_config->activeProfileId());
-            }
-            refreshHome();
-        }
     }
 }
 
@@ -397,28 +512,62 @@ void AppController::syncCatalogFromServer() {
     m_api->triggerSync(false);
 }
 
-void AppController::logout() {
-    if (m_config) m_config->clearSession();
-    m_profilePicked = false;
-    m_allowAutoSelectProfile = true;
-    m_profiles.clear();
-    m_activeProfile.clear();
+void AppController::clearProfileScopedData() {
+    if (m_sync) m_sync->leaveWatchParty();
     m_featured.clear();
     m_continueWatching.clear();
     m_myList.clear();
     m_recentlyAdded.clear();
     m_movies.clear();
     m_series.clear();
+    m_genres.clear();
     m_catalogItems.clear();
     m_catalogTotal = 0;
     m_quickSearchItems.clear();
     m_quickSearchTotal = 0;
+    m_pendingDetailId = 0;
+    m_pendingPartyLaunch.clear();
+    m_pendingPartyLaunchAtMs = 0;
     m_currentDetail.clear();
-    emit sessionChanged();
+    m_liveCategories.clear();
+    m_liveCountries.clear();
+    m_liveChannels.clear();
+    m_liveTotal = 0;
+    m_liveHasMore = false;
+    m_liveEpgData.clear();
+    m_prebufferedNextEpKey.clear();
+    m_currentPlayback.clear();
+    m_homeLoading = false;
+    m_catalogLoading = false;
+    m_quickSearchLoading = false;
+    m_detailLoading = false;
+    m_liveLoading = false;
+    m_syncingCatalog = false;
+    emit busyChanged();
     emit homeDataChanged();
     emit catalogDataChanged();
     emit quickSearchDataChanged();
     emit detailDataChanged();
+    emit liveFiltersDataChanged();
+    emit liveChannelsDataChanged();
+    emit liveEpgDataChanged();
+    emit playbackChanged();
+}
+
+void AppController::logout() {
+    ++m_playLaunchSeq;
+    if (m_personal) m_personal->stopSidecar();
+    if (m_config) m_config->clearSession();
+    m_profilePicked = false;
+    m_allowAutoSelectProfile = true;
+    m_profiles.clear();
+    m_activeProfile.clear();
+    m_canChangePassword = false;
+    m_pendingPinProfileId = 0;
+    m_pendingPinProfileName.clear();
+    clearProfileScopedData();
+    emit sessionChanged();
+    emit profilesDataChanged();
 }
 
 void AppController::toggleTheme() {
@@ -446,6 +595,16 @@ void AppController::setPlayerEngine(const QString& engine) {
     }
 }
 
+void AppController::setMultiServerMode(const QString& mode) {
+    if (m_config) {
+        m_config->setMultiServerMode(mode);
+    }
+    if (m_proxy) {
+        m_proxy->setClusterMode(multiServerMode());
+    }
+    emit settingsChanged();
+}
+
 void AppController::switchProfileRequest() {
     m_allowAutoSelectProfile = false;
     m_profilePicked = false;
@@ -455,6 +614,8 @@ void AppController::switchProfileRequest() {
 
 void AppController::cancelProfileSwitch() {
     if (!authenticated()) return;
+    m_pendingPinProfileId = 0;
+    m_pendingPinProfileName.clear();
     if (m_activeProfile.value(QStringLiteral("id")).toInt() > 0) {
         m_allowAutoSelectProfile = true;
         m_profilePicked = true;
@@ -485,7 +646,13 @@ void AppController::selectProfile(int profileId, bool hasPin, const QString& pin
         m_api->verifyProfilePin(profileId, pin);
         return;
     }
+    const int prevPid = m_config ? m_config->activeProfileId() : 0;
+    m_pendingPinProfileId = 0;
+    m_pendingPinProfileName.clear();
     if (m_config) m_config->setActiveProfileId(profileId);
+    if (prevPid > 0 && prevPid != profileId) {
+        clearProfileScopedData();
+    }
     m_allowAutoSelectProfile = true;
     m_profilePicked = true;
     syncActiveProfileObject();
@@ -600,7 +767,12 @@ bool AppController::playTitleQuick(const QVariantMap& titleObj) {
         fileName,
         qualityLabel,
         titleObj.value(QStringLiteral("card_image")).toString(),
-        titleObj.value(QStringLiteral("resume_position_ms")).toDouble() / 1000.0);
+        titleObj.value(QStringLiteral("resume_position_ms")).toDouble() / 1000.0,
+        QVariantList(),
+        QVariantMap(),
+        false,
+        1.0,
+        titleObj.value(QStringLiteral("best_channel_id")).toLongLong());
     return true;
 }
 
@@ -612,13 +784,13 @@ void AppController::removeContinueWatching(qint64 titleId) {
     m_api->deleteProgress(titleId);
 }
 
-void AppController::buildEpisodeContext(qint64 titleId, int currentMsgId, QVariantList* episodesOut, QVariantMap* nextEpOut) const {
+void AppController::buildEpisodeContextFromDetail(const QVariantMap& detail, int currentMsgId,
+                                                  QVariantList* episodesOut, QVariantMap* nextEpOut,
+                                                  QVariantMap* currentEpOut) {
     if (episodesOut) episodesOut->clear();
     if (nextEpOut) nextEpOut->clear();
-    if (titleId <= 0 || m_currentDetail.value(QStringLiteral("title")).toMap().value(QStringLiteral("id")).toLongLong() != titleId) {
-        return;
-    }
-    const QVariantList seasons = m_currentDetail.value(QStringLiteral("seasons")).toList();
+    if (currentEpOut) currentEpOut->clear();
+    const QVariantList seasons = detail.value(QStringLiteral("seasons")).toList();
     QVariantList flat;
     int matchedIdx = -1;
     for (int sIdx = 0; sIdx < seasons.size(); ++sIdx) {
@@ -653,34 +825,84 @@ void AppController::buildEpisodeContext(qint64 titleId, int currentMsgId, QVaria
         }
     }
     if (episodesOut) *episodesOut = flat;
+    if (currentEpOut && matchedIdx >= 0 && matchedIdx < flat.size()) {
+        *currentEpOut = flat.at(matchedIdx).toMap();
+    }
     if (nextEpOut && matchedIdx >= 0 && matchedIdx + 1 < flat.size()) {
         *nextEpOut = flat.at(matchedIdx + 1).toMap();
     }
 }
 
+void AppController::buildEpisodeContext(qint64 titleId, int currentMsgId, QVariantList* episodesOut, QVariantMap* nextEpOut) const {
+    if (episodesOut) episodesOut->clear();
+    if (nextEpOut) nextEpOut->clear();
+    if (titleId <= 0 || m_currentDetail.value(QStringLiteral("title")).toMap().value(QStringLiteral("id")).toLongLong() != titleId) {
+        return;
+    }
+    buildEpisodeContextFromDetail(m_currentDetail, currentMsgId, episodesOut, nextEpOut);
+}
+
 void AppController::playMedia(qint64 titleId, int msgId, const QString& title, const QString& subtitleText,
                               const QString& streamUrl, const QString& downloadUrl, const QString& fileName,
                               const QString& qualityLabel, const QString& posterUrl, double resumeSec,
-                              const QVariantList& subtitleTracks, const QVariantMap& nextEpisode) {
+                              const QVariantList& subtitleTracks, const QVariantMap& nextEpisode,
+                              bool initialPaused, double initialSpeed, qint64 sourceChannelId) {
     if (m_music) m_music->pauseForExternalVideo();
+    if (m_proxy) m_proxy->clearManualMirrorOverride();
     m_prebufferedNextEpKey.clear();
-    QString effectiveUrl;
-    bool isOffline = false;
+    const quint64 launchSeq = ++m_playLaunchSeq;
+
     if (m_downloads && titleId > 0) {
         const QString offlinePath = m_downloads->completedPathForTitle(titleId, msgId);
         if (!offlinePath.isEmpty() && m_proxy) {
-            effectiveUrl = m_proxy->registerOfflineFile(offlinePath);
-            isOffline = true;
-        }
-    }
-    if (effectiveUrl.isEmpty()) {
-        if (m_proxy) {
-            effectiveUrl = m_proxy->registerStream(streamUrl, {}, fileName);
-        } else {
-            effectiveUrl = streamUrl;
+            finalizePlayMedia(titleId, msgId, title, subtitleText, streamUrl, downloadUrl, fileName,
+                              qualityLabel, posterUrl, resumeSec, subtitleTracks, nextEpisode,
+                              initialPaused, initialSpeed, true, m_proxy->registerOfflineFile(offlinePath));
+            return;
         }
     }
 
+    if (m_proxy && m_personal && m_personal->canRoutePersonal() && msgId > 0) {
+        const QString mode = m_personal->routingMode();
+        const QString cached = m_personal->cachedPersonalStreamUrl(sourceChannelId, msgId);
+        if (!cached.isEmpty()) {
+            finalizePlayMedia(titleId, msgId, title, subtitleText, streamUrl, downloadUrl, fileName,
+                              qualityLabel, posterUrl, resumeSec, subtitleTracks, nextEpisode,
+                              initialPaused, initialSpeed, false,
+                              m_proxy->registerStreamWithPersonal(streamUrl, cached, mode, {}, fileName));
+            return;
+        }
+        const int deadlineMs = (mode == QStringLiteral("strict")) ? 15000 : 3500;
+        m_personal->ensureMediaForPlayback(
+            titleId, sourceChannelId, msgId, title, posterUrl, false, deadlineMs,
+            [this, launchSeq, mode, titleId, msgId, title, subtitleText, streamUrl, downloadUrl, fileName,
+             qualityLabel, posterUrl, resumeSec, subtitleTracks, nextEpisode, initialPaused, initialSpeed](const QString& personalUrl) {
+                if (launchSeq != m_playLaunchSeq) return;
+                if (mode == QStringLiteral("strict") && personalUrl.isEmpty()) {
+                    showToast(QStringLiteral("Personal channel could not prepare this video — switch routing mode to Auto or Server Only in Settings."));
+                    return;
+                }
+                const QString eff = m_proxy
+                                        ? m_proxy->registerStreamWithPersonal(streamUrl, personalUrl, mode, {}, fileName)
+                                        : streamUrl;
+                finalizePlayMedia(titleId, msgId, title, subtitleText, streamUrl, downloadUrl, fileName,
+                                  qualityLabel, posterUrl, resumeSec, subtitleTracks, nextEpisode,
+                                  initialPaused, initialSpeed, false, eff);
+            });
+        return;
+    }
+
+    const QString effectiveUrl = m_proxy ? m_proxy->registerStream(streamUrl, {}, fileName) : streamUrl;
+    finalizePlayMedia(titleId, msgId, title, subtitleText, streamUrl, downloadUrl, fileName,
+                      qualityLabel, posterUrl, resumeSec, subtitleTracks, nextEpisode,
+                      initialPaused, initialSpeed, false, effectiveUrl);
+}
+
+void AppController::finalizePlayMedia(qint64 titleId, int msgId, const QString& title, const QString& subtitleText,
+                                      const QString& streamUrl, const QString& downloadUrl, const QString& fileName,
+                                      const QString& qualityLabel, const QString& posterUrl, double resumeSec,
+                                      const QVariantList& subtitleTracks, const QVariantMap& nextEpisode,
+                                      bool initialPaused, double initialSpeed, bool isOffline, const QString& effectiveUrl) {
     QVariantList resolvedEpisodes;
     QVariantMap autoNextEpisode;
     buildEpisodeContext(titleId, msgId, &resolvedEpisodes, &autoNextEpisode);
@@ -703,9 +925,19 @@ void AppController::playMedia(qint64 titleId, int msgId, const QString& title, c
     pb.insert(QStringLiteral("episodes"), resolvedEpisodes);
     pb.insert(QStringLiteral("is_live"), false);
     pb.insert(QStringLiteral("is_offline"), isOffline);
+    pb.insert(QStringLiteral("initial_paused"), initialPaused);
+    pb.insert(QStringLiteral("initial_speed"), initialSpeed > 0.1 ? initialSpeed : 1.0);
 
     m_currentPlayback = pb;
     emit playbackChanged();
+
+    // Hydrate series episodes & next_episode in background when launched from Continue Watching / Quick Play
+    if (titleId > 0 && resolvedEpisodes.isEmpty() && m_api) {
+        m_pendingEpisodeHydrationTitleId = titleId;
+        m_api->fetchTitleDetail(titleId);
+    } else {
+        m_pendingEpisodeHydrationTitleId = 0;
+    }
 
     if (playerEngine() == QStringLiteral("vlc") && m_vlc && m_vlc->available()) {
         m_vlc->openUrl(effectiveUrl, title);
@@ -718,6 +950,11 @@ void AppController::playMedia(qint64 titleId, int msgId, const QString& title, c
 void AppController::playEpisodeItem(const QVariantMap& episodeObj) {
     const QVariantMap bf = episodeObj.value(QStringLiteral("best_file")).toMap();
     if (bf.isEmpty()) return;
+    const QString streamUrl = bf.value(QStringLiteral("stream_url")).toString().trimmed();
+    if (streamUrl.isEmpty()) {
+        showToast(QStringLiteral("No stream URL available for this episode"));
+        return;
+    }
     const qint64 tid = m_currentPlayback.value(QStringLiteral("title_id")).toLongLong();
     const QString showTitle = m_currentPlayback.value(QStringLiteral("title")).toString();
     const QString poster = m_currentPlayback.value(QStringLiteral("poster_url")).toString();
@@ -731,14 +968,17 @@ void AppController::playEpisodeItem(const QVariantMap& episodeObj) {
         bf.value(QStringLiteral("msg_id")).toInt(),
         showTitle,
         sub,
-        bf.value(QStringLiteral("stream_url")).toString(),
+        streamUrl,
         bf.value(QStringLiteral("download_url")).toString(),
         bf.value(QStringLiteral("file_name")).toString(),
         ql,
         poster,
         0.0,
         m_currentPlayback.value(QStringLiteral("subtitles")).toList(),
-        QVariantMap());
+        QVariantMap(),
+        false,
+        1.0,
+        bf.value(QStringLiteral("channel_id")).toLongLong());
 }
 
 void AppController::prebufferNextEpisode() {
@@ -748,9 +988,24 @@ void AppController::prebufferNextEpisode() {
     const QString rawUrl = bf.value(QStringLiteral("stream_url")).toString().trimmed();
     const int msgId = bf.value(QStringLiteral("msg_id")).toInt();
     if (rawUrl.isEmpty()) return;
-    const QString key = QString::number(m_currentPlayback.value(QStringLiteral("title_id")).toLongLong()) + QLatin1Char(':') + QString::number(msgId);
+    const qint64 tid = m_currentPlayback.value(QStringLiteral("title_id")).toLongLong();
+    const QString key = QString::number(tid) + QLatin1Char(':') + QString::number(msgId);
     if (m_prebufferedNextEpKey == key) return;
     m_prebufferedNextEpKey = key;
+    if (m_personal && m_personal->canRoutePersonal() && msgId > 0) {
+        m_personal->ensureMediaForPlayback(
+            tid,
+            bf.value(QStringLiteral("channel_id")).toLongLong(),
+            msgId,
+            m_currentPlayback.value(QStringLiteral("title")).toString(),
+            m_currentPlayback.value(QStringLiteral("poster_url")).toString(),
+            true,
+            0,
+            nullptr);
+        if (m_personal->routingMode() == QStringLiteral("strict")) {
+            return;
+        }
+    }
     m_proxy->prefetchStream(rawUrl, 2097152);
 }
 
@@ -778,6 +1033,8 @@ void AppController::playOfflineFile(const QString& downloadId) {
             pb.insert(QStringLiteral("resume_sec"), 0.0);
             pb.insert(QStringLiteral("is_live"), false);
             pb.insert(QStringLiteral("is_offline"), true);
+            pb.insert(QStringLiteral("initial_paused"), false);
+            pb.insert(QStringLiteral("initial_speed"), 1.0);
             m_currentPlayback = pb;
             emit playbackChanged();
             emit theaterRequested(pb);
@@ -797,8 +1054,56 @@ void AppController::openUrlInVlc(const QString& url, const QString& title) {
         showToast(QStringLiteral("VLC Media Player not detected on this PC"));
         return;
     }
-    if (m_vlc->openUrl(url, title)) {
+    QString effectiveUrl = url.trimmed();
+    if (effectiveUrl.isEmpty()) {
+        showToast(QStringLiteral("No stream URL available for VLC"));
+        return;
+    }
+    const QUrl parsed(effectiveUrl);
+    const QString scheme = parsed.scheme().toLower();
+    const QString path = parsed.path();
+    const bool isProxyLocal = m_proxy && effectiveUrl.startsWith(m_proxy->baseUrl(), Qt::CaseInsensitive);
+    if (m_proxy && !isProxyLocal &&
+        (scheme == QStringLiteral("http") || scheme == QStringLiteral("https")) &&
+        (path.contains(QStringLiteral("/stream/")) || path.contains(QStringLiteral("/dl/")))) {
+        m_proxy->clearManualMirrorOverride();
+        effectiveUrl = m_proxy->registerStream(effectiveUrl, {}, QFileInfo(path).fileName());
+    }
+    if (m_vlc->openUrl(effectiveUrl, title)) {
         showToast(QStringLiteral("Launched in VLC Player"));
+    } else {
+        showToast(QStringLiteral("Failed launching VLC Player"));
+    }
+}
+
+void AppController::playStreamInVlc(qint64 titleId, int msgId, const QString& streamUrl, const QString& title, const QString& fileName) {
+    if (!m_vlc || !m_vlc->available()) {
+        showToast(QStringLiteral("VLC Media Player not detected on this PC"));
+        return;
+    }
+    QString targetUrl;
+    if (m_downloads && titleId > 0) {
+        const QString offlinePath = m_downloads->completedPathForTitle(titleId, msgId);
+        if (!offlinePath.isEmpty()) {
+            targetUrl = m_proxy ? m_proxy->registerOfflineFile(offlinePath)
+                                : QUrl::fromLocalFile(offlinePath).toString();
+        }
+    }
+    const QString trimmed = streamUrl.trimmed();
+    if (targetUrl.isEmpty() && !trimmed.isEmpty()) {
+        if (m_proxy) {
+            m_proxy->clearManualMirrorOverride();
+            targetUrl = m_proxy->registerStream(trimmed, {}, fileName);
+        } else {
+            targetUrl = trimmed;
+        }
+    }
+    if (targetUrl.isEmpty()) {
+        showToast(QStringLiteral("No stream URL available for VLC"));
+        return;
+    }
+    if (m_vlc->openUrl(targetUrl, title)) {
+        showToast(QStringLiteral("Opened \"%1\" in VLC Player").arg(title.isEmpty() ? QStringLiteral("stream") : title));
     } else {
         showToast(QStringLiteral("Failed launching VLC Player"));
     }
@@ -887,6 +1192,8 @@ void AppController::playLiveChannel(const QVariantMap& channel, int streamIndex)
     pb.insert(QStringLiteral("resume_sec"), 0.0);
     pb.insert(QStringLiteral("is_live"), true);
     pb.insert(QStringLiteral("is_offline"), false);
+    pb.insert(QStringLiteral("initial_paused"), false);
+    pb.insert(QStringLiteral("initial_speed"), 1.0);
 
     m_currentPlayback = pb;
     emit playbackChanged();
@@ -981,8 +1288,215 @@ void AppController::acceptPendingHandoff() {
                   QString(), h.value(QStringLiteral("cover_url")).toString(), posMs / 1000.0);
     } else if (tid > 0) {
         openTitleDetail(tid);
+        emit detailNavigationRequested(tid);
         showToast(QStringLiteral("Opened title handed off from %1").arg(srcDev));
     }
+}
+
+void AppController::launchPartyMedia(const QVariantMap& room) {
+    if (room.isEmpty()) return;
+    const QString mediaType = room.value(QStringLiteral("media_type")).toString().trimmed().toLower();
+    const QString liveChId = room.value(QStringLiteral("live_channel_id")).toString().trimmed();
+    const qint64 titleId = room.value(QStringLiteral("title_id")).toLongLong();
+
+    if (mediaType == QStringLiteral("live") && !liveChId.isEmpty()) {
+        m_pendingPartyLaunch.clear();
+        m_pendingPartyLaunchAtMs = 0;
+        QVariantMap matched;
+        for (const QVariant& cv : m_liveChannels) {
+            const QVariantMap ch = cv.toMap();
+            if (ch.value(QStringLiteral("channel_id")).toString() == liveChId) {
+                matched = ch;
+                break;
+            }
+        }
+        if (matched.isEmpty()) {
+            matched.insert(QStringLiteral("channel_id"), liveChId);
+            const QString title = room.value(QStringLiteral("title")).toString().trimmed();
+            const QString subtitle = room.value(QStringLiteral("subtitle")).toString().trimmed();
+            matched.insert(QStringLiteral("name"), title.isEmpty() ? QStringLiteral("Live Channel") : title);
+            matched.insert(QStringLiteral("logo_url"), room.value(QStringLiteral("poster_url")).toString().trimmed());
+            const QString streamUrl = room.value(QStringLiteral("stream_url")).toString().trimmed();
+            if (!streamUrl.isEmpty()) {
+                QVariantMap sObj;
+                sObj.insert(QStringLiteral("url"), streamUrl);
+                sObj.insert(QStringLiteral("quality"), subtitle.isEmpty() ? QStringLiteral("Watch Party") : subtitle);
+                matched.insert(QStringLiteral("streams"), QVariantList{sObj});
+            }
+        }
+        playLiveChannel(matched, 0);
+        return;
+    }
+
+    if (titleId > 0 && m_api) {
+        m_pendingPartyLaunch = room;
+        m_pendingPartyLaunchAtMs = QDateTime::currentMSecsSinceEpoch();
+        m_detailLoading = true;
+        emit busyChanged();
+        m_api->fetchTitleDetail(titleId);
+        return;
+    }
+
+    m_pendingPartyLaunch.clear();
+    m_pendingPartyLaunchAtMs = 0;
+    launchPartyMediaDirect(room);
+}
+
+void AppController::launchPendingPartyFromDetail(qint64 titleId, const QVariantMap& detail, const QVariantMap& room) {
+    const int targetMsgId = room.value(QStringLiteral("msg_id")).toInt();
+    const QVariantList files = detail.value(QStringLiteral("files")).toList();
+    QVariantMap matchedFile;
+    if (targetMsgId > 0) {
+        for (const QVariant& fv : files) {
+            const QVariantMap fm = fv.toMap();
+            if (fm.value(QStringLiteral("msg_id")).toInt() == targetMsgId) {
+                matchedFile = fm;
+                break;
+            }
+        }
+        if (matchedFile.isEmpty()) {
+            for (const QVariant& sv : detail.value(QStringLiteral("seasons")).toList()) {
+                for (const QVariant& ev : sv.toMap().value(QStringLiteral("episodes")).toList()) {
+                    const QVariantMap ep = ev.toMap();
+                    const QVariantMap bf = ep.value(QStringLiteral("best_file")).toMap();
+                    if (bf.value(QStringLiteral("msg_id")).toInt() == targetMsgId) {
+                        matchedFile = bf;
+                        break;
+                    }
+                    for (const QVariant& edv : ep.value(QStringLiteral("editions")).toList()) {
+                        const QVariantMap ed = edv.toMap();
+                        if (ed.value(QStringLiteral("msg_id")).toInt() == targetMsgId) {
+                            matchedFile = ed;
+                            break;
+                        }
+                    }
+                    if (!matchedFile.isEmpty()) break;
+                }
+                if (!matchedFile.isEmpty()) break;
+            }
+        }
+    }
+    if (matchedFile.isEmpty() && !files.isEmpty()) {
+        matchedFile = files.first().toMap();
+    }
+
+    const QVariantMap titleObj = detail.value(QStringLiteral("title")).toMap();
+    QString resolvedTitle = titleObj.value(QStringLiteral("title")).toString().trimmed();
+    if (resolvedTitle.isEmpty()) resolvedTitle = room.value(QStringLiteral("title")).toString().trimmed();
+    if (resolvedTitle.isEmpty()) resolvedTitle = QStringLiteral("Watch Party");
+
+    QString posterUrl = titleObj.value(QStringLiteral("card_image")).toString().trimmed();
+    if (posterUrl.isEmpty()) posterUrl = titleObj.value(QStringLiteral("poster_url")).toString().trimmed();
+    if (posterUrl.isEmpty()) posterUrl = room.value(QStringLiteral("poster_url")).toString().trimmed();
+
+    QString streamUrl = matchedFile.value(QStringLiteral("stream_url")).toString().trimmed();
+    if (streamUrl.isEmpty()) streamUrl = room.value(QStringLiteral("stream_url")).toString().trimmed();
+    if (streamUrl.isEmpty()) {
+        showToast(QStringLiteral("No playable stream URL found for this Watch Party"));
+        return;
+    }
+
+    const QString downloadUrl = matchedFile.value(QStringLiteral("download_url")).toString().trimmed();
+    const QString qualityLabel = matchedFile.value(QStringLiteral("quality_label")).toString().trimmed();
+    QString fileName = matchedFile.value(QStringLiteral("file_name")).toString().trimmed();
+    if (fileName.isEmpty()) fileName = resolvedTitle + QStringLiteral(".mkv");
+    const int resolvedMsgId = matchedFile.value(QStringLiteral("msg_id")).toInt() > 0
+                                  ? matchedFile.value(QStringLiteral("msg_id")).toInt()
+                                  : targetMsgId;
+
+    QString resolvedSubtitle = room.value(QStringLiteral("subtitle")).toString().trimmed();
+    const int sNum = matchedFile.value(QStringLiteral("season")).toInt();
+    const int eNum = matchedFile.value(QStringLiteral("episode")).toInt();
+    if (sNum > 0 && eNum > 0) {
+        resolvedSubtitle = QStringLiteral("S%1E%2").arg(sNum, 2, 10, QChar('0')).arg(eNum, 2, 10, QChar('0')) +
+                           (qualityLabel.isEmpty() ? QString() : QStringLiteral(" \u2022 ") + qualityLabel);
+    } else if (resolvedSubtitle.isEmpty()) {
+        resolvedSubtitle = qualityLabel;
+    }
+
+    qint64 posMs = qMax<qint64>(0, room.value(QStringLiteral("position_ms")).toLongLong());
+    const bool playing = room.value(QStringLiteral("playing")).toBool();
+    const double rawSpeed = room.value(QStringLiteral("speed"), 1.0).toDouble();
+    const double effSpeed = (rawSpeed >= 0.25 && rawSpeed <= 4.0) ? rawSpeed : 1.0;
+    if (playing && m_pendingPartyLaunchAtMs > 0) {
+        const qint64 elapsed = qMax<qint64>(0, QDateTime::currentMSecsSinceEpoch() - m_pendingPartyLaunchAtMs);
+        posMs += static_cast<qint64>(elapsed * effSpeed);
+    }
+    m_pendingPartyLaunchAtMs = 0;
+
+    playMedia(
+        titleId,
+        resolvedMsgId,
+        resolvedTitle,
+        resolvedSubtitle,
+        streamUrl,
+        downloadUrl,
+        fileName,
+        qualityLabel,
+        posterUrl,
+        static_cast<double>(posMs) / 1000.0,
+        detail.value(QStringLiteral("subtitles")).toList(),
+        QVariantMap(),
+        !playing,
+        effSpeed,
+        matchedFile.value(QStringLiteral("channel_id")).toLongLong());
+}
+
+void AppController::launchPartyMediaDirect(const QVariantMap& room) {
+    const QString mediaType = room.value(QStringLiteral("media_type")).toString().trimmed().toLower();
+    const QString liveChId = room.value(QStringLiteral("live_channel_id")).toString().trimmed();
+    const QString streamUrl = room.value(QStringLiteral("stream_url")).toString().trimmed();
+    const QString title = room.value(QStringLiteral("title")).toString().trimmed();
+    const QString subtitle = room.value(QStringLiteral("subtitle")).toString().trimmed();
+    const QString posterUrl = room.value(QStringLiteral("poster_url")).toString().trimmed();
+
+    if (mediaType == QStringLiteral("live")) {
+        QVariantMap ch;
+        ch.insert(QStringLiteral("channel_id"), liveChId);
+        ch.insert(QStringLiteral("name"), title.isEmpty() ? QStringLiteral("Live Channel") : title);
+        ch.insert(QStringLiteral("logo_url"), posterUrl);
+        if (!streamUrl.isEmpty()) {
+            QVariantMap sObj;
+            sObj.insert(QStringLiteral("url"), streamUrl);
+            sObj.insert(QStringLiteral("quality"), subtitle.isEmpty() ? QStringLiteral("Watch Party") : subtitle);
+            ch.insert(QStringLiteral("streams"), QVariantList{sObj});
+        }
+        playLiveChannel(ch, 0);
+        return;
+    }
+
+    if (streamUrl.isEmpty()) {
+        showToast(QStringLiteral("No playable stream URL in Watch Party room"));
+        return;
+    }
+
+    const qint64 titleId = room.value(QStringLiteral("title_id")).toLongLong();
+    const int msgId = room.value(QStringLiteral("msg_id")).toInt();
+    const qint64 posMs = qMax<qint64>(0, room.value(QStringLiteral("position_ms")).toLongLong());
+    const bool playing = room.value(QStringLiteral("playing")).toBool();
+    const double rawSpeed = room.value(QStringLiteral("speed"), 1.0).toDouble();
+    const double effSpeed = (rawSpeed >= 0.25 && rawSpeed <= 4.0) ? rawSpeed : 1.0;
+
+    const QString pathName = QFileInfo(QUrl(streamUrl).path()).fileName();
+    const QString fileName = pathName.isEmpty()
+                                 ? ((title.isEmpty() ? QStringLiteral("video") : title) + QStringLiteral(".mkv"))
+                                 : pathName;
+
+    playMedia(
+        titleId,
+        msgId,
+        title.isEmpty() ? QStringLiteral("Watch Party") : title,
+        subtitle,
+        streamUrl,
+        streamUrl,
+        fileName,
+        QString(),
+        posterUrl,
+        static_cast<double>(posMs) / 1000.0,
+        QVariantList(),
+        QVariantMap(),
+        !playing,
+        effSpeed);
 }
 
 QString AppController::thumbSource(const QString& url) const {

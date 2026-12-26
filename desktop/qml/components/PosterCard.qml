@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Controls
 import "../theme"
 
 Item {
@@ -9,7 +10,7 @@ Item {
     signal openDetail(var titleObj)
     signal quickPlay(var titleObj)
 
-    readonly property bool isHovered: hoverEnabled && hoverArea.containsMouse
+    readonly property bool isHovered: hoverEnabled && (hoverArea.containsMouse || bmMouse.containsMouse || qpMouse.containsMouse)
     readonly property int posterHeight: Math.round(cardWidth * 1.355)
     readonly property string rawTitle: itemData.title || "Untitled"
     readonly property string qBadge: {
@@ -34,23 +35,74 @@ Item {
     GlassPanel {
         id: frame
         anchors.fill: parent
-        panelRadius: 16
-        lightweight: true
-        highlighted: card.isHovered
-        strong: true
+        panelRadius: 14
+        elevation: "flat"
+        highlighted: false
+
+        MouseArea {
+            id: hoverArea
+            anchors.fill: parent
+            z: 0
+            acceptedButtons: Qt.LeftButton | Qt.RightButton
+            hoverEnabled: true
+            cursorShape: Qt.PointingHandCursor
+            onClicked: function(m) {
+                if (m.button === Qt.RightButton) {
+                    cardCtxMenu.popup();
+                    return;
+                }
+                card.openDetail(card.itemData);
+            }
+        }
+
+        Menu {
+            id: cardCtxMenu
+            background: GlassPanel {
+                elevation: "floating"
+                accentRim: true
+                panelRadius: 12
+            }
+            MenuItem {
+                enabled: (card.itemData.best_stream_url || "") !== ""
+                text: "Play Now"
+                onTriggered: card.quickPlay(card.itemData)
+            }
+            MenuItem {
+                text: "Open Details & Editions"
+                onTriggered: card.openDetail(card.itemData)
+            }
+            MenuItem {
+                text: !!card.itemData.in_my_list ? "Remove from My List" : "Add to My List"
+                onTriggered: App.toggleWatchlist(card.itemData.id, !!card.itemData.in_my_list)
+            }
+            MenuItem {
+                enabled: App.vlc.available && (card.itemData.best_stream_url || "") !== ""
+                text: "Open in VLC"
+                onTriggered: App.playStreamInVlc(
+                    card.itemData.id || 0,
+                    card.itemData.best_msg_id || 0,
+                    card.itemData.best_stream_url || "",
+                    card.rawTitle,
+                    card.itemData.best_file_name || ""
+                )
+            }
+        }
 
         Item {
             id: posterWrap
+            z: 5
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.top: parent.top
-            anchors.margins: 7
+            anchors.margins: 0
             height: card.posterHeight
 
             Rectangle {
                 anchors.fill: parent
-                radius: 11
+                radius: 12
                 color: Theme.dark ? "#13141B" : "#E5E0D5"
+                border.width: card.isHovered ? 1.5 : 0
+                border.color: Theme.borderGold
 
                 Text {
                     anchors.centerIn: parent
@@ -88,45 +140,41 @@ Item {
                     }
                 }
 
-                // Top-left Quality pill
+                // Minimal corner 4K tag only at rest; 1080p/720p appear on hover
                 Rectangle {
-                    visible: card.qBadge !== ""
-                    anchors.left: parent.left
+                    visible: card.qBadge === "4K HEVC" || (card.isHovered && card.qBadge !== "")
+                    anchors.right: parent.right
                     anchors.top: parent.top
                     anchors.margins: 8
-                    radius: 7
-                    height: 22
-                    width: qTxt.implicitWidth + 14
-                    gradient: Gradient {
-                        GradientStop { position: 0.0; color: Theme.ctaStart }
-                        GradientStop { position: 1.0; color: Theme.ctaMid }
-                    }
-                    border.width: 1
-                    border.color: Qt.rgba(1, 1, 1, 0.72)
+                    radius: 6
+                    height: 20
+                    width: qTxt.implicitWidth + 12
+                    color: Qt.rgba(0.03, 0.04, 0.07, 0.72)
+                    border.width: card.qBadge === "4K HEVC" ? 1 : 0
+                    border.color: Theme.borderGold
 
                     Text {
                         id: qTxt
                         anchors.centerIn: parent
-                        text: card.qBadge
+                        text: card.qBadge === "4K HEVC" ? "4K" : card.qBadge
                         font.family: Theme.fontMono
                         font.pixelSize: 10
                         font.weight: Font.Bold
-                        color: Theme.ctaInk
+                        color: Theme.ctaStart
                     }
                 }
 
-                // Top-right Watchlist Bookmark Pill (matching Android PosterCard!)
+                // Top-left Watchlist Bookmark Pill (only when saved or hovered)
                 Rectangle {
+                    z: 5
                     visible: (card.itemData.id || 0) > 0 && (card.isHovered || !!card.itemData.in_my_list)
-                    anchors.right: parent.right
+                    anchors.left: parent.left
                     anchors.top: parent.top
                     anchors.margins: 8
-                    width: 28
-                    height: 28
-                    radius: 14
-                    color: !!card.itemData.in_my_list ? Theme.gold : Qt.rgba(0.05, 0.06, 0.09, 0.78)
-                    border.width: 1
-                    border.color: !!card.itemData.in_my_list ? Theme.ctaStart : Theme.borderGold
+                    width: 26
+                    height: 26
+                    radius: 13
+                    color: !!card.itemData.in_my_list ? Theme.gold : Qt.rgba(0.05, 0.06, 0.09, 0.76)
                     scale: bmMouse.containsMouse ? 1.10 : 1.0
                     Behavior on scale { NumberAnimation { duration: 120 } }
 
@@ -134,7 +182,7 @@ Item {
                         anchors.centerIn: parent
                         name: "star"
                         filled: !!card.itemData.in_my_list
-                        iconSize: 13
+                        iconSize: 12
                         color: !!card.itemData.in_my_list ? Theme.ctaInk : "#F8FAFC"
                     }
 
@@ -150,8 +198,9 @@ Item {
                     }
                 }
 
-                // Bottom-left Type badge
+                // Bottom-left Type badge (hover-only to avoid badge soup at rest)
                 Rectangle {
+                    visible: card.isHovered
                     anchors.left: parent.left
                     anchors.bottom: parent.bottom
                     anchors.margins: 8
@@ -159,8 +208,6 @@ Item {
                     height: 20
                     width: typeTxt.implicitWidth + 12
                     color: Qt.rgba(0.04, 0.05, 0.08, 0.74)
-                    border.width: 1
-                    border.color: Qt.rgba(1, 1, 1, 0.22)
 
                     Text {
                         id: typeTxt
@@ -175,6 +222,7 @@ Item {
 
                 // Quick Play button on hover
                 Rectangle {
+                    z: 5
                     opacity: card.isHovered && (card.itemData.best_stream_url || "") !== "" ? 1.0 : 0.0
                     visible: opacity > 0.01
                     Behavior on opacity { NumberAnimation { duration: 150 } }
@@ -198,7 +246,9 @@ Item {
                     }
 
                     MouseArea {
+                        id: qpMouse
                         anchors.fill: parent
+                        hoverEnabled: true
                         cursorShape: Qt.PointingHandCursor
                         onClicked: function(mouse) {
                             mouse.accepted = true;
@@ -213,10 +263,11 @@ Item {
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.bottom: parent.bottom
-            anchors.margins: 10
+            anchors.leftMargin: 2
+            anchors.rightMargin: 2
             anchors.top: posterWrap.bottom
-            anchors.topMargin: 6
-            spacing: 3
+            anchors.topMargin: 8
+            spacing: 2
 
             Text {
                 width: parent.width
@@ -260,14 +311,6 @@ Item {
                     }
                 }
             }
-        }
-
-        MouseArea {
-            id: hoverArea
-            anchors.fill: parent
-            hoverEnabled: true
-            cursorShape: Qt.PointingHandCursor
-            onClicked: card.openDetail(card.itemData)
         }
     }
 }

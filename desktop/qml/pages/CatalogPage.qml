@@ -9,8 +9,16 @@ Item {
     property string activeType: "" // "" | "movie" | "series" | "mylist"
     property string activeGenre: ""
     property string searchQuery: ""
+    property string sortMode: "recent" // "recent" | "rating" | "year" | "alpha"
+    property bool filtersOpen: false
     property bool _suppressSearchSignal: false
     signal openTitle(var titleObj)
+
+    function cycleDensity() {
+        if (Theme.cardDensity === "compact") Theme.cardDensity = "standard";
+        else if (Theme.cardDensity === "standard") Theme.cardDensity = "cozy";
+        else Theme.cardDensity = "compact";
+    }
 
     function applyFilters(mediaType, genre, query) {
         debouncedSearch.stop();
@@ -40,242 +48,232 @@ Item {
     }
 
     readonly property var displayList: {
+        var baseList = [];
         if (activeType !== "mylist") {
-            return App.catalogItems;
+            baseList = (App.catalogItems || []).slice();
+        } else {
+            var q = searchQuery.trim().toLowerCase();
+            var list = App.myList || [];
+            if (q === "") baseList = list.slice();
+            else {
+                for (var i = 0; i < list.length; ++i) {
+                    var t = String(list[i].title || "").toLowerCase();
+                    if (t.indexOf(q) >= 0) baseList.push(list[i]);
+                }
+            }
         }
-        var q = searchQuery.trim().toLowerCase();
-        var list = App.myList || [];
-        if (q === "") return list;
-        var out = [];
-        for (var i = 0; i < list.length; ++i) {
-            var t = String(list[i].title || "").toLowerCase();
-            if (t.indexOf(q) >= 0) out.push(list[i]);
+        if (sortMode === "rating") {
+            baseList.sort(function(a, b) { return Number(b.rating || 0) - Number(a.rating || 0); });
+        } else if (sortMode === "year") {
+            baseList.sort(function(a, b) { return Number(b.year || 0) - Number(a.year || 0); });
+        } else if (sortMode === "alpha") {
+            baseList.sort(function(a, b) { return String(a.title || "").localeCompare(String(b.title || "")); });
         }
-        return out;
+        return baseList;
     }
 
     ColumnLayout {
         anchors.fill: parent
-        anchors.margins: 22
+        anchors.leftMargin: 26
+        anchors.rightMargin: 26
+        anchors.topMargin: 12
+        anchors.bottomMargin: 10
         spacing: 14
 
-        GlassPanel {
+        // Slim 48px Borderless Header Bar (Underline Tabs + Search + Filters Popover + Density)
+        Item {
             Layout.fillWidth: true
-            Layout.preferredHeight: filterCol.implicitHeight + 22
-            panelRadius: 18
-            strong: true
-            accentRim: true
+            Layout.preferredHeight: 46
 
-            ColumnLayout {
-                id: filterCol
+            RowLayout {
                 anchors.fill: parent
-                anchors.margins: 12
-                spacing: 8
+                spacing: 16
 
-                // Unified compact desktop header (Title + Segmented Type Pills + Inline Search)
-                Flow {
-                    Layout.fillWidth: true
-                    spacing: 10
-
-                    Row {
-                        height: 36
-                        spacing: 8
-
-                        Text {
-                            anchors.verticalCenter: parent.verticalCenter
-                            text: catalogPage.activeType === "movie" ? "Movies Library"
-                                  : (catalogPage.activeType === "series" ? "TV Series"
-                                     : (catalogPage.activeType === "mylist" ? "My List"
-                                        : (catalogPage.activeGenre !== "" ? catalogPage.activeGenre : "Explore Catalog")))
-                            font.family: Theme.fontSans
-                            font.pixelSize: 20
-                            font.weight: Font.Black
-                            color: Theme.text
-                        }
-
-                        Rectangle {
-                            anchors.verticalCenter: parent.verticalCenter
-                            height: 22
-                            width: cntLbl.implicitWidth + 14
-                            radius: 11
-                            color: Theme.glass
-                            border.width: 1
-                            border.color: Theme.borderSoft
-                            Text {
-                                id: cntLbl
-                                anchors.centerIn: parent
-                                text: catalogPage.activeType === "mylist"
-                                      ? (catalogPage.displayList.length + " saved")
-                                      : (App.catalogLoading ? "syncing..." : (App.catalogTotal + ""))
-                                font.family: Theme.fontMono
-                                font.pixelSize: 11
-                                font.weight: Font.Bold
-                                color: App.catalogLoading ? Theme.goldBright : Theme.muted
-                            }
-                        }
+                Row {
+                    spacing: 8
+                    Layout.alignment: Qt.AlignVCenter
+                    Text {
+                        text: catalogPage.activeType === "movie" ? "Movies"
+                              : (catalogPage.activeType === "series" ? "TV Series"
+                                 : (catalogPage.activeType === "mylist" ? "My List" : "Catalog"))
+                        font.family: Theme.fontSans
+                        font.pixelSize: 20
+                        font.weight: Font.Black
+                        color: Theme.text
                     }
-
-                    // Inline Segmented Type Pills
-                    Row {
-                        height: 36
-                        spacing: 6
-                        Repeater {
-                            model: [
-                                { id: "", lbl: "All" },
-                                { id: "movie", lbl: "Movies" },
-                                { id: "series", lbl: "TV Series" },
-                                { id: "mylist", lbl: "My List" }
-                            ]
-                            delegate: GoldButton {
-                                anchors.verticalCenter: parent.verticalCenter
-                                text: modelData.lbl
-                                variant: catalogPage.activeType === modelData.id ? "gold" : "glass"
-                                compact: true
-                                onClicked: {
-                                    catalogPage.activeType = modelData.id;
-                                    grid.contentY = 0;
-                                    catalogPage.reload();
-                                }
-                            }
-                        }
+                    Text {
+                        anchors.baseline: parent.children[0].baseline
+                        text: catalogPage.activeType === "mylist"
+                              ? String(catalogPage.displayList.length)
+                              : (App.catalogLoading ? "\u2026" : String(App.catalogTotal))
+                        font.family: Theme.fontMono
+                        font.pixelSize: 11
+                        color: App.catalogLoading ? Theme.goldBright : Theme.muted
                     }
+                }
 
-                    // Search field with built-in Clear button
-                    Item {
-                        width: filterCol.width < 880 ? Math.min(340, filterCol.width) : Math.max(210, Math.min(300, filterCol.width - 540))
-                        height: 36
-
-                        TextField {
-                            id: catSearchField
-                            anchors.fill: parent
-                            placeholderText: catalogPage.activeType === "mylist" ? "Filter saved titles..." : "Search titles in catalog..."
-                            font.family: Theme.fontSans
-                            font.pixelSize: 13
-                            color: Theme.text
-                            placeholderTextColor: Theme.muted
-                            selectByMouse: true
-                            leftPadding: 12
-                            rightPadding: catClearBtn.visible ? 36 : 12
-                            background: Rectangle {
-                                radius: 12
-                                color: Theme.glass
-                                border.width: 1
-                                border.color: catSearchField.activeFocus ? Theme.borderGold : Theme.border
-                            }
-                            onTextChanged: {
-                                if (catalogPage._suppressSearchSignal) return;
-                                catalogPage.searchQuery = text;
-                                if (catalogPage.activeType !== "mylist") {
-                                    debouncedSearch.restart();
-                                }
-                            }
-                            onAccepted: {
-                                if (catalogPage.activeType !== "mylist") {
-                                    grid.contentY = 0;
-                                    catalogPage.reload();
-                                }
-                            }
-                        }
-
-                        GoldButton {
-                            id: catClearBtn
-                            visible: catSearchField.text.length > 0
-                            anchors.right: parent.right
-                            anchors.rightMargin: 6
-                            anchors.verticalCenter: parent.verticalCenter
-                            iconName: "close"
-                            iconOnly: true
-                            variant: "glass"
-                            compact: true
+                // Underline Tab Strip
+                Row {
+                    spacing: 14
+                    Layout.alignment: Qt.AlignVCenter
+                    Repeater {
+                        model: [
+                            { id: "", lbl: "All" },
+                            { id: "movie", lbl: "Movies" },
+                            { id: "series", lbl: "TV Series" },
+                            { id: "mylist", lbl: "My List" }
+                        ]
+                        delegate: GoldButton {
+                            text: modelData.lbl
+                            variant: "tab"
+                            selected: catalogPage.activeType === modelData.id
                             onClicked: {
-                                catSearchField.text = "";
-                                if (catalogPage.activeType !== "mylist") {
-                                    grid.contentY = 0;
-                                    catalogPage.reload();
-                                }
+                                catalogPage.activeType = modelData.id;
+                                grid.contentY = 0;
+                                catalogPage.reload();
+                            }
+                        }
+                    }
+                }
+
+                Item { Layout.fillWidth: true }
+
+                // Compact Borderless Search Field
+                Item {
+                    Layout.preferredWidth: Math.min(230, Math.max(150, catalogPage.width * 0.21))
+                    Layout.preferredHeight: 34
+
+                    TextField {
+                        id: catSearchField
+                        anchors.fill: parent
+                        placeholderText: "Filter titles..."
+                        font.family: Theme.fontSans
+                        font.pixelSize: 12
+                        color: Theme.text
+                        placeholderTextColor: Theme.muted
+                        selectByMouse: true
+                        leftPadding: 12
+                        rightPadding: catClearBtn.visible ? 30 : 12
+                        background: Rectangle {
+                            radius: 17
+                            color: Theme.surfaceTonal
+                            border.width: catSearchField.activeFocus ? 1 : 0
+                            border.color: Theme.borderGold
+                        }
+                        onTextChanged: {
+                            if (catalogPage._suppressSearchSignal) return;
+                            catalogPage.searchQuery = text;
+                            if (catalogPage.activeType !== "mylist") {
+                                debouncedSearch.restart();
+                            }
+                        }
+                        onAccepted: {
+                            if (catalogPage.activeType !== "mylist") {
+                                grid.contentY = 0;
+                                catalogPage.reload();
                             }
                         }
                     }
 
                     GoldButton {
-                        visible: catalogPage.activeGenre !== "" || catalogPage.searchQuery.trim() !== ""
-                        text: "Reset Filters"
-                        variant: "glass"
-                        compact: true
-                        onClicked: catalogPage.applyFilters("", "", "")
-                    }
-                }
-
-                Rectangle {
-                    visible: catalogPage.activeType !== "mylist" && App.genres.length > 0
-                    Layout.fillWidth: true
-                    implicitHeight: 1
-                    Layout.preferredHeight: 1
-                    color: Theme.borderSoft
-                }
-
-                // Inline scrollable Genre strip
-                RowLayout {
-                    visible: catalogPage.activeType !== "mylist" && App.genres.length > 0
-                    Layout.fillWidth: true
-                    spacing: 6
-
-                    GoldButton {
-                        iconName: "chevron_left"
+                        id: catClearBtn
+                        visible: catSearchField.text.length > 0
+                        anchors.right: parent.right
+                        anchors.rightMargin: 2
+                        anchors.verticalCenter: parent.verticalCenter
+                        iconName: "close"
                         iconOnly: true
-                        variant: "glass"
+                        variant: "ghost"
                         compact: true
-                        visible: genreBar.contentWidth > genreBar.width
-                        onClicked: genreBar.contentX = Math.max(0, genreBar.contentX - 180)
-                    }
-
-                    Flickable {
-                        id: genreBar
-                        Layout.fillWidth: true
-                        Layout.preferredHeight: 32
-                        contentWidth: genreRow.implicitWidth
-                        clip: true
-                        boundsBehavior: Flickable.StopAtBounds
-
-                        Row {
-                            id: genreRow
-                            spacing: 6
-
-                            GoldButton {
-                                text: "All Genres"
-                                variant: catalogPage.activeGenre === "" ? "gold" : "glass"
-                                compact: true
-                                onClicked: {
-                                    catalogPage.activeGenre = "";
-                                    grid.contentY = 0;
-                                    catalogPage.reload();
-                                }
-                            }
-
-                            Repeater {
-                                model: App.genres
-                                delegate: GoldButton {
-                                    text: modelData
-                                    variant: catalogPage.activeGenre === modelData ? "gold" : "glass"
-                                    compact: true
-                                    onClicked: {
-                                        catalogPage.activeGenre = (catalogPage.activeGenre === modelData) ? "" : modelData;
-                                        grid.contentY = 0;
-                                        catalogPage.reload();
-                                    }
-                                }
+                        onClicked: {
+                            catSearchField.text = "";
+                            if (catalogPage.activeType !== "mylist") {
+                                grid.contentY = 0;
+                                catalogPage.reload();
                             }
                         }
                     }
+                }
 
-                    GoldButton {
-                        iconName: "chevron_right"
-                        iconOnly: true
-                        variant: "glass"
-                        compact: true
-                        visible: genreBar.contentWidth > genreBar.width
-                        onClicked: genreBar.contentX = Math.min(Math.max(0, genreBar.contentWidth - genreBar.width), genreBar.contentX + 180)
-                    }
+                GoldButton {
+                    text: catalogPage.activeGenre !== "" ? ("Filters \u2022 " + catalogPage.activeGenre) : "Filters"
+                    iconName: "filter"
+                    variant: "ghost"
+                    selected: catalogPage.filtersOpen || catalogPage.activeGenre !== "" || catalogPage.sortMode !== "recent"
+                    compact: true
+                    onClicked: catalogPage.filtersOpen = !catalogPage.filtersOpen
+                }
+
+                GoldButton {
+                    iconName: Theme.cardDensity === "compact" ? "grid" : (Theme.cardDensity === "cozy" ? "list" : "grid")
+                    iconOnly: true
+                    variant: "ghost"
+                    compact: true
+                    onClicked: catalogPage.cycleDensity()
+                    ToolTip.visible: false
+                }
+            }
+
+            Rectangle {
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.bottom: parent.bottom
+                height: 1
+                color: Theme.dividerSubtle
+            }
+        }
+
+        // Tiny removable active-filter pills (hidden completely at rest)
+        Row {
+            visible: catalogPage.activeGenre !== "" || catalogPage.sortMode !== "recent"
+            Layout.fillWidth: true
+            spacing: 8
+
+            Rectangle {
+                visible: catalogPage.activeGenre !== ""
+                height: 24
+                width: gChipTxt.implicitWidth + 24
+                radius: 12
+                color: Theme.surfaceTonalActive
+                Text {
+                    id: gChipTxt
+                    anchors.left: parent.left
+                    anchors.leftMargin: 10
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: catalogPage.activeGenre + "  \u00D7"
+                    font.family: Theme.fontSans
+                    font.pixelSize: 11
+                    font.weight: Font.SemiBold
+                    color: Theme.goldBright
+                }
+                MouseArea {
+                    anchors.fill: parent
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: { catalogPage.activeGenre = ""; catalogPage.reload(); }
+                }
+            }
+
+            Rectangle {
+                visible: catalogPage.sortMode !== "recent"
+                height: 24
+                width: sChipTxt.implicitWidth + 24
+                radius: 12
+                color: Theme.surfaceTonal
+                Text {
+                    id: sChipTxt
+                    anchors.left: parent.left
+                    anchors.leftMargin: 10
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: "Sort: " + catalogPage.sortMode.toUpperCase() + "  \u00D7"
+                    font.family: Theme.fontMono
+                    font.pixelSize: 10
+                    font.weight: Font.Bold
+                    color: Theme.textSub
+                }
+                MouseArea {
+                    anchors.fill: parent
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: catalogPage.sortMode = "recent"
                 }
             }
         }
@@ -291,10 +289,11 @@ Item {
                 clip: true
                 cacheBuffer: 720
                 boundsBehavior: Flickable.StopAtBounds
-                readonly property int columnsCount: Math.max(1, Math.floor((width - 10) / 196))
-                cellWidth: Math.max(176, Math.floor((width - 10) / columnsCount))
-                readonly property real cardTargetWidth: Math.max(168, Math.min(226, cellWidth - 14))
-                cellHeight: Math.round(cardTargetWidth * 1.355) + 88
+                readonly property real densityBase: Theme.cardDensity === "compact" ? 168 : (Theme.cardDensity === "cozy" ? 236 : 196)
+                readonly property int columnsCount: Math.max(1, Math.floor((width - 10) / densityBase))
+                cellWidth: Math.max(156, Math.floor((width - 10) / columnsCount))
+                readonly property real cardTargetWidth: Math.max(146, Math.min(248, cellWidth - 16))
+                cellHeight: Math.round(cardTargetWidth * 1.355) + 84
                 model: catalogPage.displayList
 
                 ScrollBar.vertical: ScrollBar {
@@ -304,7 +303,6 @@ Item {
 
                 SmoothScrollBehavior {
                     id: catSmooth
-                    anchors.fill: parent
                     target: grid
                 }
 
@@ -347,8 +345,12 @@ Item {
 
                 Column {
                     id: emptyCol
-                    anchors.fill: parent
-                    anchors.margins: 19
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.top: parent.top
+                    anchors.leftMargin: 19
+                    anchors.rightMargin: 19
+                    anchors.topMargin: 19
                     spacing: 10
 
                     Text {
@@ -393,6 +395,115 @@ Item {
                 compact: true
                 variant: "gold"
                 onClicked: grid.contentY = 0
+            }
+        }
+    }
+
+    // Floating Filters & Sort Popover
+    Item {
+        visible: catalogPage.filtersOpen
+        anchors.fill: parent
+        z: Theme.layerPopover
+
+        MouseArea {
+            anchors.fill: parent
+            onClicked: catalogPage.filtersOpen = false
+        }
+
+        GlassPanel {
+            anchors.top: parent.top
+            anchors.right: parent.right
+            anchors.topMargin: 64
+            anchors.rightMargin: 28
+            width: Math.min(340, parent.width - 56)
+            height: Math.min(parent.height - 96, popCol.implicitHeight + 28)
+            panelRadius: 16
+            elevation: "floating"
+            accentRim: true
+
+            MouseArea { anchors.fill: parent }
+
+            ColumnLayout {
+                id: popCol
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.top: parent.top
+                anchors.margins: 14
+                spacing: 12
+
+                Text {
+                    text: "SORT BY"
+                    font.family: Theme.fontMono
+                    font.pixelSize: 10
+                    font.weight: Font.Bold
+                    color: Theme.muted
+                }
+                Flow {
+                    Layout.fillWidth: true
+                    spacing: 6
+                    Repeater {
+                        model: [
+                            { id: "recent", lbl: "Recently Added" },
+                            { id: "rating", lbl: "Rating" },
+                            { id: "year", lbl: "Year" },
+                            { id: "alpha", lbl: "A\u2013Z" }
+                        ]
+                        delegate: GoldButton {
+                            text: modelData.lbl
+                            variant: catalogPage.sortMode === modelData.id ? "gold" : "ghost"
+                            selected: catalogPage.sortMode === modelData.id
+                            compact: true
+                            onClicked: catalogPage.sortMode = modelData.id
+                        }
+                    }
+                }
+
+                Rectangle {
+                    visible: App.genres.length > 0 && catalogPage.activeType !== "mylist"
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 1
+                    color: Theme.dividerSubtle
+                }
+
+                Text {
+                    visible: App.genres.length > 0 && catalogPage.activeType !== "mylist"
+                    text: "GENRE"
+                    font.family: Theme.fontMono
+                    font.pixelSize: 10
+                    font.weight: Font.Bold
+                    color: Theme.muted
+                }
+
+                Flow {
+                    visible: App.genres.length > 0 && catalogPage.activeType !== "mylist"
+                    Layout.fillWidth: true
+                    spacing: 6
+                    GoldButton {
+                        text: "All"
+                        variant: catalogPage.activeGenre === "" ? "gold" : "ghost"
+                        compact: true
+                        onClicked: {
+                            catalogPage.activeGenre = "";
+                            grid.contentY = 0;
+                            catalogPage.reload();
+                            catalogPage.filtersOpen = false;
+                        }
+                    }
+                    Repeater {
+                        model: App.genres
+                        delegate: GoldButton {
+                            text: modelData
+                            variant: catalogPage.activeGenre === modelData ? "gold" : "ghost"
+                            compact: true
+                            onClicked: {
+                                catalogPage.activeGenre = (catalogPage.activeGenre === modelData) ? "" : modelData;
+                                grid.contentY = 0;
+                                catalogPage.reload();
+                                catalogPage.filtersOpen = false;
+                            }
+                        }
+                    }
+                }
             }
         }
     }

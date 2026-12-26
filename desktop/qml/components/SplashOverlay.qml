@@ -1,8 +1,11 @@
 import QtQuick
-import QtQuick.Layouts
 import "../theme"
 
-// Stage 2 Aurora Cinema Splash Reveal adapted from Android AuroraSplashOverlay.kt
+// Flagship Fusion Raymarched 3D Prism Splash (5.4s, click anywhere to skip):
+// - Compiled Qt 6 ShaderEffect (.qsb) rendering wavy cyan/emerald/gold aurora curtains, stardust,
+//   and a spinning 3D refractive Play Prism with subtle RGB chromatic dispersion & gold specular rim
+// - 4 frosted 3D-perspective ecosystem chips orbiting inward & fusing into the prism core
+// - Letter-by-letter flip-up AuroraPlay wordmark, "Movies · Series · Live TV · Music" & "Always ad-free" pill
 Item {
     id: splash
     signal finished()
@@ -11,270 +14,274 @@ Item {
     z: 200
 
     property bool dismissing: false
-    property real orbitalAngle: 0
-    property real ambientPulse: 0.90
-    property real emblemScale: 0.78
-    property real emblemOpacity: 0.0
-    property real wordOpacity: 0.0
-    property real wordOffsetY: 16
-    property real wordSpacing: 3.8
-    property real subtitleOpacity: 0.0
-    property real loadProgress: 0.0
+    property real elapsedSec: 0.0
+    readonly property real durationSec: 5.4
+    readonly property real unitPx: Math.min(width, height * 0.56) / 100.0
+    readonly property var titleChars: ["A", "u", "r", "o", "r", "a", "P", "l", "a", "y"]
+
+    function clamp01(x) { return Math.max(0.0, Math.min(1.0, x)); }
+    function seg(t, a, b) { return clamp01((t - a) / Math.max(0.0001, b - a)); }
+    function easeOutCubic(x) { return 1.0 - Math.pow(1.0 - x, 3); }
+    function easeInOutCubic(x) { return x < 0.5 ? 4 * x * x * x : 1.0 - Math.pow(-2 * x + 2, 3) / 2; }
+    function easeOutBack(x) { return 1.0 + 2.1 * Math.pow(x - 1.0, 3) + 1.1 * Math.pow(x - 1.0, 2); }
 
     function dismissNow() {
         if (dismissing) return;
         dismissing = true;
+        frameClock.stop();
         fadeOutAnim.start();
     }
 
     opacity: 1.0
     scale: 1.0
 
-    // Translucent Smoked / Ivory Cinema Backdrop
+    // Fallback solid background before first shader frame
     Rectangle {
         anchors.fill: parent
-        color: Theme.dark ? "#040509" : "#F3EFE6"
+        color: Theme.dark ? "#05070C" : "#FBF8F1"
     }
 
-    // Static one-shot Aurora curtain + radial halo Canvases (painted once, scaled via GPU transform - zero 60Hz Canvas repaints)
-    Canvas {
-        id: bgWaves
+    // Native Qt 6 Compiled GLSL Raymarched ShaderEffect (0% WebEngine overhead!)
+    ShaderEffect {
+        id: shaderBackdrop
         anchors.fill: parent
-        antialiasing: true
-        onWidthChanged: requestPaint()
-        onHeightChanged: requestPaint()
-        onPaint: {
-            var ctx = getContext("2d");
-            ctx.clearRect(0, 0, width, height);
+        visible: splash.visible
+        // Slightly cap resolution on huge monitors for locked 60 FPS on integrated GPUs
+        layer.enabled: width > 1280
+        layer.textureSize: Qt.size(Math.min(1280, Math.max(320, Math.round(width * 0.72))),
+                                   Math.min(800, Math.max(200, Math.round(height * 0.72))))
+        layer.smooth: true
 
-            // Aurora Curtain 1
-            ctx.beginPath();
-            ctx.moveTo(-width * 0.06, height * 0.39);
-            ctx.bezierCurveTo(width * 0.28, height * 0.27, width * 0.58, height * 0.45, width * 1.06, height * 0.31);
-            var g1 = ctx.createLinearGradient(0, 0, width, 0);
-            g1.addColorStop(0.0, "rgba(56, 189, 248, 0.0)");
-            g1.addColorStop(0.45, Theme.dark ? "rgba(56, 189, 248, 0.16)" : "rgba(56, 189, 248, 0.14)");
-            g1.addColorStop(0.75, Theme.dark ? "rgba(52, 211, 153, 0.18)" : "rgba(52, 211, 153, 0.14)");
-            g1.addColorStop(1.0, "rgba(0,0,0,0)");
-            ctx.strokeStyle = g1;
-            ctx.lineWidth = 42;
-            ctx.lineCap = "round";
-            ctx.stroke();
-
-            // Aurora Curtain 2
-            ctx.beginPath();
-            ctx.moveTo(-width * 0.06, height * 0.46);
-            ctx.bezierCurveTo(width * 0.34, height * 0.36, width * 0.64, height * 0.52, width * 1.06, height * 0.41);
-            var g2 = ctx.createLinearGradient(0, 0, width, 0);
-            g2.addColorStop(0.0, "rgba(212, 175, 55, 0.0)");
-            g2.addColorStop(0.5, Theme.dark ? "rgba(246, 223, 138, 0.16)" : "rgba(212, 175, 55, 0.20)");
-            g2.addColorStop(1.0, "rgba(0,0,0,0)");
-            ctx.strokeStyle = g2;
-            ctx.lineWidth = 26;
-            ctx.stroke();
+        property vector2d uResolution: Qt.vector2d(Math.max(1, width), Math.max(1, height))
+        property real uTime: splash.elapsedSec
+        property real uForm: {
+            var f = splash.seg(splash.elapsedSec, 2.55, 3.55);
+            return f > 0.0 ? splash.easeOutBack(f) : 0.0;
         }
-    }
-
-    Canvas {
-        id: radialHalo
-        anchors.horizontalCenter: parent.horizontalCenter
-        anchors.verticalCenter: parent.verticalCenter
-        anchors.verticalCenterOffset: -Math.round(parent.height * 0.06)
-        readonly property real haloDim: Math.min(760, Math.round(Math.min(parent.width, parent.height) * 0.92))
-        width: haloDim
-        height: haloDim
-        scale: splash.ambientPulse
-        onWidthChanged: requestPaint()
-        Component.onCompleted: requestPaint()
-        onPaint: {
-            var ctx = getContext("2d");
-            ctx.clearRect(0, 0, width, height);
-            var cx = width * 0.5;
-            var cy = height * 0.5;
-            var r = width * 0.5;
-            var gRad = ctx.createRadialGradient(cx, cy, 4, cx, cy, Math.max(20, r));
-            gRad.addColorStop(0.0, Theme.dark ? "rgba(52, 211, 153, 0.18)" : "rgba(56, 189, 248, 0.16)");
-            gRad.addColorStop(0.38, Theme.dark ? "rgba(56, 189, 248, 0.14)" : "rgba(212, 175, 55, 0.22)");
-            gRad.addColorStop(0.70, Theme.dark ? "rgba(212, 175, 55, 0.08)" : "rgba(250, 227, 156, 0.08)");
-            gRad.addColorStop(1.0, "rgba(0, 0, 0, 0.0)");
-            ctx.fillStyle = gRad;
-            ctx.fillRect(0, 0, width, height);
+        property real uRotY: {
+            var spin = (1.0 - splash.easeOutCubic(splash.seg(splash.elapsedSec, 2.55, 4.35))) * 6.2832;
+            var sway = 0.30 * Math.sin((splash.elapsedSec - 4.35) * 1.35) * splash.seg(splash.elapsedSec, 3.85, 4.65);
+            return spin + sway;
         }
+        property real uRotX: 0.12 * Math.sin(splash.elapsedSec * 1.45)
+        property real uFlash: Math.exp(-Math.pow((splash.elapsedSec - 2.68) * 5.0, 2.0)) * 0.92
+        property real uUnit: (0.62 * splash.unitPx * 100.0) / Math.max(1.0, Math.min(width, height))
+        property real uLight: Theme.dark ? 0.0 : 1.0
+        property color uAccent: Theme.gold
+
+        fragmentShader: "qrc:/qt/qml/AuroraPlayDesktop/resources/shaders/aurora_splash.frag.qsb"
     }
 
-    NumberAnimation on ambientPulse {
-        running: splash.visible && !splash.dismissing
-        from: 0.92; to: 1.08; duration: 1800
-        loops: Animation.Infinite
-        easing.type: Easing.InOutSine
-    }
+    // 4 Orbiting Frosted 3D-Perspective Chips merging into the Play Prism
+    Repeater {
+        model: [
+            { label: "Movies",  icon: "grid",       accent: "#F6DF8A" },
+            { label: "Series",  icon: "play",       accent: "#38BDF8" },
+            { label: "Live TV", icon: "device",     accent: "#34D399" },
+            { label: "Music",   icon: "music_note", accent: "#E6C35A" }
+        ]
+        delegate: Rectangle {
+            readonly property real enterT: splash.easeOutCubic(splash.seg(splash.elapsedSec, 0.25 + index * 0.15, 1.08 + index * 0.15))
+            readonly property real mergeT: splash.easeInOutCubic(splash.seg(splash.elapsedSec, 1.92, 2.74))
+            readonly property real ang: index * Math.PI * 0.5 - 2.36 + (splash.elapsedSec - 0.85) * 0.60 + mergeT * 1.85
+            readonly property real rad: splash.unitPx * (30.0 + (1.0 - enterT) * 44.0) * (1.0 - mergeT)
+            readonly property real chipScale: 1.0 - 0.76 * mergeT
 
-    NumberAnimation on orbitalAngle {
-        running: splash.visible && !splash.dismissing
-        from: 0; to: 360; duration: 5400
-        loops: Animation.Infinite
-    }
+            width: Math.max(54, splash.unitPx * 20.5)
+            height: Math.max(62, splash.unitPx * 23.0)
+            radius: Math.max(14, splash.unitPx * 4.8)
+            x: splash.width * 0.5 - width * 0.5 + Math.cos(ang) * rad
+            y: splash.height * 0.41 - height * 0.5 + Math.sin(ang) * rad * 1.06
+            opacity: enterT * (1.0 - splash.seg(splash.elapsedSec, 2.46, 2.74))
 
-    Column {
-        anchors.centerIn: parent
-        spacing: 18
+            color: Theme.dark ? Qt.rgba(0.11, 0.14, 0.20, 0.58) : Qt.rgba(1.0, 0.99, 0.96, 0.78)
+            border.width: 1
+            border.color: Theme.dark ? Qt.rgba(0.96, 0.87, 0.54, 0.44) : Qt.rgba(0.71, 0.54, 0.11, 0.40)
 
-        Item {
-            width: 176
-            height: 176
-            anchors.horizontalCenter: parent.horizontalCenter
+            transform: [
+                Scale {
+                    origin.x: width * 0.5
+                    origin.y: height * 0.5
+                    xScale: chipScale
+                    yScale: chipScale
+                },
+                Rotation {
+                    origin.x: width * 0.5
+                    origin.y: height * 0.5
+                    axis { x: 0; y: 1; z: 0 }
+                    angle: -Math.cos(ang) * 26.0 + (1.0 - enterT) * 78.0
+                },
+                Rotation {
+                    origin.x: width * 0.5
+                    origin.y: height * 0.5
+                    axis { x: 1; y: 0; z: 0 }
+                    angle: Math.sin(ang) * 16.0
+                }
+            ]
 
-            // Rotating Orbital Telemetry Sweep Ring
-            Canvas {
-                anchors.fill: parent
-                antialiasing: true
-                rotation: splash.orbitalAngle
-                opacity: splash.emblemOpacity
-                onPaint: {
-                    var ctx = getContext("2d");
-                    ctx.clearRect(0, 0, width, height);
-                    var pad = 8;
-                    var cx = width * 0.5;
-                    var cy = height * 0.5;
-                    var rad = (Math.min(width, height) - pad * 2) * 0.5;
-                    var gArc = ctx.createLinearGradient(0, 0, width, height);
-                    gArc.addColorStop(0.0, "#38BDF8");
-                    gArc.addColorStop(0.5, "#34D399");
-                    gArc.addColorStop(1.0, "#F6DF8A");
-                    ctx.beginPath();
-                    ctx.arc(cx, cy, rad, -Math.PI * 0.6, Math.PI * 0.72, false);
-                    ctx.strokeStyle = gArc;
-                    ctx.lineWidth = 2.4;
-                    ctx.lineCap = "round";
-                    ctx.stroke();
+            // Curved upper liquid-glass dome glare
+            Rectangle {
+                anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top
+                anchors.margins: 1
+                height: Math.round(parent.height * 0.45)
+                topLeftRadius: Math.max(4, parent.radius - 1)
+                topRightRadius: Math.max(4, parent.radius - 1)
+                gradient: Gradient {
+                    GradientStop { position: 0.0; color: Qt.rgba(1, 1, 1, Theme.dark ? 0.20 : 0.72) }
+                    GradientStop { position: 1.0; color: "transparent" }
                 }
             }
 
-            // Pure Liquid Glass Prism Box holding Aurora Ribbon Play Crest
-            GlassPanel {
+            Column {
                 anchors.centerIn: parent
-                width: 124
-                height: 124
-                panelRadius: 34
-                strong: true
-                accentRim: true
-                scale: splash.emblemScale
-                opacity: splash.emblemOpacity
+                spacing: Math.max(5, splash.unitPx * 1.8)
 
-                AuroraCrest {
-                    anchors.centerIn: parent
-                    emblemSize: 94
-                    animatedSheen: false
-                }
-            }
-        }
-
-        Column {
-            anchors.horizontalCenter: parent.horizontalCenter
-            spacing: 8
-            opacity: splash.wordOpacity
-            transform: Translate { y: splash.wordOffsetY }
-
-            AuroraWordmark {
-                anchors.horizontalCenter: parent.horizontalCenter
-                fontSize: 28
-                letterSpacing: splash.wordSpacing
-            }
-
-            Row {
-                anchors.horizontalCenter: parent.horizontalCenter
-                spacing: 10
-                opacity: splash.subtitleOpacity
-
-                Rectangle {
-                    width: 26; height: 1
-                    anchors.verticalCenter: parent.verticalCenter
-                    gradient: Gradient {
-                        orientation: Gradient.Horizontal
-                        GradientStop { position: 0.0; color: "transparent" }
-                        GradientStop { position: 1.0; color: "#34D399" }
-                    }
+                AuroraIcon {
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    name: modelData.icon
+                    iconSize: Math.max(18, Math.round(splash.unitPx * 6.4))
+                    color: Theme.dark ? modelData.accent : "#8A6410"
                 }
 
                 Text {
-                    text: "PRIVATE CINEMA"
-                    font.family: Theme.fontMono
-                    font.pixelSize: 11
-                    font.weight: Font.Bold
-                    font.letterSpacing: 3.4
-                    color: Theme.goldBright
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    text: modelData.label
+                    font.family: Theme.fontSans
+                    font.pixelSize: Math.max(10, Math.round(splash.unitPx * 3.0))
+                    font.weight: Font.DemiBold
+                    color: Theme.dark ? "#F8FAFC" : "#1D1708"
                 }
+            }
+        }
+    }
 
-                Rectangle {
-                    width: 26; height: 1
-                    anchors.verticalCenter: parent.verticalCenter
-                    gradient: Gradient {
-                        orientation: Gradient.Horizontal
-                        GradientStop { position: 0.0; color: Theme.goldBright }
-                        GradientStop { position: 1.0; color: "transparent" }
-                    }
+    // Center Brand Reveal: Flip-Up "AuroraPlay" + Ecosystem Subtitle + "Always ad-free" Pill
+    Column {
+        anchors.horizontalCenter: parent.horizontalCenter
+        y: Math.round(splash.height * 0.625)
+        spacing: Math.max(8, Math.round(splash.unitPx * 2.4))
+
+        Row {
+            anchors.horizontalCenter: parent.horizontalCenter
+            spacing: 1
+
+            Repeater {
+                model: splash.titleChars
+                delegate: Text {
+                    readonly property real lt: splash.easeOutCubic(splash.seg(splash.elapsedSec, 3.18 + index * 0.055, 3.82 + index * 0.055))
+                    readonly property bool isPlayPart: index >= 6
+                    text: modelData
+                    font.family: Theme.fontSans
+                    font.pixelSize: Math.max(28, Math.round(splash.unitPx * 9.8))
+                    font.weight: Font.Bold
+                    color: isPlayPart ? (Theme.dark ? "#F6DF8A" : "#9A6E12") : (Theme.dark ? "#FFFFFF" : "#1D1708")
+                    opacity: lt
+                    transform: [
+                        Translate { y: (1.0 - lt) * splash.unitPx * 6.5 },
+                        Rotation {
+                            origin.x: width * 0.5
+                            origin.y: height * 0.5
+                            axis { x: 1; y: 0; z: 0 }
+                            angle: (1.0 - lt) * -78.0
+                        }
+                    ]
                 }
             }
         }
 
-        // Sleek Aurora-to-Gold loading filament
+        Text {
+            readonly property real st: splash.easeOutCubic(splash.seg(splash.elapsedSec, 4.02, 4.58))
+            anchors.horizontalCenter: parent.horizontalCenter
+            text: "Movies  \u00b7  Series  \u00b7  Live TV  \u00b7  Music"
+            font.family: Theme.fontSans
+            font.pixelSize: Math.max(12, Math.round(splash.unitPx * 3.1))
+            font.weight: Font.Medium
+            color: Theme.dark ? Qt.rgba(0.85, 0.90, 0.96, 0.80) : "#6B5A30"
+            opacity: st
+            transform: Translate { y: (1.0 - st) * splash.unitPx * 3.5 }
+        }
+
+        Rectangle {
+            readonly property real pt: splash.easeOutCubic(splash.seg(splash.elapsedSec, 4.30, 4.86))
+            anchors.horizontalCenter: parent.horizontalCenter
+            height: Math.max(26, Math.round(splash.unitPx * 6.6))
+            width: pillLbl.implicitWidth + 30
+            radius: height * 0.5
+            opacity: pt
+            transform: Translate { y: (1.0 - pt) * splash.unitPx * 3.5 }
+            color: Theme.dark ? Qt.rgba(0.96, 0.87, 0.54, 0.14) : Qt.rgba(1.0, 0.98, 0.92, 0.82)
+            border.width: 1
+            border.color: Theme.dark ? Qt.rgba(0.96, 0.87, 0.54, 0.45) : Qt.rgba(0.66, 0.48, 0.09, 0.42)
+
+            Text {
+                id: pillLbl
+                anchors.centerIn: parent
+                text: "Always ad-free"
+                font.family: Theme.fontSans
+                font.pixelSize: Math.max(11, Math.round(splash.unitPx * 2.85))
+                font.weight: Font.DemiBold
+                color: Theme.dark ? "#F6DF8A" : "#8A6410"
+            }
+        }
+    }
+
+    // Minimal Bottom Progress Filament + Skip Cue
+    Column {
+        anchors.horizontalCenter: parent.horizontalCenter
+        anchors.bottom: parent.bottom
+        anchors.bottomMargin: 24
+        spacing: 9
+
         Rectangle {
             anchors.horizontalCenter: parent.horizontalCenter
-            width: 156
-            height: 4
-            radius: 2
-            opacity: splash.wordOpacity
-            color: Theme.dark ? Qt.rgba(1, 1, 1, 0.14) : Qt.rgba(0.06, 0.09, 0.16, 0.10)
+            width: 196
+            height: 2.5
+            radius: 1.25
+            color: Theme.dark ? Qt.rgba(1, 1, 1, 0.14) : Qt.rgba(0.11, 0.09, 0.03, 0.12)
             clip: true
 
             Rectangle {
-                height: parent.height
-                width: Math.round(parent.width * splash.loadProgress)
-                radius: 2
+                anchors.fill: parent
+                radius: 1.25
+                transform: Scale {
+                    origin.x: 0
+                    origin.y: 0
+                    xScale: splash.clamp01(splash.elapsedSec / splash.durationSec)
+                }
                 gradient: Gradient {
                     orientation: Gradient.Horizontal
                     GradientStop { position: 0.0; color: "#38BDF8" }
-                    GradientStop { position: 0.35; color: "#34D399" }
-                    GradientStop { position: 0.70; color: "#F6DF8A" }
-                    GradientStop { position: 1.0; color: "#D4AF37" }
+                    GradientStop { position: 0.45; color: "#34D399" }
+                    GradientStop { position: 1.0; color: "#F6DF8A" }
                 }
             }
         }
+
+        Text {
+            anchors.horizontalCenter: parent.horizontalCenter
+            text: "Click anywhere to skip"
+            font.family: Theme.fontMono
+            font.pixelSize: 10
+            color: Theme.dark ? Qt.rgba(1, 1, 1, 0.36) : Qt.rgba(0.11, 0.09, 0.03, 0.38)
+        }
     }
 
-    ParallelAnimation {
-        id: revealAnim
-        running: true
-        NumberAnimation { target: splash; property: "emblemOpacity"; to: 1.0; duration: 380; easing.type: Easing.OutCubic }
-        NumberAnimation { target: splash; property: "emblemScale"; to: 1.0; duration: 540; easing.type: Easing.OutBack }
-        SequentialAnimation {
-            PauseAnimation { duration: 70 }
-            ParallelAnimation {
-                NumberAnimation { target: splash; property: "wordOpacity"; to: 1.0; duration: 300; easing.type: Easing.OutCubic }
-                NumberAnimation { target: splash; property: "wordOffsetY"; to: 0; duration: 320; easing.type: Easing.OutCubic }
-                NumberAnimation { target: splash; property: "wordSpacing"; to: 0.6; duration: 420; easing.type: Easing.OutCubic }
+    // Monotonic VSync FrameAnimation stops immediately on skip / finish
+    FrameAnimation {
+        id: frameClock
+        running: splash.visible && !splash.dismissing
+        onTriggered: {
+            splash.elapsedSec += Math.min(0.05, Math.max(0.001, frameTime));
+            if (splash.elapsedSec >= splash.durationSec) {
+                splash.dismissNow();
             }
         }
-        SequentialAnimation {
-            PauseAnimation { duration: 150 }
-            NumberAnimation { target: splash; property: "subtitleOpacity"; to: 1.0; duration: 280; easing.type: Easing.OutCubic }
-        }
-        SequentialAnimation {
-            PauseAnimation { duration: 100 }
-            NumberAnimation { target: splash; property: "loadProgress"; to: 1.0; duration: 680; easing.type: Easing.InOutCubic }
-        }
-    }
-
-    Timer {
-        interval: 820
-        running: true
-        onTriggered: splash.dismissNow()
     }
 
     ParallelAnimation {
         id: fadeOutAnim
-        NumberAnimation { target: splash; property: "opacity"; to: 0.0; duration: 240; easing.type: Easing.InOutCubic }
-        NumberAnimation { target: splash; property: "scale"; to: 1.03; duration: 240; easing.type: Easing.InOutCubic }
+        NumberAnimation { target: splash; property: "opacity"; to: 0.0; duration: 300; easing.type: Easing.OutCubic }
+        NumberAnimation { target: splash; property: "scale"; to: 1.025; duration: 300; easing.type: Easing.OutCubic }
         onFinished: {
             splash.visible = false;
             splash.finished();

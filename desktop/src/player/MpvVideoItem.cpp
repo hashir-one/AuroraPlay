@@ -3,6 +3,7 @@
 
 #include <QHash>
 #include <QMetaObject>
+#include <QMutexLocker>
 #include <QOpenGLContext>
 #include <QOpenGLBuffer>
 #include <QOpenGLFramebufferObject>
@@ -10,6 +11,7 @@
 #include <QOpenGLFunctions>
 #include <QOpenGLShaderProgram>
 #include <QOpenGLVertexArrayObject>
+#include <QPointer>
 #include <QQuickOpenGLUtils>
 #include <QQuickWindow>
 #include <QUrl>
@@ -59,28 +61,39 @@ void* mpvGetProcAddress(void* /*ctx*/, const char* name) {
     return nullptr;
 }
 
-struct MpvCallbackCtx {
-    MpvVideoItem* item = nullptr;
-    std::shared_ptr<std::atomic<bool>> alive;
-};
-
 void onMpvWakeupCallback(void* ctx) {
-    auto* cb = static_cast<MpvCallbackCtx*>(ctx);
-    if (!cb || !cb->alive || !cb->alive->load()) return;
-    auto alive = cb->alive;
-    MpvVideoItem* item = cb->item;
-    QMetaObject::invokeMethod(item, [item, alive]() {
-        if (alive && alive->load()) item->onMpvEvents();
+    auto* holder = static_cast<std::shared_ptr<CallbackGate>*>(ctx);
+    if (!holder) return;
+    const std::shared_ptr<CallbackGate> gate = *holder;
+    if (!gate) return;
+    QMutexLocker lk(&gate->mu);
+    if (!gate->alive || !gate->target) return;
+    QMetaObject::invokeMethod(gate->target, [gate]() {
+        MpvVideoItem* item = nullptr;
+        {
+            QMutexLocker lk2(&gate->mu);
+            if (!gate->alive || !gate->target) return;
+            item = static_cast<MpvVideoItem*>(gate->target);
+        }
+        item->onMpvEvents();
     }, Qt::QueuedConnection);
 }
 
 void onMpvRenderUpdateCallback(void* ctx) {
-    auto* cb = static_cast<MpvCallbackCtx*>(ctx);
-    if (!cb || !cb->alive || !cb->alive->load()) return;
-    auto alive = cb->alive;
-    MpvVideoItem* item = cb->item;
-    QMetaObject::invokeMethod(item, [item, alive]() {
-        if (alive && alive->load()) item->update();
+    auto* holder = static_cast<std::shared_ptr<CallbackGate>*>(ctx);
+    if (!holder) return;
+    const std::shared_ptr<CallbackGate> gate = *holder;
+    if (!gate) return;
+    QMutexLocker lk(&gate->mu);
+    if (!gate->alive || !gate->target) return;
+    QMetaObject::invokeMethod(gate->target, [gate]() {
+        MpvVideoItem* item = nullptr;
+        {
+            QMutexLocker lk2(&gate->mu);
+            if (!gate->alive || !gate->target) return;
+            item = static_cast<MpvVideoItem*>(gate->target);
+        }
+        item->update();
     }, Qt::QueuedConnection);
 }
 } // namespace
@@ -91,20 +104,30 @@ public:
         : m_item(const_cast<MpvVideoItem*>(item)),
           m_api(loadMpvApi()),
           m_session(item ? item->m_session : nullptr),
-          m_alive(item ? item->m_alive : nullptr),
+          m_gate(item ? item->m_gate : nullptr),
           m_renderActive(item ? item->m_renderActive : nullptr) {}
 
     ~MpvRenderer() override {
-        m_cornerVao.destroy();
-        m_cornerVbo.destroy();
-        m_cornerProgram.reset();
+        if (m_sgConn) {
+            QObject::disconnect(m_sgConn);
+        }
+        cleanupGL();
+    }
+
+    void cleanupGL() {
+        if (QOpenGLContext::currentContext() != nullptr) {
+            m_cornerVao.destroy();
+            m_cornerVbo.destroy();
+            m_cornerProgram.reset();
+        }
         if (m_renderCtx && m_api.render_context_free) {
-            m_api.render_context_set_update_callback(m_renderCtx, nullptr, nullptr);
+            if (m_api.render_context_set_update_callback) {
+                m_api.render_context_set_update_callback(m_renderCtx, nullptr, nullptr);
+            }
             m_api.render_context_free(m_renderCtx);
             m_renderCtx = nullptr;
         }
-        delete m_renderCbCtx;
-        m_renderCbCtx = nullptr;
+        m_renderGateHolder.reset();
     }
 
     QOpenGLFramebufferObject* createFramebufferObject(const QSize& size) override {
@@ -116,15 +139,22 @@ public:
                 {MPV_RENDER_PARAM_INVALID, nullptr},
             };
             if (m_api.render_context_create(&m_renderCtx, m_session->handle, params) >= 0) {
-                delete m_renderCbCtx;
-                m_renderCbCtx = new MpvCallbackCtx{m_item, m_alive};
-                m_api.render_context_set_update_callback(m_renderCtx, onMpvRenderUpdateCallback, m_renderCbCtx);
-                if (m_alive && m_alive->load() && m_item) {
-                    auto alive = m_alive;
-                    MpvVideoItem* item = m_item;
-                    QMetaObject::invokeMethod(item, [item, alive]() {
-                        if (alive && alive->load()) item->onRendererReady();
-                    }, Qt::QueuedConnection);
+                m_renderGateHolder = m_gate;
+                m_api.render_context_set_update_callback(m_renderCtx, onMpvRenderUpdateCallback, &m_renderGateHolder);
+                if (m_gate) {
+                    QMutexLocker lk(&m_gate->mu);
+                    if (m_gate->alive && m_gate->target) {
+                        auto gate = m_gate;
+                        QMetaObject::invokeMethod(m_gate->target, [gate]() {
+                            MpvVideoItem* itemPtr = nullptr;
+                            {
+                                QMutexLocker lk2(&gate->mu);
+                                if (!gate->alive || !gate->target) return;
+                                itemPtr = static_cast<MpvVideoItem*>(gate->target);
+                            }
+                            itemPtr->onRendererReady();
+                        }, Qt::QueuedConnection);
+                    }
                 }
             }
         }
@@ -133,8 +163,20 @@ public:
     }
 
     void synchronize(QQuickFramebufferObject* item) override {
-        m_window = item ? item->window() : nullptr;
+        QQuickWindow* nextWin = item ? item->window() : nullptr;
+        if (nextWin != m_window) {
+            if (m_sgConn) {
+                QObject::disconnect(m_sgConn);
+            }
+            m_window = nextWin;
+            if (m_window) {
+                m_sgConn = QObject::connect(m_window, &QQuickWindow::sceneGraphInvalidated, m_window, [this]() {
+                    cleanupGL();
+                }, Qt::DirectConnection);
+            }
+        }
         if (auto* v = qobject_cast<MpvVideoItem*>(item)) {
+            m_item = v;
             const qreal dpr = m_window ? m_window->effectiveDevicePixelRatio() : 1.0;
             m_cornerRadiusPx = static_cast<float>(qMax(0.0, v->cornerRadius()) * dpr);
         }
@@ -173,6 +215,7 @@ public:
             {MPV_RENDER_PARAM_INVALID, nullptr},
         };
         m_api.render_context_render(m_renderCtx, params);
+        QQuickOpenGLUtils::resetOpenGLState();
         fbo->bind();
         applyRoundedCornersGL(fbo->width(), fbo->height(), m_cornerRadiusPx);
         QQuickOpenGLUtils::resetOpenGLState();
@@ -271,25 +314,28 @@ private:
         fn->glDisable(GL_BLEND);
     }
 
-    MpvVideoItem* m_item = nullptr;
+    QPointer<MpvVideoItem> m_item;
     QQuickWindow* m_window = nullptr;
+    QMetaObject::Connection m_sgConn;
     float m_cornerRadiusPx = 0.0f;
     QOpenGLVertexArrayObject m_cornerVao;
     QOpenGLBuffer m_cornerVbo{QOpenGLBuffer::VertexBuffer};
     std::unique_ptr<QOpenGLShaderProgram> m_cornerProgram;
     MpvApiTable m_api;
     std::shared_ptr<MpvHandleOwner> m_session;
-    std::shared_ptr<std::atomic<bool>> m_alive;
+    std::shared_ptr<CallbackGate> m_gate;
+    std::shared_ptr<CallbackGate> m_renderGateHolder;
     std::shared_ptr<std::atomic<bool>> m_renderActive;
-    MpvCallbackCtx* m_renderCbCtx = nullptr;
     mpv_render_context* m_renderCtx = nullptr;
 };
 
 MpvVideoItem::MpvVideoItem(QQuickItem* parent)
     : QQuickFramebufferObject(parent),
       m_api(loadMpvApi()),
-      m_alive(std::make_shared<std::atomic<bool>>(true)),
+      m_gate(std::make_shared<CallbackGate>()),
       m_renderActive(std::make_shared<std::atomic<bool>>(false)) {
+    m_gate->target = this;
+    m_gate->alive = true;
     // OpenGL FBO coordinates with libmpv flipY=0 match Qt 6 scene graph orientation when mirrorVertically=false.
     setMirrorVertically(false);
     setTextureFollowsItemSize(true);
@@ -349,15 +395,14 @@ MpvVideoItem::MpvVideoItem(QQuickItem* parent)
     m_session = std::make_shared<MpvHandleOwner>();
     m_session->api = m_api;
     m_session->handle = rawMpv;
+    m_session->wakeupHolder = std::make_unique<std::shared_ptr<CallbackGate>>(m_gate);
     m_mpv = rawMpv;
 
     if (m_api.request_log_messages) {
         m_api.request_log_messages(m_mpv, "error");
     }
 
-    auto* wakeupCtx = new MpvCallbackCtx{this, m_alive};
-    m_wakeupCtx = wakeupCtx;
-    m_api.set_wakeup_callback(m_mpv, onMpvWakeupCallback, wakeupCtx);
+    m_api.set_wakeup_callback(m_mpv, onMpvWakeupCallback, m_session->wakeupHolder.get());
     m_api.observe_property(m_mpv, 0, "time-pos", MPV_FORMAT_DOUBLE);
     m_api.observe_property(m_mpv, 0, "duration", MPV_FORMAT_DOUBLE);
     m_api.observe_property(m_mpv, 0, "pause", MPV_FORMAT_FLAG);
@@ -382,7 +427,11 @@ MpvVideoItem::MpvVideoItem(QQuickItem* parent)
 }
 
 MpvVideoItem::~MpvVideoItem() {
-    if (m_alive) m_alive->store(false);
+    if (m_gate) {
+        QMutexLocker lk(&m_gate->mu);
+        m_gate->alive = false;
+        m_gate->target = nullptr;
+    }
     if (m_renderActive) m_renderActive->store(false);
     m_progressTimer.stop();
     if (m_mpv) {
@@ -390,13 +439,11 @@ MpvVideoItem::~MpvVideoItem() {
             emit progressReportDue(static_cast<qint64>(m_position * 1000.0),
                                    static_cast<qint64>(m_duration * 1000.0));
         }
+        m_api.set_wakeup_callback(m_mpv, nullptr, nullptr);
         const char* stopCmd[] = {"stop", nullptr};
         m_api.command_async(m_mpv, 0, stopCmd);
-        m_api.set_wakeup_callback(m_mpv, nullptr, nullptr);
         m_mpv = nullptr;
     }
-    delete static_cast<MpvCallbackCtx*>(m_wakeupCtx);
-    m_wakeupCtx = nullptr;
     m_session.reset(); // waits cleanly until any MpvRenderer destroys render_context first
 }
 
@@ -421,7 +468,7 @@ void MpvVideoItem::onRendererReady() {
 }
 
 void MpvVideoItem::loadMedia(const QString& url, double resumeSec, const QVariantList& sidecarSubtitles,
-                             const QString& userAgent, const QString& referrer, bool isLive) {
+                             const QString& userAgent, const QString& referrer, bool isLive, bool startPaused) {
     if (!m_mpv || url.trimmed().isEmpty()) return;
 
     if (m_renderActive) m_renderActive->store(false);
@@ -433,7 +480,7 @@ void MpvVideoItem::loadMedia(const QString& url, double resumeSec, const QVarian
     m_audioPrefApplied = false;
     m_subPrefApplied = false;
     const bool wasPaused = m_paused;
-    m_paused = false;
+    m_paused = startPaused;
     m_position = 0.0;
     m_duration = 0.0;
     m_buffering = true;
@@ -446,7 +493,7 @@ void MpvVideoItem::loadMedia(const QString& url, double resumeSec, const QVarian
     m_videoInfo.clear();
     emit positionChanged();
     emit durationChanged();
-    if (wasPaused) emit pausedChanged();
+    if (wasPaused != m_paused) emit pausedChanged();
     emit bufferingChanged();
     emit tracksChanged();
     emit mediaMetadataChanged();
@@ -729,6 +776,10 @@ void MpvVideoItem::attachPendingSubtitles() {
 
 void MpvVideoItem::onMpvEvents() {
     if (!m_mpv) return;
+    if (m_gate) {
+        QMutexLocker lk(&m_gate->mu);
+        if (!m_gate->alive) return;
+    }
     constexpr int kMaxEventsPerTick = 64;
     int processed = 0;
     while (processed < kMaxEventsPerTick) {
@@ -803,11 +854,20 @@ void MpvVideoItem::onMpvEvents() {
             break;
         }
     }
-    if (m_alive && m_alive->load()) {
-        auto alive = m_alive;
-        QMetaObject::invokeMethod(this, [this, alive]() {
-            if (alive && alive->load()) onMpvEvents();
-        }, Qt::QueuedConnection);
+    if (m_gate) {
+        QMutexLocker lk(&m_gate->mu);
+        if (m_gate->alive && m_gate->target) {
+            auto gate = m_gate;
+            QMetaObject::invokeMethod(m_gate->target, [gate]() {
+                MpvVideoItem* item = nullptr;
+                {
+                    QMutexLocker lk2(&gate->mu);
+                    if (!gate->alive || !gate->target) return;
+                    item = static_cast<MpvVideoItem*>(gate->target);
+                }
+                item->onMpvEvents();
+            }, Qt::QueuedConnection);
+        }
     }
 }
 

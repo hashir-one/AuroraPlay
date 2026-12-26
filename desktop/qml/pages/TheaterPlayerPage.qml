@@ -10,14 +10,43 @@ Item {
     property bool fullscreenActive: false
     property bool pipActive: false
     property bool theaterActive: true
-    property bool drawerOpen: true
+    property bool drawerOpen: false
     property int drawerTab: 0 // 0 = Tracks & Info, 1 = Episodes, 2 = Watch Party, 3 = Saved
     property bool _applyingRemoteSync: false
+    property bool _stoppingPlayback: false
+    property int _bubbleSeq: 0
     property bool controlsVisible: true
     property bool controlsLocked: false
     property bool audioMenuOpen: false
     property bool subMenuOpen: false
-    property bool brightnessMenuOpen: false
+    property bool overflowMenuOpen: false
+    property bool hudEpisodesOpen: false
+    property int hudSelectedSeason: 0
+
+    readonly property var episodeSeasons: {
+        var eps = (App.currentPlayback && App.currentPlayback.episodes) ? App.currentPlayback.episodes : [];
+        var seen = {};
+        var list = [];
+        for (var i = 0; i < eps.length; ++i) {
+            var s = Number(eps[i].season || 1);
+            if (!seen[s]) {
+                seen[s] = true;
+                list.push(s);
+            }
+        }
+        list.sort(function(a, b) { return a - b; });
+        return list;
+    }
+
+    readonly property var hudVisibleEpisodes: {
+        var eps = (App.currentPlayback && App.currentPlayback.episodes) ? App.currentPlayback.episodes : [];
+        if (hudSelectedSeason <= 0) return eps;
+        var out = [];
+        for (var i = 0; i < eps.length; ++i) {
+            if (Number(eps[i].season || 1) === hudSelectedSeason) out.push(eps[i]);
+        }
+        return out;
+    }
     property string seekPulseText: ""
     property bool seekPulseRight: false
     property real seekPulseAlpha: 0.0
@@ -28,12 +57,105 @@ Item {
     signal exitTheater()
     signal toggleFullscreen()
     signal togglePip()
+    signal openShortcutsRequested()
+    signal openJoinPartyRequested()
+
+    function openPartyInspector() {
+        drawerTab = 2;
+        drawerOpen = true;
+    }
+
+    function hostCurrentParty() {
+        if (!App.sync || !App.currentPlayback) return;
+        var liveChId = (App.currentPlayback.is_live && App.currentPlayback.live_channel && App.currentPlayback.live_channel.channel_id)
+                       ? String(App.currentPlayback.live_channel.channel_id)
+                       : "";
+        var hostLabel = (App.activeProfile && App.activeProfile.name)
+                        ? App.activeProfile.name
+                        : (App.displayName || "Host");
+        App.sync.createWatchParty(
+            App.currentPlayback.title || "Watch Party",
+            App.currentPlayback.title_id || 0,
+            App.currentPlayback.raw_stream_url || App.currentPlayback.playback_url || "",
+            App.currentPlayback.is_live ? "live" : "movie",
+            Math.round(mpv.position * 1000),
+            !mpv.paused,
+            App.currentPlayback.msg_id || 0,
+            App.currentPlayback.subtitle || "",
+            App.currentPlayback.poster_url || "",
+            liveChId,
+            hostLabel
+        );
+    }
+
+    function switchCurrentMirror() {
+        App.switchMirrorAndReload(mpv.position);
+    }
 
     readonly property bool hasNextEpisode: !!(App.currentPlayback && App.currentPlayback.next_episode && App.currentPlayback.next_episode.best_file)
     readonly property bool hasEpisodes: !!(App.currentPlayback && App.currentPlayback.episodes && App.currentPlayback.episodes.length > 0)
+    readonly property int activeEpisodeIndex: {
+        var eps = (App.currentPlayback && App.currentPlayback.episodes) ? App.currentPlayback.episodes : [];
+        var mid = Number((App.currentPlayback && App.currentPlayback.msg_id) || 0);
+        if (mid <= 0) return -1;
+        for (var i = 0; i < eps.length; ++i) {
+            var bf = eps[i] && eps[i].best_file;
+            if (bf && Number(bf.msg_id || 0) === mid) return i;
+        }
+        return -1;
+    }
+    readonly property var activeEpisodeObj: {
+        var eps = (App.currentPlayback && App.currentPlayback.episodes) ? App.currentPlayback.episodes : [];
+        var idx = activeEpisodeIndex;
+        return (idx >= 0 && idx < eps.length) ? eps[idx] : null;
+    }
+    readonly property string activeEpisodeCode: {
+        if (activeEpisodeObj) {
+            var s = Number(activeEpisodeObj.season || 1);
+            var e = Number(activeEpisodeObj.episode || 1);
+            return "S" + String(s).padStart(2, '0') + "E" + String(e).padStart(2, '0');
+        }
+        var sub = String((App.currentPlayback && App.currentPlayback.subtitle) || "");
+        var m = sub.match(/S\d+E\d+/i);
+        return m ? m[0].toUpperCase() : "";
+    }
+    readonly property string activeEpisodeName: {
+        if (activeEpisodeObj && activeEpisodeObj.name) return String(activeEpisodeObj.name);
+        if (!activeEpisodeCode) {
+            var sub = String((App.currentPlayback && App.currentPlayback.subtitle) || "");
+            if (sub && sub !== (App.currentPlayback.quality_label || "")) return sub;
+        }
+        return "";
+    }
     readonly property int remainingSec: mpv.duration > 1.0 ? Math.max(0, Math.round(mpv.duration - mpv.position)) : 9999
     readonly property bool showUpNextOverlay: hasNextEpisode && !App.currentPlayback.is_live && mpv.duration > 60 && remainingSec <= 20 && remainingSec >= 0
     readonly property bool showSkipIntro: !skipIntroDismissed && !App.currentPlayback.is_live && !controlsLocked && mpv.duration > 300 && mpv.position >= 12 && mpv.position <= 240
+
+    readonly property bool partyCanControl: !App.sync || !App.sync.partyActive || App.sync.canControlPartyPlayback
+    readonly property bool isPartyChatVisible: theater.theaterActive && !theater.fullscreenActive && !theater.pipActive && theater.drawerOpen && theater.drawerTab === 2 && !!(App.sync && App.sync.partyActive)
+
+    onIsPartyChatVisibleChanged: {
+        if (App.sync) {
+            App.sync.setPartyChatOpen(isPartyChatVisible);
+            if (isPartyChatVisible) {
+                App.sync.markPartyChatRead();
+            }
+        }
+    }
+
+    onDrawerTabChanged: {
+        if (drawerTab === 1 && activeEpisodeIndex >= 0) {
+            Qt.callLater(function() {
+                if (activeEpisodeIndex >= 0 && activeEpisodeIndex < drawerEpisodesList.count) {
+                    drawerEpisodesList.positionViewAtIndex(activeEpisodeIndex, ListView.Center);
+                }
+            });
+        } else if (drawerTab === 2 && partyChatList.count > 0) {
+            Qt.callLater(function() {
+                if (partyChatList.count > 0) partyChatList.positionViewAtEnd();
+            });
+        }
+    }
 
     onRemainingSecChanged: {
         if (!App.currentPlayback.is_live && hasNextEpisode && mpv.duration > 60 && remainingSec <= 25 && remainingSec > 0) {
@@ -57,13 +179,38 @@ Item {
 
     function playNextEpisodeNow() {
         if (!hasNextEpisode) return;
+        if (App.sync && App.sync.partyActive && !App.sync.canControlPartyPlayback) {
+            App.showToast("Only the Watch Party host can switch episodes");
+            return;
+        }
         var nxt = App.currentPlayback.next_episode;
         var nf = nxt.best_file;
+        if (!nf || !nf.stream_url) return;
+        var sNum = Number(nxt.season || 1);
+        var eNum = Number(nxt.episode || 1);
+        var ql = nf.quality_label || "";
+        var sub = "S" + String(sNum).padStart(2, '0') + "E" + String(eNum).padStart(2, '0') +
+                  (ql ? (" \u2022 " + ql) : "");
+        if (App.sync && App.sync.partyActive && App.sync.canControlPartyPlayback) {
+            App.sync.sendPartyMediaChange({
+                title: App.currentPlayback.title || "",
+                subtitle: sub,
+                poster_url: App.currentPlayback.poster_url || "",
+                title_id: App.currentPlayback.title_id || 0,
+                msg_id: nf.msg_id || 0,
+                live_channel_id: "",
+                stream_url: nf.stream_url || "",
+                media_type: "series",
+                position_ms: 0,
+                playing: true,
+                speed: mpv.speed || 1.0
+            });
+        }
         App.playMedia(
             App.currentPlayback.title_id,
             nf.msg_id,
             App.currentPlayback.title,
-            "S" + nxt.season + "E" + nxt.episode + " \u2022 " + (nf.quality_label || ""),
+            sub,
             nf.stream_url,
             nf.download_url,
             nf.file_name,
@@ -72,6 +219,77 @@ Item {
             0.0,
             App.currentPlayback.subtitles || []
         );
+    }
+
+    TextEdit {
+        id: clipboardHelper
+        visible: false
+    }
+
+    function copyTextToClipboard(str) {
+        if (!str) return;
+        clipboardHelper.text = str;
+        clipboardHelper.selectAll();
+        clipboardHelper.copy();
+        App.showToast("Copied room code: " + str);
+    }
+
+    ListModel {
+        id: floatingBubblesModel
+    }
+
+    function pushFloatingChatBubble(senderName, message, msgId) {
+        var now = Date.now();
+        if (msgId && msgId !== "") {
+            for (var i = 0; i < floatingBubblesModel.count; ++i) {
+                if (floatingBubblesModel.get(i).msgId === msgId) return;
+            }
+        }
+        while (floatingBubblesModel.count >= 3) {
+            floatingBubblesModel.remove(0);
+        }
+        _bubbleSeq += 1;
+        floatingBubblesModel.append({
+            uid: _bubbleSeq,
+            msgId: String(msgId || ""),
+            sender: String(senderName || "Guest"),
+            message: String(message || ""),
+            fading: false,
+            expiresAt: now + 5000
+        });
+        floatingBubblePruneTimer.start();
+    }
+
+    Timer {
+        id: floatingBubblePruneTimer
+        interval: 250
+        repeat: true
+        onTriggered: {
+            var now = Date.now();
+            for (var i = floatingBubblesModel.count - 1; i >= 0; --i) {
+                var item = floatingBubblesModel.get(i);
+                if (now >= item.expiresAt) {
+                    floatingBubblesModel.remove(i);
+                } else if (!item.fading && now >= item.expiresAt - 350) {
+                    floatingBubblesModel.setProperty(i, "fading", true);
+                }
+            }
+            if (floatingBubblesModel.count === 0) {
+                stop();
+            }
+        }
+    }
+
+    Timer {
+        id: partyHeartbeatTimer
+        interval: 8000
+        repeat: true
+        running: !!(App.sync && App.sync.partyActive && App.sync.isPartyHost && !mpv.paused && theater.theaterActive && !theater._stoppingPlayback)
+        onTriggered: {
+            if (App.sync && App.sync.partyActive && App.sync.isPartyHost && !mpv.paused && theater.theaterActive) {
+                App.sync.sendPartyHeartbeat(Math.round(Math.max(0, mpv.position) * 1000), true, mpv.speed);
+            }
+        }
     }
 
     Timer {
@@ -88,6 +306,10 @@ Item {
 
     function performSeekStep(deltaSec) {
         if (App.currentPlayback.is_live) return;
+        if (!theater.partyCanControl) {
+            App.showToast("Only the Watch Party host can control playback");
+            return;
+        }
         controlsVisible = true;
         hudHideTimer.restart();
         if ((_seekAccumSec > 0 && deltaSec > 0) || (_seekAccumSec < 0 && deltaSec < 0)) {
@@ -96,9 +318,10 @@ Item {
             _seekAccumSec = Math.round(deltaSec);
         }
         seekAccumResetTimer.restart();
+        var nextSec = Math.max(0, mpv.duration > 0 ? Math.min(mpv.duration, mpv.position + deltaSec) : (mpv.position + deltaSec));
         mpv.seekRelative(deltaSec);
-        if (App.sync && App.sync.partyActive && !theater._applyingRemoteSync) {
-            App.sync.sendPartyControl("seek", Math.round(Math.max(0, mpv.position) * 1000), !mpv.paused, mpv.speed);
+        if (App.sync && App.sync.partyActive && App.sync.canControlPartyPlayback && !theater._applyingRemoteSync && !theater._stoppingPlayback) {
+            App.sync.sendPartyControl("seek", Math.round(nextSec * 1000), !mpv.paused, mpv.speed);
         }
         seekPulseRight = deltaSec > 0;
         seekPulseText = (_seekAccumSec > 0 ? "+" : "") + _seekAccumSec + "s";
@@ -129,11 +352,17 @@ Item {
 
     function startPlayback(pb) {
         if (!pb || !pb.playback_url) return;
+        _stoppingPlayback = false;
         streamError = "";
         skipIntroDismissed = false;
         skipIntroAutoHideTimer.stop();
         _seekAccumSec = 0;
         edgeMeterType = "";
+        if (App.sync && App.sync.partyActive) {
+            theater._applyingRemoteSync = true;
+            remoteSyncGuardTimer.restart();
+            mpv.setSpeed(pb.initial_speed || 1.0);
+        }
         mpv.setVolume(App.volume);
         mpv.loadMedia(
             pb.playback_url,
@@ -141,7 +370,8 @@ Item {
             pb.subtitles || [],
             pb.user_agent || "",
             pb.referrer || "",
-            !!pb.is_live
+            !!pb.is_live,
+            !!pb.initial_paused
         );
         controlsVisible = true;
         hudHideTimer.restart();
@@ -149,6 +379,7 @@ Item {
     }
 
     function stopPlaybackOnly() {
+        _stoppingPlayback = true;
         streamError = "";
         skipIntroDismissed = false;
         skipIntroAutoHideTimer.stop();
@@ -157,9 +388,22 @@ Item {
         controlsLocked = false;
         audioMenuOpen = false;
         subMenuOpen = false;
-        brightnessMenuOpen = false;
+        overflowMenuOpen = false;
         hudHideTimer.stop();
+        singleClickTimer.stop();
+        gestureArea.waitingDoubleClick = false;
+        seekScrubTimer.stop();
+        seekScrubTimer.pendingSec = -1;
+        remoteSyncGuardTimer.stop();
+        theater._applyingRemoteSync = false;
+        partyHeartbeatTimer.stop();
+        floatingBubblePruneTimer.stop();
+        floatingBubblesModel.clear();
+        if (App.sync) {
+            App.sync.setPartyChatOpen(false);
+        }
         mpv.stopMedia();
+        _stoppingPlayback = false;
     }
 
     function pauseForMusic() {
@@ -170,6 +414,9 @@ Item {
 
     function stopAndLeave() {
         stopPlaybackOnly();
+        if (App.sync && App.sync.partyActive) {
+            App.sync.leaveWatchParty();
+        }
         exitTheater();
     }
 
@@ -199,6 +446,10 @@ Item {
         sequences: ["Space", "K"]
         enabled: theater.theaterActive && !theater.controlsLocked
         onActivated: {
+            if (!theater.partyCanControl) {
+                App.showToast("Only the Watch Party host can control playback");
+                return;
+            }
             mpv.togglePlayPause();
             theater.controlsVisible = true;
             hudHideTimer.restart();
@@ -250,13 +501,23 @@ Item {
         }
     }
     Shortcut {
+        sequence: "I"
+        enabled: theater.theaterActive && !theater.fullscreenActive && !theater.pipActive
+        onActivated: theater.drawerOpen = !theater.drawerOpen
+    }
+    Shortcut {
+        sequence: "P"
+        enabled: theater.theaterActive && !theater.controlsLocked
+        onActivated: theater.togglePip()
+    }
+    Shortcut {
         sequence: "Escape"
-        enabled: theater.theaterActive && (theater.fullscreenActive || theater.audioMenuOpen || theater.subMenuOpen || theater.brightnessMenuOpen)
+        enabled: theater.theaterActive && (theater.fullscreenActive || theater.audioMenuOpen || theater.subMenuOpen || theater.overflowMenuOpen)
         onActivated: {
-            if (theater.audioMenuOpen || theater.subMenuOpen || theater.brightnessMenuOpen) {
+            if (theater.audioMenuOpen || theater.subMenuOpen || theater.overflowMenuOpen) {
                 theater.audioMenuOpen = false;
                 theater.subMenuOpen = false;
-                theater.brightnessMenuOpen = false;
+                theater.overflowMenuOpen = false;
             } else if (theater.fullscreenActive) {
                 theater.toggleFullscreen();
             }
@@ -267,7 +528,7 @@ Item {
         id: hudHideTimer
         interval: 3200
         onTriggered: {
-            if (!mpv.paused && !audioMenuOpen && !subMenuOpen && !brightnessMenuOpen) {
+            if (!mpv.paused && !audioMenuOpen && !subMenuOpen && !overflowMenuOpen) {
                 theater.controlsVisible = false;
             }
         }
@@ -284,36 +545,36 @@ Item {
 
     RowLayout {
         anchors.fill: parent
-        anchors.leftMargin: theater.fullscreenActive ? 0 : 10
-        anchors.rightMargin: theater.fullscreenActive ? 0 : 14
-        anchors.topMargin: theater.fullscreenActive ? 0 : 10
-        anchors.bottomMargin: theater.fullscreenActive ? 0 : 14
-        spacing: theater.fullscreenActive ? 0 : 12
+        anchors.leftMargin: (theater.fullscreenActive || !theater.drawerOpen) ? 0 : 8
+        anchors.rightMargin: (theater.fullscreenActive || !theater.drawerOpen) ? 0 : 12
+        anchors.topMargin: (theater.fullscreenActive || !theater.drawerOpen) ? 0 : 8
+        anchors.bottomMargin: (theater.fullscreenActive || !theater.drawerOpen) ? 0 : 12
+        spacing: (theater.fullscreenActive || !theater.drawerOpen) ? 0 : 12
 
         // Left / Main Theater Column
         ColumnLayout {
             Layout.fillWidth: true
             Layout.fillHeight: true
-            spacing: theater.fullscreenActive ? 0 : 12
+            spacing: 0
 
-            // Embedded upright libmpv Cinema Viewport inside Liquid Glass Frame
+            // Embedded upright libmpv Cinema Viewport (edge-to-edge in Pure Cinema Mode)
             GlassPanel {
                 id: playerFrame
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                panelRadius: theater.fullscreenActive ? 0 : 20
-                strong: true
-                accentRim: !theater.fullscreenActive
+                elevation: (theater.fullscreenActive || !theater.drawerOpen) ? "flat" : "elevated"
+                panelRadius: (theater.fullscreenActive || !theater.drawerOpen) ? 0 : 18
+                accentRim: !theater.fullscreenActive && theater.drawerOpen
 
                 Item {
                     id: viewportHost
                     anchors.fill: parent
-                    anchors.margins: theater.fullscreenActive ? 0 : 6
+                    anchors.margins: (theater.fullscreenActive || !theater.drawerOpen) ? 0 : 4
                     clip: true
 
                     Rectangle {
                         anchors.fill: parent
-                        radius: theater.fullscreenActive ? 0 : 14
+                        radius: (theater.fullscreenActive || !theater.drawerOpen) ? 0 : 14
                         color: "#040508"
                     }
 
@@ -325,12 +586,12 @@ Item {
                         preferredSubtitleLang: App.prefSubtitleLang
                         onProgressReportDue: function(posMs, durMs) { App.reportProgress(posMs, durMs); }
                         onPausedChanged: {
-                            if (App.sync && App.sync.partyActive && !theater._applyingRemoteSync && theater.theaterActive) {
+                            if (App.sync && App.sync.partyActive && App.sync.canControlPartyPlayback && !theater._applyingRemoteSync && !theater._stoppingPlayback && theater.theaterActive) {
                                 App.sync.sendPartyControl(paused ? "pause" : "play", Math.round(position * 1000), !paused, speed);
                             }
                         }
                         onSpeedChanged: {
-                            if (App.sync && App.sync.partyActive && !theater._applyingRemoteSync && theater.theaterActive) {
+                            if (App.sync && App.sync.partyActive && App.sync.canControlPartyPlayback && !theater._applyingRemoteSync && !theater._stoppingPlayback && theater.theaterActive) {
                                 App.sync.sendPartyControl("speed", Math.round(position * 1000), !paused, speed);
                             }
                         }
@@ -347,25 +608,58 @@ Item {
 
                     Timer {
                         id: remoteSyncGuardTimer
-                        interval: 450
+                        interval: 1500
                         onTriggered: theater._applyingRemoteSync = false
                     }
 
                     Connections {
-                        target: App
-                        function onTheaterRemoteSyncRequested(positionMs, playing, speed) {
+                        target: App.sync
+                        function onPartyRemoteSyncEvent(ev) {
+                            if (!ev) return;
+                            var room = ev.room || ev;
+                            var evType = String(ev.type || "state");
+                            var evAction = String(ev.action || "");
+
+                            if (evType === "media" || evAction === "media") {
+                                var sender = ev.sender_name || room.host_name || "Host";
+                                var newTid = Number(room.title_id || 0);
+                                var newMid = Number(room.msg_id || 0);
+                                var newCh = String(room.live_channel_id || "");
+                                var curTid = Number(App.currentPlayback.title_id || 0);
+                                var curMid = Number(App.currentPlayback.msg_id || 0);
+                                var curCh = (App.currentPlayback.live_channel && App.currentPlayback.live_channel.channel_id)
+                                            ? String(App.currentPlayback.live_channel.channel_id)
+                                            : "";
+                                if (newTid !== curTid || newMid !== curMid || newCh !== curCh) {
+                                    App.showToast(sender + " switched to " + (room.title || "next video"));
+                                    return;
+                                }
+                            }
+
+                            var posMs = Number(room.position_ms || 0);
+                            var playing = (room.playing !== undefined) ? !!room.playing : !mpv.paused;
+                            var spd = Number(room.speed || 1.0);
+                            if (spd <= 0.2) spd = 1.0;
+
                             theater._applyingRemoteSync = true;
                             remoteSyncGuardTimer.restart();
-                            var targetSec = positionMs / 1000.0;
-                            if (Math.abs(mpv.position - targetSec) > 2.2) {
+
+                            var targetSec = Math.max(0.0, posMs / 1000.0);
+                            var isHeartbeat = (evType === "sync" || evAction === "heartbeat");
+                            var driftTol = isHeartbeat ? 1.8 : 0.6;
+                            if (!App.currentPlayback.is_live && Math.abs(mpv.position - targetSec) > driftTol) {
                                 mpv.seekAbsolute(targetSec);
                             }
                             if (mpv.paused === playing) {
                                 mpv.setPaused(!playing);
                             }
-                            if (speed > 0.2 && Math.abs(mpv.speed - speed) > 0.02) {
-                                mpv.setSpeed(speed);
+                            if (Math.abs(mpv.speed - spd) > 0.02) {
+                                mpv.setSpeed(spd);
                             }
+                        }
+                        function onPartyFloatingChatBubble(senderName, message, msgId) {
+                            if (App.sync && App.sync.partyChatMuted) return;
+                            theater.pushFloatingChatBubble(senderName, message, msgId);
                         }
                     }
 
@@ -382,7 +676,9 @@ Item {
 
                         Column {
                             id: errCol
-                            anchors.fill: parent
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.top: parent.top
                             anchors.margins: 18
                             spacing: 12
 
@@ -535,7 +831,13 @@ Item {
                             onTriggered: {
                                 if (gestureArea.waitingDoubleClick) {
                                     gestureArea.waitingDoubleClick = false;
-                                    if (!theater.controlsLocked) mpv.togglePlayPause();
+                                    if (!theater.controlsLocked) {
+                                        if (!theater.partyCanControl) {
+                                            App.showToast("Only the Watch Party host can control playback");
+                                        } else {
+                                            mpv.togglePlayPause();
+                                        }
+                                    }
                                     theater.controlsVisible = true;
                                     hudHideTimer.restart();
                                 }
@@ -572,7 +874,7 @@ Item {
                             theater.forceActiveFocus();
                             theater.audioMenuOpen = false;
                             theater.subMenuOpen = false;
-                            theater.brightnessMenuOpen = false;
+                            theater.overflowMenuOpen = false;
                             if (dragConsumed) {
                                 dragConsumed = false;
                                 dragMode = "";
@@ -603,7 +905,7 @@ Item {
                     // Desktop Mouse Wheel Up/Down over video: Left half = Brightness, Right half = Volume
                     WheelHandler {
                         enabled: theater.theaterActive && !theater.controlsLocked &&
-                                 !theater.audioMenuOpen && !theater.subMenuOpen && !theater.brightnessMenuOpen
+                                 !theater.audioMenuOpen && !theater.subMenuOpen && !theater.overflowMenuOpen
                         acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
                         orientation: Qt.Vertical
                         onWheel: function(event) {
@@ -830,8 +1132,16 @@ Item {
                                     hoverEnabled: true
                                     cursorShape: Qt.PointingHandCursor
                                     onClicked: {
+                                        if (!theater.partyCanControl) {
+                                            App.showToast("Only the Watch Party host can control playback");
+                                            return;
+                                        }
                                         theater.skipIntroDismissed = true;
+                                        var nextSec = Math.max(0, mpv.duration > 0 ? Math.min(mpv.duration, mpv.position + 85) : (mpv.position + 85));
                                         mpv.seekRelative(85);
+                                        if (App.sync && App.sync.partyActive && App.sync.canControlPartyPlayback && !theater._applyingRemoteSync && !theater._stoppingPlayback) {
+                                            App.sync.sendPartyControl("seek", Math.round(nextSec * 1000), !mpv.paused, mpv.speed);
+                                        }
                                         theater.triggerSeekPulse(85, true);
                                     }
                                 }
@@ -870,7 +1180,7 @@ Item {
                     Rectangle {
                         visible: theater.showUpNextOverlay
                         anchors.right: parent.right
-                        anchors.bottom: bottomHud.top
+                        anchors.bottom: bottomHud.visible ? bottomHud.top : parent.bottom
                         anchors.rightMargin: 18
                         anchors.bottomMargin: 12
                         width: 290
@@ -914,136 +1224,196 @@ Item {
                         }
                     }
 
-                    // Top Pure Smoked Glass HUD Overlay
-                    Rectangle {
+                    // Floating Watch Party Chat Bubbles (top-left of video, max 3, 5s auto-fade)
+                    Column {
+                        id: floatingChatOverlay
+                        visible: !!(App.sync && App.sync.partyActive && !App.sync.partyChatMuted && !theater.isPartyChatVisible && floatingBubblesModel.count > 0)
                         anchors.left: parent.left
-                        anchors.right: parent.right
                         anchors.top: parent.top
-                        anchors.margins: 14
-                        height: 46
-                        radius: 15
-                        opacity: (theater.controlsVisible && !theater.controlsLocked) ? 1.0 : 0.0
-                        visible: opacity > 0.01
-                        Behavior on opacity { NumberAnimation { duration: 180 } }
-                        color: Qt.rgba(0.06, 0.07, 0.11, 0.78)
-                        border.width: 1
-                        border.color: Qt.rgba(1, 1, 1, 0.20)
+                        anchors.leftMargin: 16
+                        anchors.topMargin: (theater.controlsVisible && !theater.controlsLocked) ? 70 : 16
+                        Behavior on anchors.topMargin { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
+                        width: Math.min(340, Math.max(200, parent.width * 0.36))
+                        spacing: 6
+                        z: 19
 
-                        MouseArea { anchors.fill: parent }
-
-                        RowLayout {
-                            anchors.fill: parent
-                            anchors.leftMargin: 14
-                            anchors.rightMargin: 12
-                            spacing: 10
-
-                            Rectangle {
-                                Layout.preferredWidth: 8
-                                Layout.preferredHeight: 8
-                                radius: 4
-                                color: mpv.engineReady ? Theme.okGreen : Theme.dangerRed
-                            }
-
-                            Text {
-                                Layout.fillWidth: true
-                                text: (App.currentPlayback.title || "Theater") +
-                                      (mpv.videoInfo !== "" ? "  \u2022  " + mpv.videoInfo : "")
-                                font.family: Theme.fontSans
-                                font.pixelSize: 13
-                                font.weight: Font.Bold
-                                color: "#F8FAFC"
-                                elide: Text.ElideRight
-                            }
-
-                            Rectangle {
-                                visible: App.proxy.activeNode !== "" && !App.currentPlayback.is_live && !App.currentPlayback.is_offline
-                                Layout.preferredHeight: 28
-                                Layout.preferredWidth: Math.min(230, nodeTxt.implicitWidth + 34)
-                                Layout.maximumWidth: 230
-                                radius: 14
-                                clip: true
-                                color: Qt.rgba(0.09, 0.64, 0.29, 0.22)
+                        Repeater {
+                            model: floatingBubblesModel
+                            delegate: Rectangle {
+                                id: bubbleItem
+                                readonly property real maxTextW: Math.max(120, floatingChatOverlay.width - 24)
+                                width: Math.min(floatingChatOverlay.width, Math.max(140, Math.max(senderMetrics.advanceWidth, msgMetrics.advanceWidth) + 24))
+                                height: bubbleCol.implicitHeight + 14
+                                radius: 12
+                                color: Qt.rgba(0.05, 0.06, 0.10, 0.84)
                                 border.width: 1
-                                border.color: Qt.rgba(0.13, 0.77, 0.37, 0.45)
+                                border.color: Theme.borderGold
+                                opacity: model.fading ? 0.0 : 1.0
+                                Behavior on opacity { NumberAnimation { duration: 320; easing.type: Easing.OutCubic } }
 
-                                RowLayout {
-                                    anchors.fill: parent
-                                    anchors.leftMargin: 10
-                                    anchors.rightMargin: 10
-                                    spacing: 6
+                                TextMetrics {
+                                    id: senderMetrics
+                                    font.family: Theme.fontSans
+                                    font.pixelSize: 11
+                                    font.weight: Font.Bold
+                                    text: model.sender || ""
+                                }
 
-                                    AuroraIcon {
-                                        name: "dot"
-                                        iconSize: 8
-                                        color: "#86EFAC"
-                                        Layout.preferredWidth: 8
-                                        Layout.preferredHeight: 8
+                                TextMetrics {
+                                    id: msgMetrics
+                                    font.family: Theme.fontSans
+                                    font.pixelSize: 12
+                                    text: model.message || ""
+                                }
+
+                                Column {
+                                    id: bubbleCol
+                                    anchors.left: parent.left
+                                    anchors.right: parent.right
+                                    anchors.top: parent.top
+                                    anchors.leftMargin: 11
+                                    anchors.rightMargin: 11
+                                    anchors.topMargin: 7
+                                    spacing: 2
+
+                                    Text {
+                                        width: parent.width
+                                        text: model.sender || ""
+                                        textFormat: Text.PlainText
+                                        font.family: Theme.fontSans
+                                        font.pixelSize: 11
+                                        font.weight: Font.Bold
+                                        color: Theme.ctaStart
+                                        elide: Text.ElideRight
                                     }
 
                                     Text {
-                                        id: nodeTxt
-                                        Layout.fillWidth: true
+                                        width: parent.width
+                                        text: model.message || ""
+                                        textFormat: Text.PlainText
+                                        font.family: Theme.fontSans
+                                        font.pixelSize: 12
+                                        color: "#F8FAFC"
+                                        wrapMode: Text.WordWrap
+                                        maximumLineCount: 3
                                         elide: Text.ElideRight
-                                        text: App.proxy.activeNode +
-                                              (App.proxy.throughputMbps > 0 ? " \u2022 " + App.proxy.throughputMbps.toFixed(1) + " Mbps" : "")
-                                        font.family: Theme.fontMono
-                                        font.pixelSize: 11
-                                        color: "#86EFAC"
                                     }
                                 }
+                            }
+                        }
+                    }
 
-                                MouseArea {
-                                    anchors.fill: parent
-                                    cursorShape: Qt.PointingHandCursor
-                                    onClicked: App.switchMirrorAndReload(mpv.position)
+                    // Minimal Top HUD Overlay (Title + Video Spec + Lock only)
+                    Item {
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.top: parent.top
+                        height: 64
+                        opacity: (theater.controlsVisible && !theater.controlsLocked) ? 1.0 : 0.0
+                        visible: opacity > 0.01
+                        Behavior on opacity { NumberAnimation { duration: 180 } }
+
+                        Rectangle {
+                            anchors.fill: parent
+                            gradient: Gradient {
+                                GradientStop { position: 0.0; color: Qt.rgba(0.02, 0.03, 0.05, 0.78) }
+                                GradientStop { position: 1.0; color: "transparent" }
+                            }
+                        }
+
+                        RowLayout {
+                            anchors.fill: parent
+                            anchors.leftMargin: 20
+                            anchors.rightMargin: 18
+                            anchors.bottomMargin: 12
+                            spacing: 10
+
+                            Text {
+                                text: App.currentPlayback.title || "Theater"
+                                font.family: Theme.fontSans
+                                font.pixelSize: 15
+                                font.weight: Font.Bold
+                                color: "#F8FAFC"
+                                elide: Text.ElideRight
+                                Layout.maximumWidth: Math.max(150, parent.width * 0.42)
+                            }
+
+                            Rectangle {
+                                visible: theater.activeEpisodeCode !== ""
+                                Layout.preferredHeight: 22
+                                Layout.preferredWidth: epBadgeTxt.implicitWidth + 14
+                                radius: 7
+                                color: Qt.rgba(0.83, 0.69, 0.22, 0.26)
+                                border.width: 1
+                                border.color: Theme.borderGold
+                                Text {
+                                    id: epBadgeTxt
+                                    anchors.centerIn: parent
+                                    text: theater.activeEpisodeCode
+                                    font.family: Theme.fontMono
+                                    font.pixelSize: 11
+                                    font.weight: Font.Bold
+                                    color: Theme.ctaStart
                                 }
                             }
+
+                            Text {
+                                visible: theater.activeEpisodeName !== ""
+                                text: theater.activeEpisodeName
+                                font.family: Theme.fontSans
+                                font.pixelSize: 13
+                                font.weight: Font.Medium
+                                color: "#E2E8F0"
+                                elide: Text.ElideRight
+                                Layout.maximumWidth: Math.max(120, parent.width * 0.30)
+                            }
+
+                            Text {
+                                visible: mpv.videoInfo !== ""
+                                text: mpv.videoInfo
+                                font.family: Theme.fontMono
+                                font.pixelSize: 10
+                                color: "#CBD5E1"
+                                opacity: 0.85
+                                elide: Text.ElideRight
+                                Layout.fillWidth: true
+                            }
+
+                            Item { visible: mpv.videoInfo === ""; Layout.fillWidth: true }
 
                             // Lock HUD button
                             Rectangle {
                                 Layout.preferredHeight: 28
-                                Layout.preferredWidth: 58
+                                Layout.preferredWidth: lockRow.implicitWidth + 18
                                 radius: 9
-                                color: Qt.rgba(1, 1, 1, 0.14)
+                                color: lockHover.containsMouse ? Qt.rgba(1, 1, 1, 0.22) : Qt.rgba(1, 1, 1, 0.12)
                                 border.width: 1
-                                border.color: Qt.rgba(1, 1, 1, 0.22)
-                                Text {
+                                border.color: Qt.rgba(1, 1, 1, 0.18)
+                                Row {
+                                    id: lockRow
                                     anchors.centerIn: parent
-                                    text: "Lock"
-                                    font.family: Theme.fontSans
-                                    font.pixelSize: 11
-                                    font.weight: Font.Bold
-                                    color: "#F8FAFC"
+                                    spacing: 5
+                                    AuroraIcon {
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        name: "lock"
+                                        iconSize: 12
+                                        color: "#F8FAFC"
+                                    }
+                                    Text {
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        text: "Lock"
+                                        font.family: Theme.fontSans
+                                        font.pixelSize: 11
+                                        font.weight: Font.SemiBold
+                                        color: "#F8FAFC"
+                                    }
                                 }
                                 MouseArea {
+                                    id: lockHover
                                     anchors.fill: parent
+                                    hoverEnabled: true
                                     cursorShape: Qt.PointingHandCursor
                                     onClicked: theater.controlsLocked = true
-                                }
-                            }
-
-                            Rectangle {
-                                visible: App.vlc.available
-                                Layout.preferredHeight: 28
-                                Layout.preferredWidth: 84
-                                radius: 9
-                                color: Qt.rgba(1, 1, 1, 0.14)
-                                border.width: 1
-                                border.color: Qt.rgba(1, 1, 1, 0.22)
-
-                                Text {
-                                    anchors.centerIn: parent
-                                    text: "Open VLC"
-                                    font.family: Theme.fontSans
-                                    font.pixelSize: 12
-                                    font.weight: Font.Bold
-                                    color: "#F8FAFC"
-                                }
-
-                                MouseArea {
-                                    anchors.fill: parent
-                                    cursorShape: Qt.PointingHandCursor
-                                    onClicked: App.openCurrentInVlc()
                                 }
                             }
                         }
@@ -1086,6 +1456,7 @@ Item {
                             Slider {
                                 id: seekSlider
                                 visible: !App.currentPlayback.is_live && mpv.duration > 0
+                                enabled: theater.partyCanControl
                                 focusPolicy: Qt.NoFocus
                                 Layout.fillWidth: true
                                 height: 20
@@ -1095,20 +1466,31 @@ Item {
                                 bottomPadding: 0
                                 from: 0
                                 to: Math.max(1.0, mpv.duration)
-                                value: bottomHud.visible ? (pressed ? value : mpv.position) : 0
+                                value: 0
                                 onMoved: {
+                                    if (!theater.partyCanControl) return;
                                     seekScrubTimer.pendingSec = value;
                                     if (!seekScrubTimer.running) seekScrubTimer.restart();
                                 }
                                 onPressedChanged: {
                                     if (!pressed && seekScrubTimer.pendingSec >= 0) {
                                         seekScrubTimer.stop();
-                                        mpv.seekAbsolute(seekScrubTimer.pendingSec);
-                                        if (App.sync && App.sync.partyActive && !theater._applyingRemoteSync) {
-                                            App.sync.sendPartyControl("seek", Math.round(seekScrubTimer.pendingSec * 1000), !mpv.paused, mpv.speed);
+                                        if (theater.partyCanControl) {
+                                            mpv.seekAbsolute(seekScrubTimer.pendingSec);
+                                            if (App.sync && App.sync.partyActive && App.sync.canControlPartyPlayback && !theater._applyingRemoteSync && !theater._stoppingPlayback) {
+                                                App.sync.sendPartyControl("seek", Math.round(seekScrubTimer.pendingSec * 1000), !mpv.paused, mpv.speed);
+                                            }
                                         }
                                         seekScrubTimer.pendingSec = -1;
                                     }
+                                }
+
+                                Binding {
+                                    target: seekSlider
+                                    property: "value"
+                                    value: mpv.position
+                                    when: !seekSlider.pressed && bottomHud.visible
+                                    restoreMode: Binding.RestoreNone
                                 }
 
                                 background: Item {
@@ -1168,6 +1550,10 @@ Item {
                                         anchors.fill: parent
                                         cursorShape: Qt.PointingHandCursor
                                         onClicked: {
+                                            if (!theater.partyCanControl) {
+                                                App.showToast("Only the Watch Party host can control playback");
+                                                return;
+                                            }
                                             mpv.togglePlayPause();
                                             theater.controlsVisible = true;
                                             hudHideTimer.restart();
@@ -1210,148 +1596,269 @@ Item {
 
                                 Item { Layout.fillWidth: true }
 
-                                // Brightness Up/Down Popover Trigger
-                                Rectangle {
-                                    Layout.preferredHeight: 30
-                                    Layout.preferredWidth: brBtnTxt.implicitWidth + 18
-                                    radius: 9
-                                    color: theater.brightnessMenuOpen ? Qt.rgba(0.83, 0.69, 0.22, 0.34) : Qt.rgba(1, 1, 1, 0.12)
-                                    border.width: 1
-                                    border.color: Math.abs(mpv.brightness - 100) >= 1 ? Theme.borderGold : Qt.rgba(1, 1, 1, 0.20)
-                                Row {
-                                    id: brBtnRow
-                                    anchors.centerIn: parent
-                                    spacing: 5
-                                    AuroraIcon {
-                                        anchors.verticalCenter: parent.verticalCenter
-                                        name: "sun"
-                                        iconSize: 12
-                                        color: "#F8FAFC"
-                                    }
-                                    Text {
-                                        id: brBtnTxt
-                                        anchors.verticalCenter: parent.verticalCenter
-                                        text: Math.round(mpv.brightness) + "%"
-                                        font.family: Theme.fontMono
-                                        font.pixelSize: 11
-                                        font.weight: Font.Bold
-                                        color: "#F8FAFC"
-                                    }
-                                }
-                                    MouseArea {
-                                        anchors.fill: parent
-                                        cursorShape: Qt.PointingHandCursor
-                                        onClicked: {
-                                            theater.audioMenuOpen = false;
-                                            theater.subMenuOpen = false;
-                                            theater.brightnessMenuOpen = !theater.brightnessMenuOpen;
-                                        }
-                                    }
-                                }
-
-                                // Aspect Mode Cycle pill (Android FIT -> FILL -> 16:9)
-                                Rectangle {
-                                    Layout.preferredHeight: 30
-                                    Layout.preferredWidth: aspTxt.implicitWidth + 18
-                                    radius: 9
-                                    color: Qt.rgba(1, 1, 1, 0.12)
-                                    border.width: 1
-                                    border.color: Qt.rgba(1, 1, 1, 0.18)
-                                    Text {
-                                        id: aspTxt
-                                        anchors.centerIn: parent
-                                        text: mpv.aspectMode.toUpperCase()
-                                        font.family: Theme.fontMono
-                                        font.pixelSize: 11
-                                        font.weight: Font.Bold
-                                        color: Theme.ctaStart
-                                    }
-                                    MouseArea {
-                                        anchors.fill: parent
-                                        cursorShape: Qt.PointingHandCursor
-                                        onClicked: {
-                                            mpv.cycleAspectMode();
-                                            App.showToast("Aspect: " + mpv.aspectMode.toUpperCase());
-                                        }
-                                    }
-                                }
-
+                                // Audio Tracks Popover Trigger
                                 Rectangle {
                                     visible: mpv.audioTracks.length > 0
                                     Layout.preferredHeight: 30
-                                    Layout.preferredWidth: audBtnTxt.implicitWidth + 18
+                                    Layout.preferredWidth: audRow.implicitWidth + 18
                                     radius: 9
-                                    color: theater.audioMenuOpen ? Qt.rgba(0.83, 0.69, 0.22, 0.34) : Qt.rgba(1, 1, 1, 0.12)
-                                    border.width: 1
-                                    border.color: Qt.rgba(1, 1, 1, 0.20)
-                                    Text {
-                                        id: audBtnTxt
+                                    color: theater.audioMenuOpen ? Qt.rgba(0.83, 0.69, 0.22, 0.30) : Qt.rgba(1, 1, 1, 0.11)
+                                    Row {
+                                        id: audRow
                                         anchors.centerIn: parent
-                                        text: "Audio (" + mpv.audioTracks.length + ")"
-                                        font.family: Theme.fontSans
-                                        font.pixelSize: 12
-                                        color: "#F8FAFC"
+                                        spacing: 5
+                                        AuroraIcon {
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            name: "audio_bars"
+                                            iconSize: 13
+                                            color: theater.audioMenuOpen ? Theme.ctaStart : "#F8FAFC"
+                                        }
+                                        Text {
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            text: "Audio"
+                                            font.family: Theme.fontSans
+                                            font.pixelSize: 12
+                                            font.weight: Font.Medium
+                                            color: theater.audioMenuOpen ? Theme.ctaStart : "#F8FAFC"
+                                        }
                                     }
                                     MouseArea {
                                         anchors.fill: parent
                                         cursorShape: Qt.PointingHandCursor
                                         onClicked: {
                                             theater.subMenuOpen = false;
-                                            theater.brightnessMenuOpen = false;
+                                            theater.overflowMenuOpen = false;
                                             theater.audioMenuOpen = !theater.audioMenuOpen;
                                         }
                                     }
                                 }
 
+                                // Subtitle Tracks Popover Trigger
                                 Rectangle {
                                     visible: !App.currentPlayback.is_live
                                     Layout.preferredHeight: 30
-                                    Layout.preferredWidth: subBtnTxt.implicitWidth + 18
+                                    Layout.preferredWidth: subRow.implicitWidth + 18
                                     radius: 9
-                                    color: theater.subMenuOpen ? Qt.rgba(0.83, 0.69, 0.22, 0.34) : Qt.rgba(1, 1, 1, 0.12)
-                                    border.width: 1
-                                    border.color: Qt.rgba(1, 1, 1, 0.20)
-                                    Text {
-                                        id: subBtnTxt
+                                    color: theater.subMenuOpen ? Qt.rgba(0.83, 0.69, 0.22, 0.30) : Qt.rgba(1, 1, 1, 0.11)
+                                    Row {
+                                        id: subRow
                                         anchors.centerIn: parent
-                                        text: "Subtitles (" + mpv.subtitleTracks.length + ")"
-                                        font.family: Theme.fontSans
-                                        font.pixelSize: 12
-                                        color: "#F8FAFC"
+                                        spacing: 5
+                                        AuroraIcon {
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            name: "subtitles"
+                                            iconSize: 13
+                                            color: theater.subMenuOpen ? Theme.ctaStart : "#F8FAFC"
+                                        }
+                                        Text {
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            text: "Subs"
+                                            font.family: Theme.fontSans
+                                            font.pixelSize: 12
+                                            font.weight: Font.Medium
+                                            color: theater.subMenuOpen ? Theme.ctaStart : "#F8FAFC"
+                                        }
                                     }
                                     MouseArea {
                                         anchors.fill: parent
                                         cursorShape: Qt.PointingHandCursor
                                         onClicked: {
                                             theater.audioMenuOpen = false;
-                                            theater.brightnessMenuOpen = false;
+                                            theater.overflowMenuOpen = false;
                                             theater.subMenuOpen = !theater.subMenuOpen;
                                         }
                                     }
                                 }
 
+                                // Watch Party Quick Button (toggles Party drawer tab when windowed; opens modal in fullscreen/PiP)
                                 Rectangle {
-                                    visible: !App.currentPlayback.is_live
+                                    readonly property bool partyLive: !!(App.sync && App.sync.partyActive)
+                                    readonly property int unread: (App.sync && App.sync.partyActive) ? (App.sync.partyUnreadCount || 0) : 0
+                                    readonly property bool isDrawerParty: !theater.fullscreenActive && !theater.pipActive && theater.drawerOpen && theater.drawerTab === 2
+                                    readonly property bool showLabel: bottomHud.width >= 760
                                     Layout.preferredHeight: 30
-                                    Layout.preferredWidth: 48
+                                    Layout.preferredWidth: showLabel ? (hudPartyRow.implicitWidth + 18) : 34
                                     radius: 9
-                                    color: Qt.rgba(1, 1, 1, 0.12)
-                                    border.width: 1
-                                    border.color: Qt.rgba(1, 1, 1, 0.18)
-                                    Text {
+                                    color: partyLive
+                                           ? Qt.rgba(0.13, 0.77, 0.37, 0.24)
+                                           : (isDrawerParty ? Qt.rgba(0.83, 0.69, 0.22, 0.30) : (hudPartyHover.containsMouse ? Qt.rgba(1, 1, 1, 0.18) : Qt.rgba(1, 1, 1, 0.11)))
+                                    border.width: (partyLive || isDrawerParty) ? 1 : 0
+                                    border.color: partyLive ? Theme.okGreen : Theme.borderGold
+
+                                    Row {
+                                        id: hudPartyRow
                                         anchors.centerIn: parent
-                                        text: mpv.speed + "x"
-                                        font.family: Theme.fontMono
-                                        font.pixelSize: 12
-                                        color: "#F8FAFC"
+                                        spacing: 5
+                                        Rectangle {
+                                            visible: parent.parent.partyLive
+                                            width: 6
+                                            height: 6
+                                            radius: 3
+                                            color: Theme.okGreen
+                                            anchors.verticalCenter: parent.verticalCenter
+                                        }
+                                        AuroraIcon {
+                                            visible: !parent.parent.partyLive
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            name: "users"
+                                            iconSize: 13
+                                            color: parent.parent.isDrawerParty ? Theme.ctaStart : "#F8FAFC"
+                                        }
+                                        Text {
+                                            visible: parent.parent.showLabel
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            text: parent.parent.partyLive
+                                                  ? ("Party \u2022 " + (App.sync.partyMembers || 1))
+                                                  : "Party"
+                                            font.family: Theme.fontSans
+                                            font.pixelSize: 12
+                                            font.weight: Font.Medium
+                                            color: parent.parent.partyLive
+                                                   ? "#86EFAC"
+                                                   : (parent.parent.isDrawerParty ? Theme.ctaStart : "#F8FAFC")
+                                        }
+                                    }
+
+                                    Rectangle {
+                                        visible: parent.unread > 0
+                                        width: 8
+                                        height: 8
+                                        radius: 4
+                                        color: Theme.ctaStart
+                                        anchors.top: parent.top
+                                        anchors.right: parent.right
+                                        anchors.topMargin: -2
+                                        anchors.rightMargin: -2
+                                    }
+
+                                    MouseArea {
+                                        id: hudPartyHover
+                                        anchors.fill: parent
+                                        hoverEnabled: true
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: {
+                                            theater.audioMenuOpen = false;
+                                            theater.subMenuOpen = false;
+                                            theater.overflowMenuOpen = false;
+                                            theater.hudEpisodesOpen = false;
+                                            if (!theater.fullscreenActive && !theater.pipActive) {
+                                                if (theater.drawerOpen && theater.drawerTab === 2) {
+                                                    theater.drawerOpen = false;
+                                                } else {
+                                                    theater.drawerTab = 2;
+                                                    theater.drawerOpen = true;
+                                                }
+                                            } else {
+                                                theater.openJoinPartyRequested();
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // Quick Next Episode Skip Button
+                                Rectangle {
+                                    visible: theater.hasNextEpisode
+                                    Layout.preferredHeight: 30
+                                    Layout.preferredWidth: nextEpHudRow.implicitWidth + 16
+                                    radius: 9
+                                    color: nextEpHudHover.containsMouse ? Qt.rgba(0.83, 0.69, 0.22, 0.34) : Qt.rgba(1, 1, 1, 0.11)
+                                    border.width: nextEpHudHover.containsMouse ? 1 : 0
+                                    border.color: Theme.borderGold
+                                    RowLayout {
+                                        id: nextEpHudRow
+                                        anchors.centerIn: parent
+                                        spacing: 5
+                                        AuroraIcon {
+                                            name: "next"
+                                            iconSize: 12
+                                            color: "#F8FAFC"
+                                        }
+                                        Text {
+                                            text: "Next"
+                                            font.family: Theme.fontSans
+                                            font.pixelSize: 11
+                                            font.weight: Font.Bold
+                                            color: "#F8FAFC"
+                                        }
+                                    }
+                                    MouseArea {
+                                        id: nextEpHudHover
+                                        anchors.fill: parent
+                                        hoverEnabled: true
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: theater.playNextEpisodeNow()
+                                    }
+                                }
+
+                                // Player HUD Episodes List Trigger (works in both windowed AND fullscreen!)
+                                Rectangle {
+                                    visible: theater.hasEpisodes
+                                    Layout.preferredHeight: 30
+                                    Layout.preferredWidth: epsHudRow.implicitWidth + 18
+                                    radius: 9
+                                    color: theater.hudEpisodesOpen ? Qt.rgba(0.83, 0.69, 0.22, 0.32) : Qt.rgba(1, 1, 1, 0.11)
+                                    border.width: theater.hudEpisodesOpen ? 1 : 0
+                                    border.color: Theme.borderGold
+                                    RowLayout {
+                                        id: epsHudRow
+                                        anchors.centerIn: parent
+                                        spacing: 5
+                                        AuroraIcon {
+                                            name: "list"
+                                            iconSize: 13
+                                            color: theater.hudEpisodesOpen ? Theme.ctaStart : "#F8FAFC"
+                                        }
+                                        Text {
+                                            text: "Episodes"
+                                            font.family: Theme.fontSans
+                                            font.pixelSize: 11
+                                            font.weight: Font.Bold
+                                            color: theater.hudEpisodesOpen ? Theme.ctaStart : "#F8FAFC"
+                                        }
                                     }
                                     MouseArea {
                                         anchors.fill: parent
                                         cursorShape: Qt.PointingHandCursor
                                         onClicked: {
-                                            var speeds = [1.0, 1.25, 1.5, 2.0, 0.75];
-                                            var idx = speeds.indexOf(mpv.speed);
-                                            mpv.setSpeed(speeds[(idx + 1) % speeds.length]);
+                                            theater.audioMenuOpen = false;
+                                            theater.subMenuOpen = false;
+                                            theater.overflowMenuOpen = false;
+                                            theater.hudEpisodesOpen = !theater.hudEpisodesOpen;
+                                            if (theater.hudEpisodesOpen) {
+                                                hudHideTimer.stop();
+                                                theater.hudSelectedSeason = 0;
+                                                Qt.callLater(function() {
+                                                    if (theater.activeEpisodeIndex >= 0 && theater.activeEpisodeIndex < hudEpisodesList.count) {
+                                                        hudEpisodesList.positionViewAtIndex(theater.activeEpisodeIndex, ListView.Center);
+                                                    }
+                                                });
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // More (•••) Overflow Menu Trigger (absorbs Brightness, Aspect, Speed, Mirror, Download, Handoff, VLC, Shortcuts)
+                                Rectangle {
+                                    Layout.preferredHeight: 30
+                                    Layout.preferredWidth: 34
+                                    radius: 9
+                                    color: theater.overflowMenuOpen ? Qt.rgba(0.83, 0.69, 0.22, 0.32) : Qt.rgba(1, 1, 1, 0.11)
+                                    border.width: theater.overflowMenuOpen ? 1 : 0
+                                    border.color: Theme.borderGold
+                                    AuroraIcon {
+                                        anchors.centerIn: parent
+                                        name: "more"
+                                        iconSize: 15
+                                        color: theater.overflowMenuOpen ? Theme.ctaStart : "#F8FAFC"
+                                    }
+                                    MouseArea {
+                                        anchors.fill: parent
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: {
+                                            theater.audioMenuOpen = false;
+                                            theater.subMenuOpen = false;
+                                            theater.hudEpisodesOpen = false;
+                                            theater.overflowMenuOpen = !theater.overflowMenuOpen;
                                         }
                                     }
                                 }
@@ -1361,12 +1868,12 @@ Item {
                                     Layout.preferredHeight: 30
                                     Layout.preferredWidth: 34
                                     radius: 9
-                                    color: theater.drawerOpen ? Qt.rgba(0.83, 0.69, 0.22, 0.28) : Qt.rgba(1, 1, 1, 0.12)
+                                    color: theater.drawerOpen ? Qt.rgba(0.83, 0.69, 0.22, 0.28) : Qt.rgba(1, 1, 1, 0.11)
                                     AuroraIcon {
                                         anchors.centerIn: parent
                                         name: theater.drawerOpen ? "panel_close" : "panel_open"
                                         iconSize: 14
-                                        color: "#F8FAFC"
+                                        color: theater.drawerOpen ? Theme.ctaStart : "#F8FAFC"
                                     }
                                     MouseArea {
                                         anchors.fill: parent
@@ -1375,12 +1882,12 @@ Item {
                                     }
                                 }
 
-                                // Mini Always-on-Top PiP Toggle (F4)
+                                // Mini Always-on-Top PiP Toggle (P)
                                 Rectangle {
                                     Layout.preferredHeight: 30
                                     Layout.preferredWidth: 34
                                     radius: 9
-                                    color: theater.pipActive ? Qt.rgba(0.83, 0.69, 0.22, 0.34) : Qt.rgba(1, 1, 1, 0.12)
+                                    color: theater.pipActive ? Qt.rgba(0.83, 0.69, 0.22, 0.34) : Qt.rgba(1, 1, 1, 0.11)
                                     AuroraIcon {
                                         anchors.centerIn: parent
                                         name: "pip"
@@ -1396,9 +1903,9 @@ Item {
 
                                 Rectangle {
                                     Layout.preferredHeight: 30
-                                    Layout.preferredWidth: 36
+                                    Layout.preferredWidth: 34
                                     radius: 9
-                                    color: Qt.rgba(1, 1, 1, 0.12)
+                                    color: Qt.rgba(1, 1, 1, 0.11)
                                     AuroraIcon {
                                         anchors.centerIn: parent
                                         name: theater.fullscreenActive ? "fullscreen_exit" : "fullscreen"
@@ -1415,208 +1922,62 @@ Item {
                         }
                     }
 
-                    // Brightness Up/Down Slider Popover
-                    Rectangle {
-                        visible: theater.brightnessMenuOpen
-                        anchors.right: parent.right
-                        anchors.bottom: bottomHud.top
-                        anchors.rightMargin: 196
-                        anchors.bottomMargin: 8
-                        width: 268
-                        height: brPopCol.implicitHeight + 24
-                        radius: 14
-                        color: Qt.rgba(0.06, 0.07, 0.10, 0.94)
-                        border.width: 1
-                        border.color: Theme.borderGold
-                        z: 20
-
-                        MouseArea { anchors.fill: parent }
-
-                        ColumnLayout {
-                            id: brPopCol
-                            anchors.fill: parent
-                            anchors.margins: 12
-                            spacing: 10
-
-                            RowLayout {
-                                Layout.fillWidth: true
-                                Row {
-                                    spacing: 6
-                                    AuroraIcon {
-                                        anchors.verticalCenter: parent.verticalCenter
-                                        name: "sun"
-                                        iconSize: 14
-                                        color: Theme.ctaStart
-                                    }
-                                    Text {
-                                        anchors.verticalCenter: parent.verticalCenter
-                                        text: "Brightness"
-                                        font.family: Theme.fontSans
-                                        font.pixelSize: 13
-                                        font.weight: Font.Bold
-                                        color: "#F8FAFC"
-                                    }
-                                }
-                                Item { Layout.fillWidth: true }
-                                Text {
-                                    text: Math.round(mpv.brightness) + "%"
-                                    font.family: Theme.fontMono
-                                    font.pixelSize: 12
-                                    font.weight: Font.Bold
-                                    color: Theme.ctaStart
-                                }
-                            }
-
-                            RowLayout {
-                                Layout.fillWidth: true
-                                spacing: 8
-
-                                Rectangle {
-                                    Layout.preferredWidth: 32
-                                    Layout.preferredHeight: 28
-                                    radius: 8
-                                    color: brDownMa.containsMouse ? Qt.rgba(1, 1, 1, 0.22) : Qt.rgba(1, 1, 1, 0.12)
-                                    border.width: 1
-                                    border.color: Qt.rgba(1, 1, 1, 0.22)
-                                    AuroraIcon {
-                                        anchors.centerIn: parent
-                                        name: "chevron_down"
-                                        iconSize: 12
-                                        color: "#F8FAFC"
-                                    }
-                                    MouseArea {
-                                        id: brDownMa
-                                        anchors.fill: parent
-                                        hoverEnabled: true
-                                        cursorShape: Qt.PointingHandCursor
-                                        onClicked: theater.adjustBrightness(-10)
-                                    }
-                                }
-
-                                Slider {
-                                    id: brSlider
-                                    focusPolicy: Qt.NoFocus
-                                    Layout.fillWidth: true
-                                    implicitHeight: 24
-                                    topPadding: 0
-                                    bottomPadding: 0
-                                    from: 10
-                                    to: 150
-                                    stepSize: 1
-                                    value: mpv.brightness
-                                    onMoved: theater.adjustBrightness(value - mpv.brightness)
-
-                                    background: Item {
-                                        Rectangle {
-                                            x: 7
-                                            y: parent.height / 2 - height / 2
-                                            width: Math.max(0, parent.width - 14)
-                                            height: 5
-                                            radius: 2.5
-                                            color: Qt.rgba(1, 1, 1, 0.22)
-                                            clip: true
-
-                                            Rectangle {
-                                                width: Math.max(0, Math.min(parent.width, brSlider.visualPosition * parent.width))
-                                                height: parent.height
-                                                radius: 2.5
-                                                gradient: Gradient {
-                                                    orientation: Gradient.Horizontal
-                                                    GradientStop { position: 0.0; color: Theme.ctaStart }
-                                                    GradientStop { position: 1.0; color: Theme.ctaEnd }
-                                                }
-                                            }
-                                        }
-                                    }
-
-                                    handle: Rectangle {
-                                        x: brSlider.visualPosition * Math.max(0, brSlider.availableWidth - width)
-                                        y: brSlider.availableHeight / 2 - height / 2
-                                        width: 14
-                                        height: 14
-                                        radius: 7
-                                        color: Theme.ctaStart
-                                        border.width: 1.5
-                                        border.color: "#141005"
-                                    }
-                                }
-
-                                Rectangle {
-                                    Layout.preferredWidth: 32
-                                    Layout.preferredHeight: 28
-                                    radius: 8
-                                    color: brUpMa.containsMouse ? Qt.rgba(1, 1, 1, 0.22) : Qt.rgba(1, 1, 1, 0.12)
-                                    border.width: 1
-                                    border.color: Qt.rgba(1, 1, 1, 0.22)
-                                    AuroraIcon {
-                                        anchors.centerIn: parent
-                                        name: "chevron_up"
-                                        iconSize: 12
-                                        color: "#F8FAFC"
-                                    }
-                                    MouseArea {
-                                        id: brUpMa
-                                        anchors.fill: parent
-                                        hoverEnabled: true
-                                        cursorShape: Qt.PointingHandCursor
-                                        onClicked: theater.adjustBrightness(10)
-                                    }
-                                }
-                            }
-
-                            RowLayout {
-                                Layout.fillWidth: true
-                                Text {
-                                    text: "Drag / Wheel Left Side"
-                                    font.family: Theme.fontSans
-                                    font.pixelSize: 10
-                                    color: "#94A3B8"
-                                }
-                                Item { Layout.fillWidth: true }
-                                Rectangle {
-                                    Layout.preferredWidth: 82
-                                    Layout.preferredHeight: 26
-                                    radius: 8
-                                    color: brResetMa.containsMouse ? Qt.rgba(0.83, 0.69, 0.22, 0.28) : Qt.rgba(1, 1, 1, 0.12)
-                                    border.width: 1
-                                    border.color: Qt.rgba(0.83, 0.69, 0.22, 0.45)
-                                    Text {
-                                        anchors.centerIn: parent
-                                        text: "Reset 100%"
-                                        font.family: Theme.fontSans
-                                        font.pixelSize: 11
-                                        font.weight: Font.Medium
-                                        color: "#F8FAFC"
-                                    }
-                                    MouseArea {
-                                        id: brResetMa
-                                        anchors.fill: parent
-                                        hoverEnabled: true
-                                        cursorShape: Qt.PointingHandCursor
-                                        onClicked: {
-                                            mpv.resetBrightness();
-                                            theater.edgeMeterType = "brightness";
-                                            edgeMeterHideTimer.restart();
-                                        }
-                                    }
-                                }
-                            }
+                    // Unified More (•••) Overflow Popover
+                    TheaterOverflowMenu {
+                        isOpen: theater.overflowMenuOpen
+                        brightness: mpv.brightness
+                        aspectMode: mpv.aspectMode
+                        speed: mpv.speed
+                        isLive: !!App.currentPlayback.is_live
+                        isOffline: !!App.currentPlayback.is_offline
+                        canDownload: !App.currentPlayback.is_live && !App.currentPlayback.is_offline && (App.currentPlayback.download_url || "") !== ""
+                        canControlPlayback: theater.partyCanControl
+                        activeNodeText: App.proxy.activeNodes !== "" ? App.proxy.activeNodes : App.proxy.activeNode
+                        throughputMbps: App.proxy.throughputMbps
+                        onCloseRequested: theater.overflowMenuOpen = false
+                        onBrightnessAdjusted: function(val) {
+                            mpv.setBrightness(val);
+                            theater.edgeMeterType = "brightness";
+                            edgeMeterHideTimer.restart();
                         }
+                        onAspectSelected: function(mode) {
+                            mpv.setAspectMode(mode);
+                            App.showToast("Aspect: " + mode.toUpperCase());
+                        }
+                        onSpeedSelected: function(spd) {
+                            mpv.setSpeed(spd);
+                        }
+                        onSwitchMirrorRequested: App.switchMirrorAndReload(mpv.position)
+                        onDownloadRequested: App.enqueueDownload(
+                            App.currentPlayback.title_id || 0,
+                            App.currentPlayback.msg_id || 0,
+                            App.currentPlayback.title || "AuroraPlay",
+                            App.currentPlayback.file_name || "video.mkv",
+                            App.currentPlayback.quality_label || "",
+                            App.currentPlayback.poster_url || "",
+                            App.currentPlayback.download_url || ""
+                        )
+                        onHandoffRequested: App.sendVideoHandoff(Math.round(mpv.position * 1000))
+                        onOpenVlcRequested: App.openCurrentInVlc()
+                        onOpenShortcutsRequested: theater.openShortcutsRequested()
                     }
 
                     // Audio Popover
                     Rectangle {
                         visible: theater.audioMenuOpen
                         anchors.right: parent.right
-                        anchors.bottom: bottomHud.top
-                        anchors.rightMargin: 120
+                        anchors.bottom: bottomHud.visible ? bottomHud.top : parent.bottom
+                        anchors.rightMargin: 132
                         anchors.bottomMargin: 8
+                        z: 24
                         width: 280
                         height: Math.min(260, audListCol.implicitHeight + 20)
                         radius: 14
-                        color: Qt.rgba(0.06, 0.07, 0.10, 0.94)
+                        color: Qt.rgba(0.06, 0.07, 0.10, 0.95)
                         border.width: 1
                         border.color: Theme.borderGold
+
+                        MouseArea { anchors.fill: parent }
 
                         Flickable {
                             anchors.fill: parent
@@ -1681,15 +2042,18 @@ Item {
                     Rectangle {
                         visible: theater.subMenuOpen
                         anchors.right: parent.right
-                        anchors.bottom: bottomHud.top
-                        anchors.rightMargin: 48
+                        anchors.bottom: bottomHud.visible ? bottomHud.top : parent.bottom
+                        anchors.rightMargin: 72
                         anchors.bottomMargin: 8
+                        z: 24
                         width: 280
                         height: Math.min(260, subListCol.implicitHeight + 20)
                         radius: 14
-                        color: Qt.rgba(0.06, 0.07, 0.10, 0.94)
+                        color: Qt.rgba(0.06, 0.07, 0.10, 0.95)
                         border.width: 1
                         border.color: Theme.borderGold
+
+                        MouseArea { anchors.fill: parent }
 
                         Flickable {
                             anchors.fill: parent
@@ -1792,94 +2156,185 @@ Item {
                             }
                         }
                     }
-                }
-            }
 
-            // Bottom Action Bar below theater viewport
-            GlassPanel {
-                visible: !theater.fullscreenActive && !theater.pipActive
-                Layout.fillWidth: true
-                Layout.preferredHeight: 64
-                panelRadius: 16
-                strong: true
+                    // Frosted HUD Episodes Popover (works in both windowed AND fullscreen!)
+                    GlassPanel {
+                        id: hudEpisodesPopup
+                        visible: theater.hudEpisodesOpen && theater.hasEpisodes && !theater.controlsLocked
+                        anchors.right: parent.right
+                        anchors.bottom: parent.bottom
+                        anchors.rightMargin: 16
+                        anchors.bottomMargin: 82
+                        width: Math.min(360, parent.width - 32)
+                        height: Math.min(400, parent.height - 130)
+                        panelRadius: 16
+                        strong: true
+                        accentRim: true
+                        elevation: "floating"
+                        z: 30
 
-                RowLayout {
-                    anchors.fill: parent
-                    anchors.margins: 12
-                    spacing: 10
-
-                    Column {
-                        Layout.fillWidth: true
-                        spacing: 2
-                        Text {
-                            width: parent.width
-                            text: App.currentPlayback.title || ""
-                            font.family: Theme.fontSans
-                            font.pixelSize: 14
-                            font.weight: Font.Bold
-                            color: Theme.text
-                            elide: Text.ElideRight
+                        MouseArea {
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            onEntered: hudHideTimer.stop()
                         }
-                        Text {
-                            width: parent.width
-                            text: (App.currentPlayback.subtitle || "") +
-                                  (App.currentPlayback.is_offline ? " \u2022 Local Offline Disk" : "")
-                            font.family: Theme.fontSans
-                            font.pixelSize: 12
-                            color: Theme.muted
-                            elide: Text.ElideRight
+
+                        ColumnLayout {
+                            anchors.fill: parent
+                            anchors.margins: 12
+                            spacing: 8
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 8
+                                Text {
+                                    text: "Episodes"
+                                    font.family: Theme.fontSans
+                                    font.pixelSize: 14
+                                    font.weight: Font.Black
+                                    color: Theme.text
+                                    Layout.fillWidth: true
+                                }
+                                Text {
+                                    text: (App.currentPlayback && App.currentPlayback.episodes ? App.currentPlayback.episodes.length : 0) + " eps"
+                                    font.family: Theme.fontMono
+                                    font.pixelSize: 10
+                                    color: Theme.muted
+                                }
+                                GoldButton {
+                                    iconName: "close"
+                                    iconOnly: true
+                                    variant: "ghost"
+                                    compact: true
+                                    onClicked: theater.hudEpisodesOpen = false
+                                }
+                            }
+
+                            // Season Filter Pills (only when >1 season)
+                            Flow {
+                                visible: theater.episodeSeasons.length > 1
+                                Layout.fillWidth: true
+                                spacing: 6
+                                GoldButton {
+                                    text: "All"
+                                    variant: theater.hudSelectedSeason === 0 ? "gold" : "ghost"
+                                    compact: true
+                                    onClicked: theater.hudSelectedSeason = 0
+                                }
+                                Repeater {
+                                    model: theater.episodeSeasons
+                                    delegate: GoldButton {
+                                        text: "S" + modelData
+                                        variant: theater.hudSelectedSeason === modelData ? "gold" : "ghost"
+                                        compact: true
+                                        onClicked: theater.hudSelectedSeason = modelData
+                                    }
+                                }
+                            }
+
+                            ListView {
+                                id: hudEpisodesList
+                                Layout.fillWidth: true
+                                Layout.fillHeight: true
+                                clip: true
+                                spacing: 5
+                                boundsBehavior: Flickable.StopAtBounds
+                                model: theater.hudVisibleEpisodes
+
+                                ScrollBar.vertical: ScrollBar {
+                                    policy: ScrollBar.AsNeeded
+                                    width: 5
+                                }
+
+                                delegate: Rectangle {
+                                    readonly property var bf: modelData.best_file || ({})
+                                    readonly property int epMsgId: Number(bf.msg_id || 0)
+                                    readonly property bool isCurrent: epMsgId > 0 && epMsgId === Number((App.currentPlayback && App.currentPlayback.msg_id) || 0)
+                                    readonly property string epCode: "S" + (modelData.season < 10 ? "0" : "") + (modelData.season || 1) +
+                                                                     "E" + (modelData.episode < 10 ? "0" : "") + (modelData.episode || (index + 1))
+
+                                    width: ListView.view ? (ListView.view.width - 8) : 300
+                                    height: 52
+                                    radius: 10
+                                    color: isCurrent
+                                           ? Theme.surfaceTonalActive
+                                           : (hudEpHover.containsMouse ? Theme.surfaceTonalHover : Theme.surfaceTonal)
+                                    border.width: isCurrent ? 1 : 0
+                                    border.color: Theme.borderGold
+
+                                    MouseArea {
+                                        id: hudEpHover
+                                        anchors.fill: parent
+                                        hoverEnabled: true
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: {
+                                            if (App.sync && App.sync.partyActive && !App.sync.partyIsHost) {
+                                                App.showToast("Only the Watch Party host can switch episodes");
+                                                return;
+                                            }
+                                            theater.hudEpisodesOpen = false;
+                                            App.playEpisodeItem(modelData);
+                                        }
+                                    }
+
+                                    RowLayout {
+                                        anchors.fill: parent
+                                        anchors.leftMargin: 10
+                                        anchors.rightMargin: 10
+                                        spacing: 8
+                                        ColumnLayout {
+                                            Layout.fillWidth: true
+                                            spacing: 2
+                                            RowLayout {
+                                                spacing: 6
+                                                Text {
+                                                    text: epCode
+                                                    font.family: Theme.fontMono
+                                                    font.pixelSize: 10
+                                                    font.weight: Font.Bold
+                                                    color: isCurrent ? Theme.goldBright : Theme.muted
+                                                }
+                                                Text {
+                                                    visible: isCurrent
+                                                    text: "PLAYING"
+                                                    font.family: Theme.fontMono
+                                                    font.pixelSize: 9
+                                                    font.weight: Font.Bold
+                                                    color: Theme.okGreen
+                                                }
+                                            }
+                                            Text {
+                                                Layout.fillWidth: true
+                                                text: modelData.name || modelData.title || ("Episode " + (modelData.episode || (index + 1)))
+                                                font.family: Theme.fontSans
+                                                font.pixelSize: 12
+                                                font.weight: isCurrent ? Font.Bold : Font.DemiBold
+                                                color: Theme.text
+                                                elide: Text.ElideRight
+                                            }
+                                        }
+                                        Text {
+                                            visible: !!(bf && bf.quality_label)
+                                            text: String(bf.quality_label || "")
+                                            font.family: Theme.fontMono
+                                            font.pixelSize: 9
+                                            color: Theme.muted
+                                        }
+                                    }
+                                }
+                            }
                         }
-                    }
-
-                    GoldButton {
-                        visible: !App.currentPlayback.is_live && !App.currentPlayback.is_offline && (App.currentPlayback.download_url || "") !== ""
-                        text: "Download Offline"
-                        iconName: "download"
-                        compact: true
-                        onClicked: App.enqueueDownload(
-                            App.currentPlayback.title_id || 0,
-                            App.currentPlayback.msg_id || 0,
-                            App.currentPlayback.title || "AuroraPlay",
-                            App.currentPlayback.file_name || "video.mkv",
-                            App.currentPlayback.quality_label || "",
-                            App.currentPlayback.poster_url || "",
-                            App.currentPlayback.download_url || ""
-                        )
-                    }
-
-                    GoldButton {
-                        visible: !App.currentPlayback.is_live && !App.currentPlayback.is_offline
-                        text: "Switch Mirror Node"
-                        variant: "glass"
-                        compact: true
-                        onClicked: App.switchMirrorAndReload(mpv.position)
-                    }
-
-                    GoldButton {
-                        text: "Handoff"
-                        iconName: "device"
-                        variant: "glass"
-                        compact: true
-                        onClicked: App.sendVideoHandoff(Math.round(mpv.position * 1000))
-                    }
-
-                    GoldButton {
-                        text: theater.drawerOpen ? "Hide Drawer" : "Controls & Party"
-                        iconName: theater.drawerOpen ? "chevron_right" : "chevron_left"
-                        variant: "glass"
-                        compact: true
-                        onClicked: theater.drawerOpen = !theater.drawerOpen
                     }
                 }
             }
         }
 
-        // Right Frosted Liquid Glass Drawer (Tracks, Episodes, Watch Party & Saved Downloads)
+        // Right Frosted Slide-Over Inspector Drawer (closed by default for Pure Cinema Mode)
         GlassPanel {
             visible: !theater.fullscreenActive && !theater.pipActive && theater.drawerOpen
             Layout.preferredWidth: theater.width < 1100 ? 276 : 316
             Layout.fillHeight: true
-            panelRadius: 20
+            panelRadius: 18
             strong: true
 
             ColumnLayout {
@@ -1887,38 +2342,62 @@ Item {
                 anchors.margins: 14
                 spacing: 12
 
-                Flow {
+                // Guaranteed single-row underline tab bar + close icon (never wraps at 1000/1280/1360px)
+                Item {
                     Layout.fillWidth: true
-                    spacing: 6
+                    Layout.preferredHeight: 36
 
-                    GoldButton {
-                        text: "Tracks"
-                        variant: theater.drawerTab === 0 ? "gold" : "glass"
-                        compact: true
-                        onClicked: theater.drawerTab = 0
+                    RowLayout {
+                        anchors.fill: parent
+                        spacing: 12
+
+                        GoldButton {
+                            text: "Tracks"
+                            variant: "tab"
+                            selected: theater.drawerTab === 0
+                            onClicked: theater.drawerTab = 0
+                        }
+
+                        GoldButton {
+                            visible: theater.hasEpisodes
+                            text: "Eps"
+                            variant: "tab"
+                            selected: theater.drawerTab === 1
+                            onClicked: theater.drawerTab = 1
+                        }
+
+                        GoldButton {
+                            text: "Party"
+                            badge: (App.sync && App.sync.partyActive && App.sync.partyUnreadCount > 0) ? String(App.sync.partyUnreadCount) : ""
+                            variant: "tab"
+                            selected: theater.drawerTab === 2
+                            onClicked: theater.drawerTab = 2
+                        }
+
+                        GoldButton {
+                            text: App.downloads.activeCount > 0 ? ("Saved " + App.downloads.activeCount) : "Saved"
+                            variant: "tab"
+                            selected: theater.drawerTab === 3
+                            onClicked: theater.drawerTab = 3
+                        }
+
+                        Item { Layout.fillWidth: true }
+
+                        GoldButton {
+                            iconName: "close"
+                            iconOnly: true
+                            variant: "ghost"
+                            compact: true
+                            onClicked: theater.drawerOpen = false
+                        }
                     }
 
-                    GoldButton {
-                        visible: theater.hasEpisodes
-                        text: "Episodes"
-                        variant: theater.drawerTab === 1 ? "gold" : "glass"
-                        compact: true
-                        onClicked: theater.drawerTab = 1
-                    }
-
-                    GoldButton {
-                        text: (App.sync && App.sync.partyActive) ? ("Party (" + App.sync.partyMembers + ")") : "Party"
-                        iconName: "users"
-                        variant: theater.drawerTab === 2 ? "gold" : "glass"
-                        compact: true
-                        onClicked: theater.drawerTab = 2
-                    }
-
-                    GoldButton {
-                        text: "Saved" + (App.downloads.activeCount > 0 ? " (" + App.downloads.activeCount + ")" : "")
-                        variant: theater.drawerTab === 3 ? "gold" : "glass"
-                        compact: true
-                        onClicked: theater.drawerTab = 3
+                    Rectangle {
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.bottom: parent.bottom
+                        height: 1
+                        color: Theme.dividerSubtle
                     }
                 }
 
@@ -1937,7 +2416,6 @@ Item {
                     }
 
                     SmoothScrollBehavior {
-                        anchors.fill: parent
                         target: tracksFlick
                         wheelStepPx: 140
                     }
@@ -1949,34 +2427,59 @@ Item {
 
                         // Stream Diagnostics Pill
                         GlassPanel {
-                            visible: !App.currentPlayback.is_live && (mpv.videoInfo !== "" || App.proxy.activeNode !== "")
+                            visible: !App.currentPlayback.is_live && (mpv.videoInfo !== "" || App.proxy.activeNodes !== "" || App.proxy.activeNode !== "")
                             width: trCol.width
                             height: diagCol.implicitHeight + 18
                             panelRadius: 12
-                            lightweight: true
+                            elevation: "tonal"
 
                             Column {
                                 id: diagCol
-                                anchors.fill: parent
+                                anchors.left: parent.left
+                                anchors.right: parent.right
+                                anchors.top: parent.top
                                 anchors.margins: 9
                                 spacing: 3
-                                Text {
+                                RowLayout {
                                     width: parent.width
-                                    text: mpv.videoInfo || "Direct Hardware Pipeline"
-                                    font.family: Theme.fontMono
-                                    font.pixelSize: 11
-                                    font.weight: Font.Bold
-                                    color: Theme.text
-                                    elide: Text.ElideRight
+                                    spacing: 6
+                                    Text {
+                                        Layout.fillWidth: true
+                                        text: mpv.videoInfo || "Direct Hardware Pipeline"
+                                        font.family: Theme.fontMono
+                                        font.pixelSize: 11
+                                        font.weight: Font.Bold
+                                        color: Theme.text
+                                        elide: Text.ElideRight
+                                    }
+                                    Rectangle {
+                                        readonly property bool isOffline: !!App.currentPlayback.is_offline
+                                        readonly property bool isPersonal: !isOffline && App.proxy.activeRouteKind === "personal"
+                                        height: 18
+                                        width: routeLbl.implicitWidth + 10
+                                        radius: 9
+                                        color: isPersonal ? Theme.okBg : Theme.surfaceTonal
+                                        Text {
+                                            id: routeLbl
+                                            anchors.centerIn: parent
+                                            text: parent.isOffline ? "OFFLINE" : (parent.isPersonal ? "PERSONAL" : "CLUSTER")
+                                            font.family: Theme.fontMono
+                                            font.pixelSize: 9
+                                            font.weight: Font.Bold
+                                            color: parent.isOffline ? Theme.textSub : (parent.isPersonal ? Theme.okGreen : Theme.goldBright)
+                                        }
+                                    }
                                 }
                                 Text {
                                     width: parent.width
-                                    text: (App.proxy.activeNode !== "" ? App.proxy.activeNode : "CDN Direct") +
+                                    readonly property string nodesTxt: App.proxy.activeNodes !== "" ? App.proxy.activeNodes : (App.proxy.activeNode !== "" ? App.proxy.activeNode : "CDN Direct")
+                                    readonly property string modeTxt: App.proxy.clusterMode ? (" [" + String(App.proxy.clusterMode).toUpperCase() + "]") : ""
+                                    text: nodesTxt + modeTxt +
                                           (App.proxy.throughputMbps > 0.05 ? (" \u2022 " + App.proxy.throughputMbps.toFixed(1) + " Mbps") : "")
                                     font.family: Theme.fontMono
                                     font.pixelSize: 10
                                     color: Theme.okGreen
-                                    elide: Text.ElideRight
+                                    wrapMode: Text.WordWrap
                                 }
                             }
                         }
@@ -1987,12 +2490,14 @@ Item {
                             width: trCol.width
                             height: epgCol.implicitHeight + 18
                             panelRadius: 12
+                            elevation: "tonal"
                             highlighted: true
-                            lightweight: true
 
                             Column {
                                 id: epgCol
-                                anchors.fill: parent
+                                anchors.left: parent.left
+                                anchors.right: parent.right
+                                anchors.top: parent.top
                                 anchors.margins: 9
                                 spacing: 4
                                 Text {
@@ -2085,8 +2590,9 @@ Item {
                             model: mpv.audioTracks
                             delegate: GlassPanel {
                                 width: trCol.width
-                                height: 42
-                                panelRadius: 11
+                                height: 40
+                                panelRadius: 10
+                                elevation: "tonal"
                                 highlighted: !!modelData.selected
                                 RowLayout {
                                     anchors.fill: parent
@@ -2128,12 +2634,49 @@ Item {
                             color: Theme.muted
                         }
 
+                        // Explicit Off row matching Subtitle popover
+                        GlassPanel {
+                            visible: mpv.subtitleTracks.length > 0
+                            width: trCol.width
+                            height: 38
+                            panelRadius: 10
+                            elevation: "tonal"
+                            highlighted: mpv.currentSubtitleId <= 0
+                            RowLayout {
+                                anchors.fill: parent
+                                anchors.margins: 10
+                                Text {
+                                    Layout.fillWidth: true
+                                    text: "Off (Disabled)"
+                                    font.family: Theme.fontSans
+                                    font.pixelSize: 12
+                                    color: Theme.text
+                                }
+                                Text {
+                                    visible: mpv.currentSubtitleId <= 0
+                                    text: "On"
+                                    font.family: Theme.fontMono
+                                    font.pixelSize: 11
+                                    color: Theme.goldBright
+                                }
+                            }
+                            MouseArea {
+                                anchors.fill: parent
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: {
+                                    mpv.setSubtitleTrack(0);
+                                    App.prefSubtitleLang = "off";
+                                }
+                            }
+                        }
+
                         Repeater {
                             model: mpv.subtitleTracks
                             delegate: GlassPanel {
                                 width: trCol.width
-                                height: 42
-                                panelRadius: 11
+                                height: 40
+                                panelRadius: 10
+                                elevation: "tonal"
                                 highlighted: !!modelData.selected
                                 RowLayout {
                                     anchors.fill: parent
@@ -2173,11 +2716,13 @@ Item {
                             width: trCol.width
                             height: syncCol.implicitHeight + 18
                             panelRadius: 12
-                            lightweight: true
+                            elevation: "tonal"
 
                             ColumnLayout {
                                 id: syncCol
-                                anchors.fill: parent
+                                anchors.left: parent.left
+                                anchors.right: parent.right
+                                anchors.top: parent.top
                                 anchors.margins: 9
                                 spacing: 8
 
@@ -2238,10 +2783,25 @@ Item {
                     }
 
                     delegate: GlassPanel {
+                        readonly property bool isPlayingEp: !!(modelData.best_file && modelData.best_file.msg_id === App.currentPlayback.msg_id)
                         width: ListView.view.width
-                        height: 62
-                        panelRadius: 12
-                        highlighted: !!(modelData.best_file && modelData.best_file.msg_id === App.currentPlayback.msg_id)
+                        height: 60
+                        panelRadius: 11
+                        elevation: "tonal"
+                        highlighted: isPlayingEp
+
+                        Rectangle {
+                            visible: parent.isPlayingEp
+                            width: 3
+                            anchors.left: parent.left
+                            anchors.top: parent.top
+                            anchors.bottom: parent.bottom
+                            anchors.leftMargin: 3
+                            anchors.topMargin: 10
+                            anchors.bottomMargin: 10
+                            radius: 1.5
+                            color: Theme.ctaStart
+                        }
                         RowLayout {
                             anchors.fill: parent
                             anchors.margins: 10
@@ -2278,7 +2838,34 @@ Item {
                                 text: (modelData.best_file && modelData.best_file.msg_id === App.currentPlayback.msg_id) ? "Playing" : "Play"
                                 variant: (modelData.best_file && modelData.best_file.msg_id === App.currentPlayback.msg_id) ? "gold" : "glass"
                                 compact: true
-                                onClicked: App.playEpisodeItem(modelData)
+                                onClicked: {
+                                    var bf = modelData.best_file;
+                                    if (!bf || !bf.stream_url) return;
+                                    if (App.sync && App.sync.partyActive && !App.sync.canControlPartyPlayback) {
+                                        App.showToast("Only the Watch Party host can switch episodes");
+                                        return;
+                                    }
+                                    if (App.sync && App.sync.partyActive && App.sync.canControlPartyPlayback) {
+                                        var sNum = Number(modelData.season || 1);
+                                        var eNum = Number(modelData.episode || (index + 1));
+                                        var ql = bf.quality_label || "";
+                                        var sub = "S" + String(sNum).padStart(2, '0') + "E" + String(eNum).padStart(2, '0') + (ql ? (" \u2022 " + ql) : "");
+                                        App.sync.sendPartyMediaChange({
+                                            title: App.currentPlayback.title || "",
+                                            subtitle: sub,
+                                            poster_url: App.currentPlayback.poster_url || "",
+                                            title_id: App.currentPlayback.title_id || 0,
+                                            msg_id: bf.msg_id || 0,
+                                            live_channel_id: "",
+                                            stream_url: bf.stream_url || "",
+                                            media_type: "series",
+                                            position_ms: 0,
+                                            playing: true,
+                                            speed: mpv.speed || 1.0
+                                        });
+                                    }
+                                    App.playEpisodeItem(modelData);
+                                }
                             }
                         }
                     }
@@ -2295,37 +2882,125 @@ Item {
                         Layout.fillWidth: true
                         Layout.preferredHeight: partyCtrlCol.implicitHeight + 20
                         panelRadius: 13
-                        strong: true
+                        elevation: "tonal"
                         highlighted: !!(App.sync && App.sync.partyActive)
 
                         ColumnLayout {
                             id: partyCtrlCol
-                            anchors.fill: parent
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.top: parent.top
                             anchors.margins: 10
                             spacing: 8
 
-                            RowLayout {
+                            ColumnLayout {
                                 Layout.fillWidth: true
                                 visible: !!(App.sync && App.sync.partyActive)
-                                Text {
+                                spacing: 7
+
+                                RowLayout {
                                     Layout.fillWidth: true
-                                    text: "ROOM " + (App.sync ? App.sync.partyCode : "")
-                                    font.family: Theme.fontMono
-                                    font.pixelSize: 14
-                                    font.weight: Font.Black
-                                    color: Theme.goldBright
+                                    spacing: 6
+                                    Text {
+                                        Layout.fillWidth: true
+                                        text: "ROOM " + (App.sync ? App.sync.partyCode : "")
+                                        font.family: Theme.fontMono
+                                        font.pixelSize: 14
+                                        font.weight: Font.Black
+                                        color: Theme.goldBright
+                                        elide: Text.ElideRight
+                                    }
+                                    GoldButton {
+                                        text: "Copy Code"
+                                        variant: "glass"
+                                        compact: true
+                                        onClicked: if (App.sync && App.sync.partyCode) theater.copyTextToClipboard(App.sync.partyCode)
+                                    }
+                                    GoldButton {
+                                        text: "Leave"
+                                        variant: "danger"
+                                        compact: true
+                                        onClicked: if (App.sync) App.sync.leaveWatchParty()
+                                    }
                                 }
-                                Text {
-                                    text: (App.sync ? App.sync.partyMembers : 1) + " watching"
-                                    font.family: Theme.fontMono
-                                    font.pixelSize: 11
-                                    color: Theme.okGreen
+
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 8
+                                    Text {
+                                        Layout.fillWidth: true
+                                        text: "Hosted by " + ((App.sync && App.sync.partyRoom && App.sync.partyRoom.host_name) ? App.sync.partyRoom.host_name : "Host")
+                                        textFormat: Text.PlainText
+                                        font.family: Theme.fontSans
+                                        font.pixelSize: 11
+                                        color: Theme.textSub
+                                        elide: Text.ElideRight
+                                    }
+                                    Text {
+                                        text: (App.sync ? App.sync.partyMembers : 1) + " watching"
+                                        font.family: Theme.fontMono
+                                        font.pixelSize: 11
+                                        color: Theme.okGreen
+                                    }
                                 }
-                                GoldButton {
-                                    text: "Leave"
-                                    variant: "glass"
-                                    compact: true
-                                    onClicked: if (App.sync) App.sync.leaveWatchParty()
+
+                                // Host Playback Authority Toggle
+                                RowLayout {
+                                    visible: !!(App.sync && App.sync.isPartyHost)
+                                    Layout.fillWidth: true
+                                    spacing: 8
+                                    Text {
+                                        Layout.fillWidth: true
+                                        text: "Allow Guests Control"
+                                        font.family: Theme.fontSans
+                                        font.pixelSize: 12
+                                        font.weight: Font.DemiBold
+                                        color: Theme.text
+                                    }
+                                    Switch {
+                                        checked: !!(App.sync && App.sync.allowGuestControl)
+                                        onToggled: if (App.sync) App.sync.toggleGuestControl(checked)
+                                    }
+                                }
+
+                                // Guest Synced Indicator + Re-Sync Button
+                                RowLayout {
+                                    visible: !!(App.sync && !App.sync.isPartyHost)
+                                    Layout.fillWidth: true
+                                    spacing: 8
+                                    Text {
+                                        Layout.fillWidth: true
+                                        text: (App.sync && App.sync.allowGuestControl) ? "Guest Control Enabled" : "Synced to Host"
+                                        font.family: Theme.fontSans
+                                        font.pixelSize: 12
+                                        font.weight: Font.DemiBold
+                                        color: (App.sync && App.sync.allowGuestControl) ? Theme.goldBright : Theme.okGreen
+                                        elide: Text.ElideRight
+                                    }
+                                    GoldButton {
+                                        text: "Re-Sync"
+                                        iconName: "refresh"
+                                        variant: "glass"
+                                        compact: true
+                                        onClicked: if (App.sync) App.sync.requestPartySync()
+                                    }
+                                }
+
+                                // Floating Chat Bubble Mute Toggle
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 8
+                                    Text {
+                                        Layout.fillWidth: true
+                                        text: "Mute Chat Overlay"
+                                        font.family: Theme.fontSans
+                                        font.pixelSize: 12
+                                        color: Theme.muted
+                                    }
+                                    Switch {
+                                        checked: !!(App.sync && App.sync.partyChatMuted)
+                                        onToggled: if (App.sync) App.sync.partyChatMuted = checked
+                                    }
                                 }
                             }
 
@@ -2338,44 +3013,15 @@ Item {
                                     text: (App.sync && App.sync.partyBusy) ? "Starting Room..." : "Host Watch Party"
                                     iconName: "users"
                                     compact: true
-                                    onClicked: {
-                                        if (App.sync) {
-                                            App.sync.createWatchParty(
-                                                App.currentPlayback.title || "Watch Party",
-                                                App.currentPlayback.title_id || 0,
-                                                App.currentPlayback.raw_stream_url || App.currentPlayback.playback_url || "",
-                                                App.currentPlayback.is_live ? "live" : "movie",
-                                                Math.round(mpv.position * 1000),
-                                                !mpv.paused
-                                            );
-                                        }
-                                    }
+                                    onClicked: theater.hostCurrentParty()
                                 }
-                                RowLayout {
+                                GoldButton {
                                     Layout.fillWidth: true
-                                    spacing: 6
-                                    TextField {
-                                        id: joinPartyCodeInput
-                                        Layout.fillWidth: true
-                                        Layout.preferredHeight: 34
-                                        placeholderText: "6-char room code"
-                                        font.family: Theme.fontMono
-                                        font.pixelSize: 12
-                                        color: Theme.text
-                                        placeholderTextColor: Theme.muted
-                                        background: Rectangle {
-                                            radius: 10
-                                            color: Theme.glass
-                                            border.width: 1
-                                            border.color: Theme.border
-                                        }
-                                    }
-                                    GoldButton {
-                                        text: "Join"
-                                        variant: "glass"
-                                        compact: true
-                                        onClicked: if (App.sync) App.sync.joinWatchParty(joinPartyCodeInput.text)
-                                    }
+                                    text: "Join by Code or Link..."
+                                    iconName: "search"
+                                    variant: "ghost"
+                                    compact: true
+                                    onClicked: theater.openJoinPartyRequested()
                                 }
                             }
 
@@ -2391,27 +3037,66 @@ Item {
                     }
 
                     ListView {
+                        id: partyChatList
                         visible: !!(App.sync && App.sync.partyActive)
                         Layout.fillWidth: true
                         Layout.fillHeight: true
                         clip: true
                         spacing: 6
+                        boundsBehavior: Flickable.StopAtBounds
                         model: App.sync ? App.sync.partyChat : []
+
+                        onCountChanged: {
+                            if (count > 0) {
+                                Qt.callLater(function() {
+                                    if (partyChatList.count > 0) {
+                                        partyChatList.positionViewAtEnd();
+                                    }
+                                });
+                            }
+                        }
+
+                        ScrollBar.vertical: ScrollBar {
+                            policy: ScrollBar.AsNeeded
+                            width: 6
+                        }
+
                         delegate: Rectangle {
-                            width: ListView.view.width
-                            height: chatTxt.implicitHeight + 12
+                            width: ListView.view ? ListView.view.width - 6 : 240
+                            height: chatMsgCol.implicitHeight + 12
                             radius: 10
                             color: Theme.glass
-                            Text {
-                                id: chatTxt
-                                anchors.fill: parent
+                            border.width: 1
+                            border.color: Theme.borderSoft
+
+                            Column {
+                                id: chatMsgCol
+                                anchors.left: parent.left
+                                anchors.right: parent.right
+                                anchors.top: parent.top
                                 anchors.margins: 6
-                                text: "<b>" + (modelData.sender_name || "Guest") + ":</b> " + (modelData.message || "")
-                                textFormat: Text.RichText
-                                wrapMode: Text.WordWrap
-                                font.family: Theme.fontSans
-                                font.pixelSize: 12
-                                color: Theme.text
+                                spacing: 2
+
+                                Text {
+                                    width: parent.width
+                                    text: (modelData && modelData.sender_name) ? String(modelData.sender_name) : "Guest"
+                                    textFormat: Text.PlainText
+                                    font.family: Theme.fontSans
+                                    font.pixelSize: 11
+                                    font.weight: Font.Bold
+                                    color: Theme.goldBright
+                                    elide: Text.ElideRight
+                                }
+
+                                Text {
+                                    width: parent.width
+                                    text: (modelData && modelData.message) ? String(modelData.message) : ""
+                                    textFormat: Text.PlainText
+                                    wrapMode: Text.WordWrap
+                                    font.family: Theme.fontSans
+                                    font.pixelSize: 12
+                                    color: Theme.text
+                                }
                             }
                         }
                     }
@@ -2463,7 +3148,7 @@ Item {
                     clip: true
                     spacing: 10
                     boundsBehavior: Flickable.StopAtBounds
-                    model: App.downloads.items
+                    model: App.downloads.tasksModel
 
                     ScrollBar.vertical: ScrollBar {
                         policy: ScrollBar.AsNeeded
@@ -2471,15 +3156,23 @@ Item {
                     }
 
                     SmoothScrollBehavior {
-                        anchors.fill: parent
                         target: savedDrawerList
                         wheelStepPx: 140
                     }
 
                     delegate: GlassPanel {
-                        width: ListView.view.width
+                        readonly property string dlId: (typeof model !== "undefined" && model && model.id) ? String(model.id) : ""
+                        readonly property string dlTitle: (typeof model !== "undefined" && model && model.title) ? String(model.title) : ""
+                        readonly property string dlFileName: (typeof model !== "undefined" && model && model.file_name) ? String(model.file_name) : ""
+                        readonly property string dlStatus: (typeof model !== "undefined" && model && model.status) ? String(model.status) : ""
+                        readonly property double dlTotalBytes: (typeof model !== "undefined" && model && model.total_bytes) ? Number(model.total_bytes) : 0
+                        readonly property double dlSpeedBps: (typeof model !== "undefined" && model && model.speed_bps) ? Number(model.speed_bps) : 0
+                        readonly property real dlProgress: (typeof model !== "undefined" && model && model.progress) ? Number(model.progress) : 0
+
+                        width: ListView.view ? ListView.view.width : 260
                         height: 98
-                        panelRadius: 13
+                        panelRadius: 12
+                        elevation: "tonal"
 
                         ColumnLayout {
                             anchors.fill: parent
@@ -2488,7 +3181,7 @@ Item {
 
                             Text {
                                 Layout.fillWidth: true
-                                text: modelData.file_name || modelData.title
+                                text: dlFileName || dlTitle
                                 font.family: Theme.fontSans
                                 font.pixelSize: 13
                                 font.weight: Font.Bold
@@ -2498,12 +3191,12 @@ Item {
 
                             Text {
                                 Layout.fillWidth: true
-                                text: modelData.status === "completed"
-                                      ? "Ready Offline \u2022 " + App.formatBytes(modelData.total_bytes || 0)
-                                      : (Math.round((modelData.progress || 0) * 100) + "% \u2022 " + App.formatBytes(modelData.speed_bps || 0) + "/s")
+                                text: dlStatus === "completed"
+                                      ? "Ready Offline \u2022 " + App.formatBytes(dlTotalBytes)
+                                      : (Math.round(dlProgress * 100) + "% \u2022 " + App.formatBytes(dlSpeedBps) + "/s")
                                 font.family: Theme.fontMono
                                 font.pixelSize: 11
-                                color: modelData.status === "completed" ? Theme.okGreen : Theme.goldBright
+                                color: dlStatus === "completed" ? Theme.okGreen : Theme.goldBright
                             }
 
                             Rectangle {
@@ -2515,7 +3208,7 @@ Item {
                                 Rectangle {
                                     height: parent.height
                                     radius: 2.5
-                                    width: parent.width * (modelData.progress || 0)
+                                    width: parent.width * Math.max(0.0, Math.min(1.0, dlProgress))
                                     gradient: Gradient {
                                         orientation: Gradient.Horizontal
                                         GradientStop { position: 0.0; color: Theme.ctaStart }
@@ -2527,31 +3220,31 @@ Item {
                             Row {
                                 spacing: 6
                                 GoldButton {
-                                    visible: modelData.status === "downloading"
+                                    visible: dlStatus === "downloading"
                                     text: "Pause"
                                     variant: "glass"
                                     compact: true
-                                    onClicked: App.downloads.pause(modelData.id)
+                                    onClicked: if (dlId !== "") App.downloads.pause(dlId)
                                 }
                                 GoldButton {
-                                    visible: modelData.status === "paused" || modelData.status === "failed"
+                                    visible: dlStatus === "paused" || dlStatus === "failed"
                                     text: "Resume"
                                     variant: "glass"
                                     compact: true
-                                    onClicked: App.downloads.resume(modelData.id)
+                                    onClicked: if (dlId !== "") App.downloads.resume(dlId)
                                 }
                                 GoldButton {
-                                    visible: modelData.status === "completed"
+                                    visible: dlStatus === "completed"
                                     text: "Play"
                                     iconName: "play"
                                     compact: true
-                                    onClicked: App.playOfflineFile(modelData.id)
+                                    onClicked: if (dlId !== "") App.playOfflineFile(dlId)
                                 }
                                 GoldButton {
                                     text: "Folder"
                                     variant: "glass"
                                     compact: true
-                                    onClicked: App.downloads.revealInExplorer(modelData.id)
+                                    onClicked: if (dlId !== "") App.downloads.revealInExplorer(dlId)
                                 }
                             }
                         }

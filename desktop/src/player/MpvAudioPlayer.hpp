@@ -9,8 +9,6 @@
 
 #include "player/MpvLibrary.hpp"
 
-struct MpvAudioCallbackCtx;
-
 class MpvAudioPlayer : public QObject {
     Q_OBJECT
     Q_PROPERTY(bool engineReady READ engineReady NOTIFY engineStateChanged)
@@ -69,8 +67,8 @@ private:
 
     MpvApiTable m_api;
     mpv_handle* m_mpv = nullptr;
-    MpvAudioCallbackCtx* m_wakeupCtx = nullptr;
-    std::shared_ptr<std::atomic<bool>> m_alive;
+    std::shared_ptr<CallbackGate> m_gate;
+    std::shared_ptr<CallbackGate>* m_wakeupCtx = nullptr;
 
     bool m_paused = true;
     bool m_buffering = false;

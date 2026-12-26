@@ -9,20 +9,28 @@ Item {
     property bool iconFilled: false
     property real iconSize: compact ? 13 : 14
     property string iconGlyph: ""
-    property string variant: "gold" // "gold" | "glass" | "heroGlass" | "danger"
+    property string variant: "gold" // "gold" | "glass" | "heroGlass" | "danger" | "ghost" | "tab"
     property bool compact: false
     property bool iconOnly: false
     property bool enabledBtn: true
+    property bool selected: false
     property real hoverSweep: -0.5
     signal clicked()
 
-    implicitHeight: compact ? 34 : 44
+    readonly property bool isGhost: variant === "ghost"
+    readonly property bool isTab: variant === "tab"
+
+    implicitHeight: isTab ? 34 : (compact ? 34 : 44)
     implicitWidth: iconOnly
-                   ? (compact ? 36 : 44)
-                   : Math.max(compact ? 72 : 118, row.implicitWidth + (compact ? 26 : 36))
+                   ? (compact ? 34 : 44)
+                   : (isTab
+                      ? Math.max(36, row.implicitWidth + 10)
+                      : (isGhost
+                         ? Math.max(32, row.implicitWidth + 20)
+                         : Math.max(compact ? 72 : 118, row.implicitWidth + (compact ? 26 : 36))))
     opacity: enabledBtn ? 1.0 : 0.52
 
-    scale: mouseArea.pressed && enabledBtn ? 0.975 : (mouseArea.containsMouse && enabledBtn ? 1.022 : 1.0)
+    scale: (!isTab && mouseArea.pressed && enabledBtn) ? 0.975 : ((!isTab && !isGhost && mouseArea.containsMouse && enabledBtn) ? 1.022 : 1.0)
     Behavior on scale { NumberAnimation { duration: 130; easing.type: Easing.OutCubic } }
 
     Rectangle {
@@ -41,9 +49,9 @@ Item {
     Rectangle {
         id: pill
         anchors.fill: parent
-        radius: compact ? 11 : 14
+        radius: compact ? 10 : 14
         clip: true
-        border.width: 1
+        border.width: (btn.isGhost || btn.isTab) ? 0 : 1
         border.color: btn.variant === "gold"
                       ? Qt.rgba(1.0, 0.96, 0.84, 0.88)
                       : (btn.variant === "danger"
@@ -52,7 +60,15 @@ Item {
                             ? (mouseArea.containsMouse ? Qt.rgba(0.98, 0.89, 0.61, 0.72) : Qt.rgba(1.0, 1.0, 1.0, 0.28))
                             : (mouseArea.containsMouse ? Theme.borderGold : Theme.border)))
 
-        gradient: Gradient {
+        color: btn.isTab
+               ? "transparent"
+               : (btn.isGhost
+                  ? (mouseArea.containsMouse ? Theme.surfaceTonalHover : (btn.selected ? Theme.surfaceTonalActive : "transparent"))
+                  : "transparent")
+        gradient: (btn.isTab || btn.isGhost) ? null : btnGrad
+
+        Gradient {
+            id: btnGrad
             orientation: Gradient.Horizontal
             GradientStop {
                 position: 0.0
@@ -82,6 +98,7 @@ Item {
 
         // Corner-accurate upper liquid dome highlight
         Rectangle {
+            visible: !btn.isGhost && !btn.isTab
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.top: parent.top
@@ -100,6 +117,7 @@ Item {
 
         // Specular top lip
         Rectangle {
+            visible: !btn.isGhost && !btn.isTab
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.top: parent.top
@@ -111,17 +129,38 @@ Item {
         }
     }
 
+    // Active underline indicator for borderless tab variant
+    Rectangle {
+        visible: btn.isTab && btn.selected
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.bottom: parent.bottom
+        anchors.leftMargin: 2
+        anchors.rightMargin: 2
+        height: 2
+        radius: 1
+        gradient: Gradient {
+            orientation: Gradient.Horizontal
+            GradientStop { position: 0.0; color: Theme.ctaStart }
+            GradientStop { position: 1.0; color: Theme.ctaEnd }
+        }
+    }
+
     Row {
         id: row
         anchors.centerIn: parent
-        spacing: (btn.text !== "" && (btn.iconName !== "" || btn.iconGlyph !== "")) ? (compact ? 6 : 8) : 0
+        spacing: (btn.text !== "" && (btn.iconName !== "" || btn.iconGlyph !== "")) ? (compact || btn.isTab || btn.isGhost ? 6 : 8) : 0
 
         AuroraIcon {
             visible: btn.iconName !== ""
             name: btn.iconName
             filled: btn.iconFilled
             iconSize: btn.iconSize
-            color: btn.variant === "gold" ? Theme.ctaInk : (btn.variant === "danger" ? Theme.dangerRed : (btn.variant === "heroGlass" ? "#F8FAFC" : Theme.text))
+            color: btn.variant === "gold" ? Theme.ctaInk
+                   : (btn.variant === "danger" ? Theme.dangerRed
+                      : (btn.variant === "heroGlass" ? "#F8FAFC"
+                         : (btn.isTab ? (btn.selected ? Theme.goldBright : (mouseArea.containsMouse ? Theme.text : Theme.muted))
+                            : (btn.isGhost && btn.selected ? Theme.goldBright : Theme.textSub))))
             anchors.verticalCenter: parent.verticalCenter
         }
 
@@ -131,7 +170,10 @@ Item {
             font.family: Theme.fontSans
             font.pixelSize: compact ? 12 : 14
             font.weight: Font.Bold
-            color: btn.variant === "gold" ? Theme.ctaInk : (btn.variant === "danger" ? Theme.dangerRed : (btn.variant === "heroGlass" ? "#F8FAFC" : Theme.text))
+            color: btn.variant === "gold" ? Theme.ctaInk
+                   : (btn.variant === "danger" ? Theme.dangerRed
+                      : (btn.variant === "heroGlass" ? "#F8FAFC"
+                         : (btn.isTab ? (btn.selected ? Theme.text : Theme.muted) : Theme.text)))
             anchors.verticalCenter: parent.verticalCenter
         }
 
@@ -139,9 +181,13 @@ Item {
             visible: btn.text !== ""
             text: btn.text
             font.family: Theme.fontSans
-            font.pixelSize: compact ? 13 : 14
-            font.weight: btn.variant === "gold" ? Font.Bold : Font.DemiBold
-            color: btn.variant === "gold" ? Theme.ctaInk : (btn.variant === "danger" ? Theme.dangerRed : (btn.variant === "heroGlass" ? "#F8FAFC" : Theme.text))
+            font.pixelSize: (compact || btn.isTab || btn.isGhost) ? 13 : 14
+            font.weight: (btn.variant === "gold" || (btn.isTab && btn.selected)) ? Font.Bold : Font.DemiBold
+            color: btn.variant === "gold" ? Theme.ctaInk
+                   : (btn.variant === "danger" ? Theme.dangerRed
+                      : (btn.variant === "heroGlass" ? "#F8FAFC"
+                         : (btn.isTab ? (btn.selected ? Theme.text : (mouseArea.containsMouse ? Theme.text : Theme.muted))
+                            : (btn.isGhost && btn.selected ? Theme.goldBright : Theme.text))))
             anchors.verticalCenter: parent.verticalCenter
         }
 

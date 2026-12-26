@@ -3,6 +3,9 @@
 #include <QObject>
 #include <QString>
 #include <QStringList>
+#include <memory>
+
+struct VlcProbeGate;
 
 class VlcLauncher : public QObject {
     Q_OBJECT
@@ -11,6 +14,7 @@ class VlcLauncher : public QObject {
 
 public:
     explicit VlcLauncher(QObject* parent = nullptr);
+    ~VlcLauncher() override;
 
     QString vlcPath() const { return m_vlcPath; }
     bool available() const { return !m_vlcPath.isEmpty(); }
@@ -25,4 +29,5 @@ signals:
 
 private:
     QString m_vlcPath;
+    std::shared_ptr<VlcProbeGate> m_probeGate;
 };

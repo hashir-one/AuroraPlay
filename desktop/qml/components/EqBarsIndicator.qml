@@ -1,6 +1,8 @@
 import QtQuick
 import "../theme"
 
+// Lightweight transform-scaled EQ indicator (~8.3 FPS Timer, paused when hidden/inactive)
+// to avoid continuous 60Hz full-window OpenGL redraws on integrated GPUs.
 Item {
     id: eqRoot
     property bool active: true
@@ -9,58 +11,52 @@ Item {
     property real barHeight: 14
     property real barSpacing: 2.5
 
-    readonly property bool isDancing: eqRoot.active && eqRoot.visible
+    readonly property bool isDancing: eqRoot.active && eqRoot.visible && Qt.application.state === Qt.ApplicationActive
+    property int _step: 0
+    readonly property var _frames: [
+        [0.42, 0.92, 0.56],
+        [0.78, 0.52, 0.88],
+        [0.95, 0.74, 0.36],
+        [0.54, 1.00, 0.70],
+        [0.32, 0.62, 0.90],
+        [0.68, 0.38, 0.52]
+    ]
+    readonly property var _rest: [0.34, 0.58, 0.42]
 
     implicitWidth: barWidth * 3 + barSpacing * 2
     implicitHeight: barHeight
     width: implicitWidth
     height: implicitHeight
 
+    Timer {
+        interval: 120
+        repeat: true
+        running: eqRoot.isDancing
+        onTriggered: eqRoot._step = (eqRoot._step + 1) % eqRoot._frames.length
+    }
+
     Row {
         anchors.fill: parent
         spacing: eqRoot.barSpacing
 
         Repeater {
-            model: [
-                { d: 460, minR: 0.28, maxR: 0.96, restR: 0.34, delay: 0 },
-                { d: 590, minR: 0.32, maxR: 1.00, restR: 0.58, delay: 140 },
-                { d: 510, minR: 0.24, maxR: 0.88, restR: 0.42, delay: 270 }
-            ]
+            model: 3
             delegate: Item {
                 width: eqRoot.barWidth
                 height: eqRoot.barHeight
 
                 Rectangle {
-                    id: eqBar
                     width: parent.width
-                    anchors.bottom: parent.bottom
+                    height: eqRoot.barHeight
                     radius: Math.max(1.2, width * 0.48)
                     color: eqRoot.barColor
                     antialiasing: true
-                    property real animRatio: modelData.restR
-                    height: Math.max(3, Math.round((eqRoot.isDancing ? animRatio : modelData.restR) * eqRoot.barHeight))
-
-                    SequentialAnimation {
-                        id: danceAnim
-                        running: eqRoot.isDancing
-                        loops: Animation.Infinite
-                        PauseAnimation { duration: modelData.delay }
-                        NumberAnimation {
-                            target: eqBar
-                            property: "animRatio"
-                            from: modelData.minR
-                            to: modelData.maxR
-                            duration: modelData.d * 0.5
-                            easing.type: Easing.InOutSine
-                        }
-                        NumberAnimation {
-                            target: eqBar
-                            property: "animRatio"
-                            from: modelData.maxR
-                            to: modelData.minR
-                            duration: modelData.d * 0.5
-                            easing.type: Easing.InOutSine
-                        }
+                    transform: Scale {
+                        origin.x: 0
+                        origin.y: eqRoot.barHeight
+                        yScale: eqRoot.isDancing
+                                ? eqRoot._frames[eqRoot._step][index]
+                                : eqRoot._rest[index]
                     }
                 }
             }

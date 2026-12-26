@@ -8,8 +8,10 @@
 
 #include "core/DesktopUpdater.hpp"
 #include "core/DownloadManager.hpp"
+#include "core/DriveController.hpp"
 #include "core/LocalFailoverProxy.hpp"
 #include "core/MusicController.hpp"
+#include "core/PersonalChannelController.hpp"
 #include "core/RealtimeSyncClient.hpp"
 #include "core/VlcLauncher.hpp"
 
@@ -28,6 +30,7 @@ class AppController : public QObject {
     Q_PROPERTY(bool isDark READ isDark NOTIFY settingsChanged)
     Q_PROPERTY(QString downloadDir READ downloadDir NOTIFY settingsChanged)
     Q_PROPERTY(QString playerEngine READ playerEngine NOTIFY settingsChanged)
+    Q_PROPERTY(QString multiServerMode READ multiServerMode WRITE setMultiServerMode NOTIFY settingsChanged)
     Q_PROPERTY(double volume READ volume WRITE setVolume NOTIFY settingsChanged)
     Q_PROPERTY(QString prefAudioLang READ prefAudioLang WRITE setPrefAudioLang NOTIFY settingsChanged)
     Q_PROPERTY(QString prefSubtitleLang READ prefSubtitleLang WRITE setPrefSubtitleLang NOTIFY settingsChanged)
@@ -80,6 +83,8 @@ class AppController : public QObject {
     Q_PROPERTY(VlcLauncher* vlc READ vlc CONSTANT)
     Q_PROPERTY(DesktopUpdater* updater READ updater CONSTANT)
     Q_PROPERTY(MusicController* music READ music CONSTANT)
+    Q_PROPERTY(PersonalChannelController* personal READ personal CONSTANT)
+    Q_PROPERTY(DriveController* drive READ drive CONSTANT)
     Q_PROPERTY(RealtimeSyncClient* sync READ sync CONSTANT)
 
 public:
@@ -101,6 +106,8 @@ public:
     bool isDark() const;
     QString downloadDir() const;
     QString playerEngine() const;
+    QString multiServerMode() const;
+    Q_INVOKABLE void setMultiServerMode(const QString& mode);
     double volume() const;
     void setVolume(double v);
     QString prefAudioLang() const;
@@ -156,6 +163,8 @@ public:
     VlcLauncher* vlc() const { return m_vlc; }
     DesktopUpdater* updater() const { return m_updater; }
     MusicController* music() const { return m_music; }
+    PersonalChannelController* personal() const { return m_personal; }
+    DriveController* drive() const { return m_drive; }
     RealtimeSyncClient* sync() const { return m_sync; }
 
     Q_INVOKABLE void bootstrap();
@@ -191,12 +200,14 @@ public:
     Q_INVOKABLE void playMedia(qint64 titleId, int msgId, const QString& title, const QString& subtitleText,
                                const QString& streamUrl, const QString& downloadUrl, const QString& fileName,
                                const QString& qualityLabel, const QString& posterUrl, double resumeSec,
-                               const QVariantList& subtitleTracks = QVariantList(), const QVariantMap& nextEpisode = QVariantMap());
+                               const QVariantList& subtitleTracks = QVariantList(), const QVariantMap& nextEpisode = QVariantMap(),
+                               bool initialPaused = false, double initialSpeed = 1.0, qint64 sourceChannelId = 0);
     Q_INVOKABLE void playEpisodeItem(const QVariantMap& episodeObj);
     Q_INVOKABLE void prebufferNextEpisode();
     Q_INVOKABLE void playOfflineFile(const QString& downloadId);
     Q_INVOKABLE void openCurrentInVlc();
     Q_INVOKABLE void openUrlInVlc(const QString& url, const QString& title);
+    Q_INVOKABLE void playStreamInVlc(qint64 titleId, int msgId, const QString& streamUrl, const QString& title, const QString& fileName = QString());
     Q_INVOKABLE void switchMirrorAndReload(double currentPositionSec);
     Q_INVOKABLE void reportProgress(qint64 positionMs, qint64 durationMs);
     Q_INVOKABLE void enqueueDownload(qint64 titleId, int msgId, const QString& title, const QString& fileName,
@@ -211,6 +222,7 @@ public:
     Q_INVOKABLE void sendVideoHandoff(qint64 positionMs);
     Q_INVOKABLE void sendMusicHandoff();
     Q_INVOKABLE void acceptPendingHandoff();
+    Q_INVOKABLE void launchPartyMedia(const QVariantMap& room);
 
     Q_INVOKABLE QString thumbSource(const QString& url) const;
     Q_INVOKABLE QString formatBytes(double bytes) const;
@@ -239,13 +251,25 @@ signals:
 
     void theaterRequested(const QVariantMap& playback);
     void theaterRemoteSyncRequested(qint64 positionMs, bool playing, double speed);
+    void detailNavigationRequested(qint64 titleId);
     void pauseVideoForMusic();
     void pinChallengeRequired(int profileId, const QString& profileName, const QString& err);
     void passwordChangeResult(bool ok, const QString& err);
 
 private:
+    void clearProfileScopedData();
     void syncActiveProfileObject();
     void buildEpisodeContext(qint64 titleId, int currentMsgId, QVariantList* episodesOut, QVariantMap* nextEpOut) const;
+    static void buildEpisodeContextFromDetail(const QVariantMap& detail, int currentMsgId,
+                                              QVariantList* episodesOut, QVariantMap* nextEpOut,
+                                              QVariantMap* currentEpOut = nullptr);
+    void launchPendingPartyFromDetail(qint64 titleId, const QVariantMap& detail, const QVariantMap& room);
+    void launchPartyMediaDirect(const QVariantMap& room);
+    void finalizePlayMedia(qint64 titleId, int msgId, const QString& title, const QString& subtitleText,
+                           const QString& streamUrl, const QString& downloadUrl, const QString& fileName,
+                           const QString& qualityLabel, const QString& posterUrl, double resumeSec,
+                           const QVariantList& subtitleTracks, const QVariantMap& nextEpisode,
+                           bool initialPaused, double initialSpeed, bool isOffline, const QString& effectiveUrl);
 
     AppConfigStore* m_config = nullptr;
     AuroraApiClient* m_api = nullptr;
@@ -254,7 +278,10 @@ private:
     VlcLauncher* m_vlc = nullptr;
     DesktopUpdater* m_updater = nullptr;
     MusicController* m_music = nullptr;
+    PersonalChannelController* m_personal = nullptr;
+    DriveController* m_drive = nullptr;
     RealtimeSyncClient* m_sync = nullptr;
+    quint64 m_playLaunchSeq = 0;
 
     bool m_profilePicked = false;
     bool m_allowAutoSelectProfile = true;
@@ -289,6 +316,7 @@ private:
     QVariantList m_quickSearchItems;
     int m_quickSearchTotal = 0;
     qint64 m_pendingDetailId = 0;
+    qint64 m_pendingEpisodeHydrationTitleId = 0;
 
     QVariantMap m_currentDetail;
 
@@ -308,4 +336,6 @@ private:
 
     QString m_prebufferedNextEpKey;
     QVariantMap m_currentPlayback;
+    QVariantMap m_pendingPartyLaunch;
+    qint64 m_pendingPartyLaunchAtMs = 0;
 };

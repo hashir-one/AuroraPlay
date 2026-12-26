@@ -3,11 +3,15 @@
 #include <QJsonValue>
 #include <QList>
 #include <QObject>
+#include <QPointer>
 #include <QSet>
 #include <QStringList>
 #include <QTimer>
 #include <QVariantList>
 #include <QVariantMap>
+
+#include "core/BulkMusicStudioController.hpp"
+#include "core/MusicMp3Exporter.hpp"
 
 class AppConfigStore;
 class AudioSpectrumAnalyzer;
@@ -24,6 +28,7 @@ class MusicController : public QObject {
     Q_PROPERTY(double duration READ duration NOTIFY progressChanged)
     Q_PROPERTY(double progressRatio READ progressRatio NOTIFY progressChanged)
     Q_PROPERTY(double volume READ volume WRITE setVolume NOTIFY settingsChanged)
+    Q_PROPERTY(bool muted READ muted NOTIFY settingsChanged)
     Q_PROPERTY(double speed READ speed WRITE setSpeed NOTIFY settingsChanged)
     Q_PROPERTY(QString bitrate READ bitrate WRITE setBitrate NOTIFY settingsChanged)
     Q_PROPERTY(bool preferProxy READ preferProxy WRITE setPreferProxy NOTIFY settingsChanged)
@@ -88,6 +93,8 @@ class MusicController : public QObject {
     Q_PROPERTY(int offlineCount READ offlineCount NOTIFY offlineChanged)
     Q_PROPERTY(QVariantList offlineTracks READ offlineTracks NOTIFY offlineChanged)
     Q_PROPERTY(QStringList activeDownloadIds READ activeDownloadIds NOTIFY offlineChanged)
+    Q_PROPERTY(MusicMp3Exporter* mp3Exporter READ mp3Exporter CONSTANT)
+    Q_PROPERTY(BulkMusicStudioController* studio READ studio CONSTANT)
 
 public:
     explicit MusicController(AppConfigStore* config, AuroraApiClient* api, QObject* parent = nullptr);
@@ -101,6 +108,7 @@ public:
     double duration() const;
     double progressRatio() const;
     double volume() const { return m_volume; }
+    bool muted() const { return m_volume <= 0.5; }
     double speed() const { return m_speed; }
     QString bitrate() const { return m_bitrate; }
     bool preferProxy() const { return m_preferProxy; }
@@ -168,6 +176,8 @@ public:
     int offlineCount() const { return m_offlineIndex.size(); }
     QVariantList offlineTracks() const;
     QStringList activeDownloadIds() const { return m_activeDownloadIds.values(); }
+    MusicMp3Exporter* mp3Exporter() const { return m_mp3Exporter; }
+    BulkMusicStudioController* studio() const { return m_studio; }
 
     void handleSessionState(bool authenticated, const QString& username, int profileId);
     void pauseForExternalVideo();
@@ -282,6 +292,7 @@ private:
     void loadOfflineIndex();
     void saveOfflineIndex();
 
+    void clearSessionData(bool clearTimers);
     void startTrackCandidateLoad(double startPosSec, bool emitStartEvent);
     void requestRadioBatch(const QString& seedId, const QString& mode, bool playNextResult, bool replaceTailAfterCurrent = false);
     QString collectExcludeIdsCsv() const;
@@ -295,9 +306,11 @@ private:
     static QString bestImageUrl(const QVariant& imagesVar);
 
     AppConfigStore* m_config = nullptr;
-    AuroraApiClient* m_api = nullptr;
+    QPointer<AuroraApiClient> m_api;
     MpvAudioPlayer* m_player = nullptr;
     AudioSpectrumAnalyzer* m_analyzer = nullptr;
+    MusicMp3Exporter* m_mp3Exporter = nullptr;
+    BulkMusicStudioController* m_studio = nullptr;
 
     QString m_sessionUser;
     int m_sessionProfileId = 0;
@@ -309,6 +322,7 @@ private:
     bool m_detailLoading = false;
     bool m_lyricsLoading = false;
 
+    quint64 m_homeSeq = 0;
     quint64 m_searchSeq = 0;
     quint64 m_detailSeq = 0;
     quint64 m_lyricsSeq = 0;

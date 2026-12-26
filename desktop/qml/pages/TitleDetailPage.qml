@@ -27,9 +27,14 @@ Item {
 
     onDetailChanged: {
         selectedSeasonIdx = 0;
+        detailSmooth.stopScrollAnim();
+        epSmooth.stopScrollAnim();
+        edSmooth.stopScrollAnim();
         if (detailScroll.contentItem) {
             detailScroll.contentItem.contentY = 0;
         }
+        epList.contentY = 0;
+        edGrid.contentY = 0;
     }
 
     function playFile(fileObj, resumeSec, nextEp) {
@@ -51,7 +56,10 @@ Item {
             titleObj.card_image || "",
             resumeSec || 0.0,
             subtitlesList,
-            nextEp || ({})
+            nextEp || ({}),
+            false,
+            1.0,
+            fileObj.channel_id || 0
         );
     }
 
@@ -181,8 +189,12 @@ Item {
 
                     GridLayout {
                         id: heroGrid
-                        anchors.fill: parent
-                        anchors.margins: 22
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.top: parent.top
+                        anchors.leftMargin: 22
+                        anchors.rightMargin: 22
+                        anchors.topMargin: 22
                         columns: detailCol.width < 720 ? 1 : 2
                         columnSpacing: 22
                         rowSpacing: 16
@@ -309,8 +321,9 @@ Item {
                                 spacing: 10
 
                                 GoldButton {
-                                    text: (titleObj.resume_position_ms || 0) > 5000 ? "Resume Playback" : "Play Best Quality"
+                                    text: (titleObj.resume_position_ms || 0) > 5000 ? "Resume" : "Play"
                                     iconName: "play"
+                                    compact: true
                                     enabledBtn: filesList.length > 0 || seasonsList.length > 0
                                     onClicked: detailPage.playPrimary()
                                 }
@@ -319,32 +332,51 @@ Item {
                                     text: titleObj.in_my_list ? "In My List" : "My List"
                                     iconName: titleObj.in_my_list ? "check" : "plus"
                                     variant: "heroGlass"
+                                    compact: true
                                     onClicked: App.toggleWatchlist(titleObj.id, !!titleObj.in_my_list)
                                 }
 
                                 GoldButton {
-                                    visible: filesList.length > 0
-                                    text: "Download Best"
-                                    iconName: "download"
+                                    id: detailMoreBtn
+                                    visible: filesList.length > 0 || (detail.trailer_url || "") !== ""
+                                    iconName: "more"
+                                    iconOnly: true
                                     variant: "heroGlass"
-                                    onClicked: {
-                                        var f = filesList[0];
-                                        App.enqueueDownload(titleObj.id, f.msg_id, titleObj.title, f.file_name, f.quality_label, titleObj.card_image, f.download_url);
+                                    compact: true
+                                    onClicked: detailMoreMenu.popup(detailMoreBtn)
+
+                                    Menu {
+                                        id: detailMoreMenu
+                                        background: GlassPanel {
+                                            elevation: "floating"
+                                            accentRim: true
+                                            panelRadius: 12
+                                        }
+                                        MenuItem {
+                                            enabled: filesList.length > 0
+                                            text: "Download Best Quality"
+                                            onTriggered: {
+                                                var f = filesList[0];
+                                                App.enqueueDownload(titleObj.id, f.msg_id, titleObj.title, f.file_name, f.quality_label, titleObj.card_image, f.download_url);
+                                            }
+                                        }
+                                        MenuItem {
+                                            enabled: App.vlc.available && filesList.length > 0
+                                            text: "Open in VLC"
+                                            onTriggered: App.playStreamInVlc(
+                                                titleObj.id || 0,
+                                                filesList[0].msg_id || 0,
+                                                filesList[0].stream_url || "",
+                                                titleObj.title || "AuroraPlay",
+                                                filesList[0].file_name || ""
+                                            )
+                                        }
+                                        MenuItem {
+                                            enabled: (detail.trailer_url || "") !== ""
+                                            text: "Watch Trailer"
+                                            onTriggered: App.openExternalUrl(detail.trailer_url)
+                                        }
                                     }
-                                }
-
-                                GoldButton {
-                                    visible: App.vlc.available && filesList.length > 0
-                                    text: "Open in VLC"
-                                    variant: "heroGlass"
-                                    onClicked: App.openUrlInVlc(filesList[0].stream_url, titleObj.title)
-                                }
-
-                                GoldButton {
-                                    visible: (detail.trailer_url || "") !== ""
-                                    text: "Trailer"
-                                    variant: "heroGlass"
-                                    onClicked: App.openExternalUrl(detail.trailer_url)
                                 }
                             }
                         }
@@ -381,6 +413,7 @@ Item {
                             compact: true
                             onClicked: {
                                 detailPage.selectedSeasonIdx = index;
+                                epSmooth.stopScrollAnim();
                                 epList.contentY = 0;
                             }
                         }
@@ -391,7 +424,7 @@ Item {
                     id: epList
                     Layout.fillWidth: true
                     Layout.preferredHeight: detailPage.activeEpisodes.length > 0
-                                            ? Math.min(470, detailPage.activeEpisodes.length * 94 - 8)
+                                            ? Math.min(470, detailPage.activeEpisodes.length * 90 - 8)
                                             : 0
                     clip: true
                     spacing: 8
@@ -405,17 +438,17 @@ Item {
                     }
 
                     SmoothScrollBehavior {
-                        anchors.fill: parent
+                        id: epSmooth
                         target: epList
+                        chainTarget: detailSmooth
                         wheelStepPx: 140
                     }
 
                     delegate: GlassPanel {
                         width: ListView.view.width - (detailPage.activeEpisodes.length > 5 ? 10 : 0)
-                        height: 86
-                        panelRadius: 15
-                        lightweight: true
-                        strong: true
+                        height: 82
+                        panelRadius: 13
+                        elevation: "tonal"
 
                         readonly property var epFile: modelData.best_file || ((modelData.editions && modelData.editions.length > 0) ? modelData.editions[0] : ({}))
                         readonly property double epPosMs: Number(modelData.resume_position_ms || 0)
@@ -560,8 +593,9 @@ Item {
                     }
 
                     SmoothScrollBehavior {
-                        anchors.fill: parent
+                        id: edSmooth
                         target: edGrid
+                        chainTarget: detailSmooth
                         wheelStepPx: 140
                     }
 
@@ -572,9 +606,8 @@ Item {
                         GlassPanel {
                             anchors.fill: parent
                             anchors.margins: 4
-                            panelRadius: 15
-                            lightweight: true
-                            strong: true
+                            panelRadius: 13
+                            elevation: "tonal"
                             accentRim: index === 0
 
                             ColumnLayout {
@@ -629,7 +662,13 @@ Item {
                                         text: "VLC"
                                         variant: "glass"
                                         compact: true
-                                        onClicked: App.openUrlInVlc(modelData.stream_url, titleObj.title)
+                                        onClicked: App.playStreamInVlc(
+                                            titleObj.id || 0,
+                                            modelData.msg_id || 0,
+                                            modelData.stream_url || "",
+                                            titleObj.title || "AuroraPlay",
+                                            modelData.file_name || ""
+                                        )
                                     }
 
                                     GoldButton {
@@ -678,7 +717,7 @@ Item {
     }
 
     SmoothScrollBehavior {
-        anchors.fill: detailScroll
+        id: detailSmooth
         target: detailScroll.contentItem
     }
 }

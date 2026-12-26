@@ -1,24 +1,48 @@
 #include "core/VlcLauncher.hpp"
 
 #include <QFile>
+#include <QFileInfo>
 #include <QMetaObject>
-#include <QPointer>
+#include <QMutex>
+#include <QMutexLocker>
 #include <QProcess>
 #include <QSettings>
 #include <QThreadPool>
 
-VlcLauncher::VlcLauncher(QObject* parent) : QObject(parent) {
+struct VlcProbeGate {
+    QMutex mu;
+    VlcLauncher* target = nullptr;
+    bool alive = true;
+};
+
+VlcLauncher::VlcLauncher(QObject* parent)
+    : QObject(parent),
+      m_probeGate(std::make_shared<VlcProbeGate>()) {
+    m_probeGate->target = this;
     // Run disk/registry VLC probe off the startup critical path
-    QPointer<VlcLauncher> guard(this);
-    QThreadPool::globalInstance()->start([guard]() {
+    auto gate = m_probeGate;
+    QThreadPool::globalInstance()->start([gate]() {
         const QString detected = detectInstalledVlc();
-        if (!guard) return;
-        QMetaObject::invokeMethod(guard, [guard, detected]() {
-            if (!guard || guard->m_vlcPath == detected) return;
-            guard->m_vlcPath = detected;
-            emit guard->vlcPathChanged();
+        if (!gate) return;
+        QMutexLocker lk(&gate->mu);
+        if (!gate->alive || !gate->target) return;
+        VlcLauncher* self = gate->target;
+        QMetaObject::invokeMethod(self, [gate, detected]() {
+            QMutexLocker lk2(&gate->mu);
+            if (!gate->alive || !gate->target) return;
+            if (gate->target->m_vlcPath == detected) return;
+            gate->target->m_vlcPath = detected;
+            emit gate->target->vlcPathChanged();
         }, Qt::QueuedConnection);
     });
+}
+
+VlcLauncher::~VlcLauncher() {
+    if (m_probeGate) {
+        QMutexLocker lk(&m_probeGate->mu);
+        m_probeGate->alive = false;
+        m_probeGate->target = nullptr;
+    }
 }
 
 void VlcLauncher::refreshDetection() {
@@ -36,11 +60,11 @@ QString VlcLauncher::detectInstalledVlc() {
         QStringLiteral("C:/Program Files (x86)/VideoLAN/VLC/vlc.exe"),
     };
     for (const QString& p : candidates) {
-        if (QFile::exists(p)) return p;
+        if (QFileInfo(p).isFile()) return p;
     }
     const QSettings reg(QStringLiteral("HKEY_LOCAL_MACHINE\\SOFTWARE\\VideoLAN\\VLC"), QSettings::NativeFormat);
     const QString regPath = reg.value(QStringLiteral(".")).toString().trimmed();
-    if (!regPath.isEmpty() && QFile::exists(regPath)) {
+    if (!regPath.isEmpty() && QFileInfo(regPath).isFile()) {
         return regPath;
     }
 #endif

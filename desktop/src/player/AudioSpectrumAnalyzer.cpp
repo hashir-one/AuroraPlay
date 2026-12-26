@@ -130,6 +130,13 @@ class ProcessLoopbackCompletionHandler final : public IActivateAudioInterfaceCom
 public:
     ProcessLoopbackCompletionHandler() : m_doneEvent(CreateEventW(nullptr, TRUE, FALSE, nullptr)) {}
     ~ProcessLoopbackCompletionHandler() {
+        {
+            std::lock_guard<std::mutex> lk(m_mu);
+            if (m_client != nullptr) {
+                m_client->Release();
+                m_client = nullptr;
+            }
+        }
         if (m_doneEvent) {
             CloseHandle(m_doneEvent);
         }
@@ -164,23 +171,43 @@ public:
             HRESULT actHr = E_FAIL;
             IUnknown* unk = nullptr;
             if (SUCCEEDED(op->GetActivateResult(&actHr, &unk))) {
-                m_hr = actHr;
+                IAudioClient* acquired = nullptr;
                 if (SUCCEEDED(actHr) && unk) {
-                    unk->QueryInterface(__uuidof(IAudioClient), reinterpret_cast<void**>(&m_client));
+                    unk->QueryInterface(__uuidof(IAudioClient), reinterpret_cast<void**>(&acquired));
                 }
                 if (unk) unk->Release();
+                std::lock_guard<std::mutex> lk(m_mu);
+                m_hr = actHr;
+                if (m_client) {
+                    m_client->Release();
+                }
+                m_client = acquired;
             }
         }
         if (m_doneEvent) SetEvent(m_doneEvent);
         return S_OK;
     }
 
-    bool wait(DWORD timeoutMs) const {
-        return m_doneEvent && WaitForSingleObject(m_doneEvent, timeoutMs) == WAIT_OBJECT_0;
+    bool waitInterruptible(DWORD timeoutMs, const std::atomic<bool>& stopRequested) const {
+        if (!m_doneEvent) return false;
+        DWORD elapsed = 0;
+        while (elapsed < timeoutMs) {
+            if (stopRequested.load()) return false;
+            const DWORD slice = std::min<DWORD>(40, timeoutMs - elapsed);
+            if (WaitForSingleObject(m_doneEvent, slice) == WAIT_OBJECT_0) {
+                return true;
+            }
+            elapsed += slice;
+        }
+        return WaitForSingleObject(m_doneEvent, 0) == WAIT_OBJECT_0;
     }
 
-    HRESULT resultHr() const { return m_hr; }
+    HRESULT resultHr() const {
+        std::lock_guard<std::mutex> lk(m_mu);
+        return m_hr;
+    }
     IAudioClient* detachClient() {
+        std::lock_guard<std::mutex> lk(m_mu);
         IAudioClient* c = m_client;
         m_client = nullptr;
         return c;
@@ -189,6 +216,7 @@ public:
 private:
     std::atomic<ULONG> m_ref{1};
     HANDLE m_doneEvent = nullptr;
+    mutable std::mutex m_mu;
     HRESULT m_hr = E_FAIL;
     IAudioClient* m_client = nullptr;
 };
@@ -200,7 +228,7 @@ using ActivateAudioInterfaceAsyncFn = HRESULT(STDAPICALLTYPE*)(
     IActivateAudioInterfaceCompletionHandler* completionHandler,
     IActivateAudioInterfaceAsyncOperation** activationOperation);
 
-bool tryCreateProcessLoopbackClient(IAudioClient** outClient, WAVEFORMATEX& outFormat) {
+bool tryCreateProcessLoopbackClient(IAudioClient** outClient, WAVEFORMATEX& outFormat, const std::atomic<bool>& stopRequested) {
     if (!outClient) return false;
     *outClient = nullptr;
 
@@ -236,7 +264,7 @@ bool tryCreateProcessLoopbackClient(IAudioClient** outClient, WAVEFORMATEX& outF
         return false;
     }
 
-    const bool done = handler->wait(1200);
+    const bool done = handler->waitInterruptible(1200, stopRequested);
     IAudioClient* client = done ? handler->detachClient() : nullptr;
     const HRESULT actHr = handler->resultHr();
     if (asyncOp) asyncOp->Release();
@@ -537,12 +565,19 @@ void AudioSpectrumAnalyzer::computeSpectrumFromPcm(const float* samples,
 
 void AudioSpectrumAnalyzer::startWorker() {
     if (m_worker.joinable()) return;
-    m_stopRequested.store(false);
+    {
+        std::lock_guard<std::mutex> lk(m_stopMu);
+        m_stopRequested.store(false);
+    }
     m_worker = std::thread([this]() { workerLoop(); });
 }
 
 void AudioSpectrumAnalyzer::stopWorker() {
-    m_stopRequested.store(true);
+    {
+        std::lock_guard<std::mutex> lk(m_stopMu);
+        m_stopRequested.store(true);
+    }
+    m_stopCv.notify_all();
     if (m_worker.joinable()) {
         m_worker.join();
     }
@@ -578,19 +613,24 @@ void AudioSpectrumAnalyzer::workerLoop() {
     std::vector<double> smoothed10(kBandCount10, kFloorLevel);
     std::vector<double> smoothed36(kBarCount36, kFloorLevel);
 
+    auto sleepInterruptible = [this](int ms) {
+        std::unique_lock<std::mutex> lk(m_stopMu);
+        m_stopCv.wait_for(lk, std::chrono::milliseconds(ms), [this]() { return m_stopRequested.load(); });
+    };
+
     while (!m_stopRequested.load()) {
         IAudioClient* client = nullptr;
         WAVEFORMATEX procFmt = {};
         WAVEFORMATEX* mixFmt = nullptr;
         const WAVEFORMATEX* activeFmt = nullptr;
 
-        if (tryCreateProcessLoopbackClient(&client, procFmt)) {
+        if (tryCreateProcessLoopbackClient(&client, procFmt, m_stopRequested)) {
             activeFmt = &procFmt;
-        } else if (tryCreateRenderEndpointLoopbackClient(&client, &mixFmt)) {
+        } else if (!m_stopRequested.load() && tryCreateRenderEndpointLoopbackClient(&client, &mixFmt)) {
             activeFmt = mixFmt;
         } else {
             // Audio endpoint unavailable/muted; keep sleeping gently without spinning.
-            std::this_thread::sleep_for(std::chrono::milliseconds(180));
+            sleepInterruptible(180);
             continue;
         }
 
@@ -602,7 +642,7 @@ void AudioSpectrumAnalyzer::workerLoop() {
         if (FAILED(hr) || !capture) {
             if (mixFmt) CoTaskMemFree(mixFmt);
             client->Release();
-            std::this_thread::sleep_for(std::chrono::milliseconds(180));
+            sleepInterruptible(180);
             continue;
         }
 
@@ -611,7 +651,7 @@ void AudioSpectrumAnalyzer::workerLoop() {
             capture->Release();
             if (mixFmt) CoTaskMemFree(mixFmt);
             client->Release();
-            std::this_thread::sleep_for(std::chrono::milliseconds(180));
+            sleepInterruptible(180);
             continue;
         }
 
@@ -664,7 +704,7 @@ void AudioSpectrumAnalyzer::workerLoop() {
             }
 
             const auto now = std::chrono::steady_clock::now();
-            if (std::chrono::duration_cast<std::chrono::milliseconds>(now - lastEmit).count() >= 28) {
+            if (std::chrono::duration_cast<std::chrono::milliseconds>(now - lastEmit).count() >= 42) {
                 lastEmit = now;
                 const bool hasFrames = hadAudioSinceEmit;
                 hadAudioSinceEmit = false;
@@ -692,7 +732,7 @@ void AudioSpectrumAnalyzer::workerLoop() {
                 publishLevels(smoothed10, smoothed36);
             }
 
-            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            sleepInterruptible(16);
         }
 
         client->Stop();
@@ -701,7 +741,7 @@ void AudioSpectrumAnalyzer::workerLoop() {
         client->Release();
 
         if (!m_stopRequested.load() && deviceBroken) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(220));
+            sleepInterruptible(220);
         }
     }
 

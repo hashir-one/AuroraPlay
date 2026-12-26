@@ -10,7 +10,7 @@ Item {
     property string selectedCountry: ""
     property string searchQ: ""
     property bool favOnly: false
-    property bool countriesExpanded: false
+    property bool filtersOpen: false
 
     function reload() {
         liveDebounce.stop();
@@ -27,255 +27,112 @@ Item {
 
     ColumnLayout {
         anchors.fill: parent
-        anchors.margins: 22
+        anchors.leftMargin: 26
+        anchors.rightMargin: 26
+        anchors.topMargin: 12
+        anchors.bottomMargin: 10
         spacing: 14
 
-        GlassPanel {
+        // Slim 48px Borderless Live TV Header Bar
+        Item {
             Layout.fillWidth: true
-            Layout.preferredHeight: topCol.implicitHeight + 22
-            panelRadius: 18
-            strong: true
-            accentRim: true
+            Layout.preferredHeight: 46
 
-            ColumnLayout {
-                id: topCol
+            RowLayout {
                 anchors.fill: parent
-                anchors.margins: 12
-                spacing: 8
+                spacing: 12
 
-                // Balanced single-line header on desktop (stacks cleanly only if < 760px)
-                GridLayout {
-                    Layout.fillWidth: true
-                    columns: topCol.width < 760 ? 1 : 2
-                    columnSpacing: 12
-                    rowSpacing: 10
+                Rectangle { width: 8; height: 8; radius: 4; color: Theme.okGreen }
 
-                    Row {
-                        Layout.fillWidth: true
-                        height: 38
-                        spacing: 10
+                Text {
+                    text: "Live TV"
+                    font.family: Theme.fontSans
+                    font.pixelSize: 20
+                    font.weight: Font.Black
+                    color: Theme.text
+                }
 
-                        Rectangle { width: 9; height: 9; radius: 5; color: Theme.okGreen; anchors.verticalCenter: parent.verticalCenter }
+                Text {
+                    text: App.liveLoading ? "\u2026" : String(App.liveTotal)
+                    font.family: Theme.fontMono
+                    font.pixelSize: 11
+                    color: App.liveLoading ? Theme.goldBright : Theme.muted
+                }
 
-                        Text {
-                            anchors.verticalCenter: parent.verticalCenter
-                            text: "Live TV Channels"
-                            font.family: Theme.fontSans
-                            font.pixelSize: 21
-                            font.weight: Font.Black
-                            color: Theme.text
+                Item { Layout.fillWidth: true }
+
+                Item {
+                    Layout.preferredWidth: Math.min(230, Math.max(150, livePage.width * 0.22))
+                    Layout.preferredHeight: 34
+
+                    TextField {
+                        id: liveSearchInput
+                        anchors.fill: parent
+                        placeholderText: "Search channel..."
+                        font.family: Theme.fontSans
+                        font.pixelSize: 12
+                        color: Theme.text
+                        placeholderTextColor: Theme.muted
+                        selectByMouse: true
+                        leftPadding: 12
+                        rightPadding: liveClearBtn.visible ? 30 : 12
+                        background: Rectangle {
+                            radius: 17
+                            color: Theme.surfaceTonal
+                            border.width: liveSearchInput.activeFocus ? 1 : 0
+                            border.color: Theme.borderGold
                         }
-
-                        Text {
-                            anchors.verticalCenter: parent.verticalCenter
-                            text: App.liveLoading ? "(loading...)" : "(" + App.liveTotal + ")"
-                            font.family: Theme.fontMono
-                            font.pixelSize: 12
-                            color: App.liveLoading ? Theme.goldBright : Theme.muted
+                        onTextChanged: {
+                            livePage.searchQ = text;
+                            liveDebounce.restart();
                         }
                     }
 
-                    Row {
-                        Layout.alignment: topCol.width < 760 ? Qt.AlignLeft : Qt.AlignRight
-                        spacing: 8
-
-                        Item {
-                            width: Math.min(240, Math.max(168, Math.round(topCol.width * 0.25)))
-                            height: 38
-
-                            TextField {
-                                id: liveSearchInput
-                                anchors.fill: parent
-                                placeholderText: "Search channel..."
-                                font.family: Theme.fontSans
-                                font.pixelSize: 13
-                                color: Theme.text
-                                placeholderTextColor: Theme.muted
-                                selectByMouse: true
-                                leftPadding: 12
-                                rightPadding: liveClearBtn.visible ? 36 : 12
-                                background: Rectangle {
-                                    radius: 12
-                                    color: Theme.glass
-                                    border.width: 1
-                                    border.color: liveSearchInput.activeFocus ? Theme.borderGold : Theme.border
-                                }
-                                onTextChanged: {
-                                    livePage.searchQ = text;
-                                    liveDebounce.restart();
-                                }
-                            }
-
-                            GoldButton {
-                                id: liveClearBtn
-                                visible: liveSearchInput.text.length > 0
-                                anchors.right: parent.right
-                                anchors.rightMargin: 6
-                                anchors.verticalCenter: parent.verticalCenter
-                                iconName: "close"
-                                iconOnly: true
-                                variant: "glass"
-                                compact: true
-                                onClicked: {
-                                    liveSearchInput.text = "";
-                                    livePage.reload();
-                                }
-                            }
-                        }
-
-                        GoldButton {
-                            visible: App.liveCountries.length > 0
-                            anchors.verticalCenter: parent.verticalCenter
-                            text: livePage.selectedCountry === "" ? "Country: All" : "Country: " + livePage.selectedCountry
-                            variant: (livePage.countriesExpanded || livePage.selectedCountry !== "") ? "gold" : "glass"
-                            compact: true
-                            onClicked: livePage.countriesExpanded = !livePage.countriesExpanded
-                        }
-
-                        GoldButton {
-                            anchors.verticalCenter: parent.verticalCenter
-                            text: livePage.favOnly ? "Favorites On" : "Favorites"
-                            iconName: "star"
-                            iconFilled: livePage.favOnly
-                            variant: livePage.favOnly ? "gold" : "glass"
-                            compact: true
-                            onClicked: {
-                                livePage.favOnly = !livePage.favOnly;
-                                livePage.reload();
-                            }
+                    GoldButton {
+                        id: liveClearBtn
+                        visible: liveSearchInput.text.length > 0
+                        anchors.right: parent.right
+                        anchors.rightMargin: 2
+                        anchors.verticalCenter: parent.verticalCenter
+                        iconName: "close"
+                        iconOnly: true
+                        variant: "ghost"
+                        compact: true
+                        onClicked: {
+                            liveSearchInput.text = "";
+                            livePage.reload();
                         }
                     }
                 }
 
-                // Category strip with left/right arrows
-                RowLayout {
-                    visible: App.liveCategories.length > 0
-                    Layout.fillWidth: true
-                    spacing: 6
-
-                    GoldButton {
-                        visible: catFlick.contentWidth > catFlick.width + 4
-                        iconName: "chevron_left"
-                        iconOnly: true
-                        variant: "glass"
-                        compact: true
-                        enabledBtn: catFlick.contentX > 2
-                        onClicked: catFlick.contentX = Math.max(0, catFlick.contentX - 220)
-                    }
-
-                    Flickable {
-                        id: catFlick
-                        Layout.fillWidth: true
-                        Layout.preferredHeight: 34
-                        contentWidth: catRow.implicitWidth
-                        boundsBehavior: Flickable.StopAtBounds
-                        clip: true
-
-                        Row {
-                            id: catRow
-                            spacing: 6
-
-                            GoldButton {
-                                text: "All Categories"
-                                variant: livePage.selectedCat === "" ? "gold" : "glass"
-                                compact: true
-                                onClicked: {
-                                    livePage.selectedCat = "";
-                                    livePage.reload();
-                                }
-                            }
-
-                            Repeater {
-                                model: App.liveCategories
-                                delegate: GoldButton {
-                                    text: (modelData.name || modelData.id) + " (" + (modelData.count || 0) + ")"
-                                    variant: livePage.selectedCat === modelData.id ? "gold" : "glass"
-                                    compact: true
-                                    onClicked: {
-                                        livePage.selectedCat = (livePage.selectedCat === modelData.id) ? "" : modelData.id;
-                                        livePage.reload();
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    GoldButton {
-                        visible: catFlick.contentWidth > catFlick.width + 4
-                        iconName: "chevron_right"
-                        iconOnly: true
-                        variant: "glass"
-                        compact: true
-                        enabledBtn: catFlick.contentX < (catFlick.contentWidth - catFlick.width - 2)
-                        onClicked: catFlick.contentX = Math.min(Math.max(0, catFlick.contentWidth - catFlick.width), catFlick.contentX + 220)
+                GoldButton {
+                    text: "Favorites"
+                    iconName: "star"
+                    iconFilled: livePage.favOnly
+                    variant: livePage.favOnly ? "gold" : "ghost"
+                    compact: true
+                    onClicked: {
+                        livePage.favOnly = !livePage.favOnly;
+                        livePage.reload();
                     }
                 }
 
-                // Expandable Country filter bar (powered by App.liveCountries)
-                RowLayout {
-                    visible: livePage.countriesExpanded && App.liveCountries.length > 0
-                    Layout.fillWidth: true
-                    spacing: 6
-
-                    GoldButton {
-                        visible: countryFlick.contentWidth > countryFlick.width + 4
-                        iconName: "chevron_left"
-                        iconOnly: true
-                        variant: "glass"
-                        compact: true
-                        enabledBtn: countryFlick.contentX > 2
-                        onClicked: countryFlick.contentX = Math.max(0, countryFlick.contentX - 220)
-                    }
-
-                    Flickable {
-                        id: countryFlick
-                        Layout.fillWidth: true
-                        Layout.preferredHeight: 34
-                        contentWidth: countryRow.implicitWidth
-                        boundsBehavior: Flickable.StopAtBounds
-                        clip: true
-
-                        Row {
-                            id: countryRow
-                            spacing: 6
-
-                            GoldButton {
-                                text: "All Countries"
-                                variant: livePage.selectedCountry === "" ? "gold" : "glass"
-                                compact: true
-                                onClicked: {
-                                    livePage.selectedCountry = "";
-                                    livePage.reload();
-                                }
-                            }
-
-                            Repeater {
-                                model: App.liveCountries
-                                delegate: GoldButton {
-                                    text: ((modelData.flag ? modelData.flag + " " : "") + (modelData.name || modelData.code || modelData.id || "")) +
-                                          (modelData.count ? " (" + modelData.count + ")" : "")
-                                    variant: livePage.selectedCountry === (modelData.code || modelData.id || "") ? "gold" : "glass"
-                                    compact: true
-                                    onClicked: {
-                                        var code = modelData.code || modelData.id || "";
-                                        livePage.selectedCountry = (livePage.selectedCountry === code) ? "" : code;
-                                        livePage.reload();
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    GoldButton {
-                        visible: countryFlick.contentWidth > countryFlick.width + 4
-                        iconName: "chevron_right"
-                        iconOnly: true
-                        variant: "glass"
-                        compact: true
-                        enabledBtn: countryFlick.contentX < (countryFlick.contentWidth - countryFlick.width - 2)
-                        onClicked: countryFlick.contentX = Math.min(Math.max(0, countryFlick.contentWidth - countryFlick.width), countryFlick.contentX + 220)
-                    }
+                GoldButton {
+                    text: (livePage.selectedCat !== "" || livePage.selectedCountry !== "") ? "Filters \u2022" : "Filters"
+                    iconName: "filter"
+                    variant: "ghost"
+                    selected: livePage.filtersOpen || livePage.selectedCat !== "" || livePage.selectedCountry !== ""
+                    compact: true
+                    onClicked: livePage.filtersOpen = !livePage.filtersOpen
                 }
+            }
+
+            Rectangle {
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.bottom: parent.bottom
+                height: 1
+                color: Theme.dividerSubtle
             }
         }
 
@@ -297,7 +154,6 @@ Item {
             }
 
             SmoothScrollBehavior {
-                anchors.fill: parent
                 target: chGrid
             }
 
@@ -308,9 +164,8 @@ Item {
                 GlassPanel {
                     anchors.fill: parent
                     anchors.margins: 5
-                    panelRadius: 15
-                    lightweight: true
-                    strong: true
+                    panelRadius: 14
+                    elevation: "tonal"
                     highlighted: chCardHover.containsMouse
                     interactiveLift: true
 
@@ -492,6 +347,114 @@ Item {
                 font.pixelSize: 15
                 font.weight: Font.Medium
                 color: Theme.muted
+            }
+        }
+    }
+
+    // Floating Live TV Category & Country Filters Popover
+    Item {
+        visible: livePage.filtersOpen
+        anchors.fill: parent
+        z: Theme.layerPopover
+
+        MouseArea {
+            anchors.fill: parent
+            onClicked: livePage.filtersOpen = false
+        }
+
+        GlassPanel {
+            anchors.top: parent.top
+            anchors.right: parent.right
+            anchors.topMargin: 64
+            anchors.rightMargin: 28
+            width: Math.min(390, parent.width - 56)
+            height: Math.min(parent.height - 96, 460)
+            panelRadius: 16
+            elevation: "floating"
+            accentRim: true
+
+            MouseArea { anchors.fill: parent }
+
+            ScrollView {
+                anchors.fill: parent
+                anchors.margins: 14
+                clip: true
+                contentWidth: availableWidth
+
+                ColumnLayout {
+                    width: parent.width
+                    spacing: 12
+
+                    Text {
+                        text: "CATEGORIES"
+                        font.family: Theme.fontMono
+                        font.pixelSize: 10
+                        font.weight: Font.Bold
+                        color: Theme.muted
+                    }
+                    Flow {
+                        Layout.fillWidth: true
+                        spacing: 6
+                        GoldButton {
+                            text: "All"
+                            variant: livePage.selectedCat === "" ? "gold" : "ghost"
+                            compact: true
+                            onClicked: { livePage.selectedCat = ""; livePage.reload(); }
+                        }
+                        Repeater {
+                            model: App.liveCategories
+                            delegate: GoldButton {
+                                text: (modelData.name || modelData.id) + " (" + (modelData.count || 0) + ")"
+                                variant: livePage.selectedCat === modelData.id ? "gold" : "ghost"
+                                compact: true
+                                onClicked: {
+                                    livePage.selectedCat = (livePage.selectedCat === modelData.id) ? "" : modelData.id;
+                                    livePage.reload();
+                                }
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        visible: App.liveCountries.length > 0
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 1
+                        color: Theme.dividerSubtle
+                    }
+
+                    Text {
+                        visible: App.liveCountries.length > 0
+                        text: "COUNTRIES"
+                        font.family: Theme.fontMono
+                        font.pixelSize: 10
+                        font.weight: Font.Bold
+                        color: Theme.muted
+                    }
+                    Flow {
+                        visible: App.liveCountries.length > 0
+                        Layout.fillWidth: true
+                        spacing: 6
+                        GoldButton {
+                            text: "All Countries"
+                            variant: livePage.selectedCountry === "" ? "gold" : "ghost"
+                            compact: true
+                            onClicked: { livePage.selectedCountry = ""; livePage.reload(); }
+                        }
+                        Repeater {
+                            model: App.liveCountries
+                            delegate: GoldButton {
+                                text: ((modelData.flag ? modelData.flag + " " : "") + (modelData.name || modelData.code || modelData.id || ""))
+                                variant: livePage.selectedCountry === (modelData.code || modelData.id || "") ? "gold" : "ghost"
+                                compact: true
+                                onClicked: {
+                                    var code = modelData.code || modelData.id || "";
+                                    livePage.selectedCountry = (livePage.selectedCountry === code) ? "" : code;
+                                    livePage.reload();
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }

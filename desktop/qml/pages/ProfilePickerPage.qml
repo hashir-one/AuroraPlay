@@ -395,7 +395,6 @@ Item {
     }
 
     SmoothScrollBehavior {
-        anchors.fill: pickerFlick
         target: pickerFlick
     }
 
@@ -453,6 +452,7 @@ Item {
                         border.color: Theme.borderGold
                     }
                     Keys.onReturnPressed: pinVerifyBtn.clicked()
+                    Keys.onEnterPressed: pinVerifyBtn.clicked()
                 }
 
                 Text {

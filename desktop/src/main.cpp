@@ -3,8 +3,14 @@
 #include <QFile>
 #include <QGuiApplication>
 #include <QIcon>
+#include <QLocalServer>
+#include <QLocalSocket>
+#include <QLockFile>
 #include <QMutex>
 #include <QMutexLocker>
+#include <QOpenGLContext>
+#include <QOpenGLFunctions>
+#include <QPointer>
 #include <QQmlApplicationEngine>
 #include <QQmlComponent>
 #include <QQmlContext>
@@ -14,9 +20,14 @@
 #include <QStandardPaths>
 #include <QSurfaceFormat>
 #include <QTextStream>
+#include <QThreadPool>
+#include <QWindow>
+#include <atomic>
 #include <cstdio>
+#include <memory>
 #ifdef Q_OS_WIN
 #include <windows.h>
+#include <shobjidl.h>
 #endif
 
 #include "core/AppConfigStore.hpp"
@@ -24,7 +35,10 @@
 #include "core/AuroraApiClient.hpp"
 #include "core/DesktopUpdater.hpp"
 #include "core/DownloadManager.hpp"
+#include "core/BulkMusicStudioController.hpp"
 #include "core/LocalFailoverProxy.hpp"
+#include "core/MusicMp3Exporter.hpp"
+#include "core/PersonalChannelController.hpp"
 #include "core/ThumbnailImageProvider.hpp"
 #include "core/VlcLauncher.hpp"
 #include "platform/FramelessWindowHelper.hpp"
@@ -34,6 +48,23 @@ namespace {
 QMutex& logMutex() {
     static QMutex mu;
     return mu;
+}
+
+QFile*& logFilePtr() {
+    static QFile* f = nullptr;
+    return f;
+}
+
+void closeDesktopLog() {
+    QMutexLocker lk(&logMutex());
+    if (QFile* f = logFilePtr()) {
+        if (f->isOpen()) {
+            f->flush();
+            f->close();
+        }
+        delete f;
+        logFilePtr() = nullptr;
+    }
 }
 
 const char* msgLevelTag(QtMsgType type) {
@@ -49,14 +80,14 @@ const char* msgLevelTag(QtMsgType type) {
 void desktopLogHandler(QtMsgType type, const QMessageLogContext&, const QString& msg) {
     if (type == QtDebugMsg) return;
     QMutexLocker lk(&logMutex());
-    static QFile* logFile = []() {
+    QFile*& logFile = logFilePtr();
+    if (!logFile) {
         QString d = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
         if (d.isEmpty()) d = QDir::tempPath();
         QDir().mkpath(d);
-        auto* f = new QFile(QDir(d).filePath(QStringLiteral("desktop.log")));
-        f->open(QIODevice::WriteOnly | QIODevice::Append | QIODevice::Text);
-        return f;
-    }();
+        logFile = new QFile(QDir(d).filePath(QStringLiteral("desktop.log")));
+        logFile->open(QIODevice::WriteOnly | QIODevice::Append | QIODevice::Text);
+    }
     if (!logFile->isOpen()) {
         logFile->open(QIODevice::WriteOnly | QIODevice::Append | QIODevice::Text);
     }
@@ -79,7 +110,6 @@ int main(int argc, char* argv[]) {
             break;
         }
     }
-    qInstallMessageHandler(desktopLogHandler);
     if (verifyQmlOnly) {
 #ifdef Q_OS_WIN
         if (AttachConsole(ATTACH_PARENT_PROCESS)) {
@@ -91,6 +121,10 @@ int main(int argc, char* argv[]) {
     }
     QQuickStyle::setStyle(QStringLiteral("Basic"));
     if (!verifyQmlOnly) {
+#ifdef Q_OS_WIN
+        // Stable AppUserModelID ensures Windows taskbar caches & renders the AuroraPlay icon reliably.
+        SetCurrentProcessExplicitAppUserModelID(L"AuroraPlay.Desktop");
+#endif
         // Opaque double-buffered OpenGL RHI locked to VSync prevents DWM fullscreen compositing stalls
         QSurfaceFormat glFmt;
         glFmt.setRenderableType(QSurfaceFormat::OpenGL);
@@ -105,6 +139,10 @@ int main(int argc, char* argv[]) {
     app.setApplicationName(QStringLiteral("AuroraPlay Desktop"));
     app.setOrganizationName(QStringLiteral("AuroraPlay"));
     app.setApplicationVersion(QStringLiteral(AURORAPLAY_DESKTOP_VERSION));
+    QString startupGpuPolicy = QStringLiteral("System Default");
+    if (!verifyQmlOnly) {
+        startupGpuPolicy = FramelessWindowHelper::applyPowerGpuPreference(QCoreApplication::applicationFilePath());
+    }
     {
         QIcon appIcon;
         for (const int sz : {16, 24, 32, 48, 64, 128, 256}) {
@@ -112,15 +150,58 @@ int main(int argc, char* argv[]) {
                 QStringLiteral(":/qt/qml/AuroraPlayDesktop/resources/icons/auroraplay_%1.png").arg(sz),
                 QSize(sz, sz));
         }
-        appIcon.addFile(QStringLiteral(":/qt/qml/AuroraPlayDesktop/resources/icons/auroraplay.svg"));
         app.setWindowIcon(appIcon);
     }
 
     qmlRegisterType<MpvVideoItem>("AuroraPlayDesktop", 1, 0, "MpvVideoItem");
     qmlRegisterUncreatableType<MusicController>("AuroraPlayDesktop", 1, 0, "MusicController",
                                                 QStringLiteral("Accessed via App.music"));
+    qmlRegisterUncreatableType<MusicMp3Exporter>("AuroraPlayDesktop", 1, 0, "MusicMp3Exporter",
+                                                 QStringLiteral("Accessed via App.music.mp3Exporter"));
+    qmlRegisterUncreatableType<BulkMusicStudioController>("AuroraPlayDesktop", 1, 0, "BulkMusicStudioController",
+                                                          QStringLiteral("Accessed via App.music.studio"));
+    qmlRegisterUncreatableType<PersonalChannelController>("AuroraPlayDesktop", 1, 0, "PersonalChannelController",
+                                                          QStringLiteral("Accessed via App.personal"));
 
     AppConfigStore config(verifyQmlOnly ? (QDir::tempPath() + QStringLiteral("/auroraplay-qmlcheck")) : QString());
+
+    const QString singleInstancePipe = QStringLiteral("AuroraPlayDesktopSingleInstance");
+    std::unique_ptr<QLockFile> instanceLock;
+    std::unique_ptr<QLocalServer> activationServer;
+    if (!verifyQmlOnly) {
+        instanceLock = std::make_unique<QLockFile>(QDir(config.configDir()).filePath(QStringLiteral("auroraplay.lock")));
+        instanceLock->setStaleLockTime(0);
+        if (!instanceLock->tryLock(100)) {
+            QLocalSocket wakeSock;
+            wakeSock.connectToServer(singleInstancePipe);
+            if (wakeSock.waitForConnected(400)) {
+                wakeSock.write("ACTIVATE\n");
+                wakeSock.waitForBytesWritten(300);
+                wakeSock.disconnectFromServer();
+            }
+            return 0;
+        }
+        QLocalServer::removeServer(singleInstancePipe);
+        activationServer = std::make_unique<QLocalServer>();
+        activationServer->listen(singleInstancePipe);
+        QObject::connect(activationServer.get(), &QLocalServer::newConnection, &app, [&app, srv = activationServer.get()]() {
+            while (QLocalSocket* client = srv->nextPendingConnection()) {
+                QObject::connect(client, &QLocalSocket::disconnected, client, &QObject::deleteLater);
+                client->close();
+            }
+            for (QWindow* w : app.topLevelWindows()) {
+                if (!w) continue;
+                if (w->windowState() & Qt::WindowMinimized) {
+                    w->showNormal();
+                }
+                w->raise();
+                w->requestActivate();
+                break;
+            }
+        });
+    }
+
+    qInstallMessageHandler(desktopLogHandler);
     if (!verifyQmlOnly) {
         const QString logPath = QDir(config.configDir()).filePath(QStringLiteral("desktop.log"));
         const QString prevPath = QDir(config.configDir()).filePath(QStringLiteral("desktop.prev.log"));
@@ -133,7 +214,8 @@ int main(int argc, char* argv[]) {
             QTextStream ts(&f);
             ts << '[' << QDateTime::currentDateTime().toString(QStringLiteral("yyyy-MM-dd HH:mm:ss"))
                << "] [INFO] AuroraPlay Desktop startup v" << AURORAPLAY_DESKTOP_VERSION
-               << " (defaultServer=" << config.serverUrl() << ")\n";
+               << " (defaultServer=" << config.serverUrl()
+               << ", gpuPolicy=" << startupGpuPolicy << ")\n";
             ts.flush();
         }
     }
@@ -152,7 +234,13 @@ int main(int argc, char* argv[]) {
 
     QQmlApplicationEngine engine;
     auto* thumbProvider = new ThumbnailImageProvider(config.thumbCacheDir());
-    auto syncThumbAuth = [&config, thumbProvider]() {
+    auto thumbAlive = std::make_shared<std::atomic<bool>>(true);
+    QPointer<QQmlApplicationEngine> engineGuard(&engine);
+    QObject::connect(&engine, &QObject::destroyed, [thumbAlive]() {
+        thumbAlive->store(false);
+    });
+    auto syncThumbAuth = [&config, thumbProvider, thumbAlive, engineGuard]() {
+        if (!thumbAlive || !thumbAlive->load() || !engineGuard) return;
         thumbProvider->setAuthContext(config.serverUrl(), config.authToken());
     };
     syncThumbAuth();
@@ -171,16 +259,30 @@ int main(int argc, char* argv[]) {
             QStringLiteral("qrc:/qt/qml/AuroraPlayDesktop/qml/components/SidebarRail.qml"),
             QStringLiteral("qrc:/qt/qml/AuroraPlayDesktop/qml/components/TitleBar.qml"),
             QStringLiteral("qrc:/qt/qml/AuroraPlayDesktop/qml/components/QuickSearchModal.qml"),
+            QStringLiteral("qrc:/qt/qml/AuroraPlayDesktop/qml/components/JoinPartyModal.qml"),
+            QStringLiteral("qrc:/qt/qml/AuroraPlayDesktop/qml/components/PersonalChannelWizard.qml"),
+            QStringLiteral("qrc:/qt/qml/AuroraPlayDesktop/qml/components/PersonalPairingModal.qml"),
+            QStringLiteral("qrc:/qt/qml/AuroraPlayDesktop/qml/components/DriveSetupWizard.qml"),
+            QStringLiteral("qrc:/qt/qml/AuroraPlayDesktop/qml/components/DriveBranchSheet.qml"),
+            QStringLiteral("qrc:/qt/qml/AuroraPlayDesktop/qml/components/ActivityPopover.qml"),
+            QStringLiteral("qrc:/qt/qml/AuroraPlayDesktop/qml/components/ProfileMenuPopover.qml"),
+            QStringLiteral("qrc:/qt/qml/AuroraPlayDesktop/qml/components/ShortcutCheatSheetModal.qml"),
+            QStringLiteral("qrc:/qt/qml/AuroraPlayDesktop/qml/components/TheaterOverflowMenu.qml"),
             QStringLiteral("qrc:/qt/qml/AuroraPlayDesktop/qml/components/MusicMiniDock.qml"),
             QStringLiteral("qrc:/qt/qml/AuroraPlayDesktop/qml/components/MusicStageOverlay.qml"),
             QStringLiteral("qrc:/qt/qml/AuroraPlayDesktop/qml/components/TasteOnboardingDialog.qml"),
             QStringLiteral("qrc:/qt/qml/AuroraPlayDesktop/qml/components/AuroraIcon.qml"),
             QStringLiteral("qrc:/qt/qml/AuroraPlayDesktop/qml/components/EqBarsIndicator.qml"),
             QStringLiteral("qrc:/qt/qml/AuroraPlayDesktop/qml/components/EqSpectrumVisualizer.qml"),
+            QStringLiteral("qrc:/qt/qml/AuroraPlayDesktop/qml/components/SpotifyConnectorDialog.qml"),
+            QStringLiteral("qrc:/qt/qml/AuroraPlayDesktop/qml/components/StudioAddSongsDialog.qml"),
+            QStringLiteral("qrc:/qt/qml/AuroraPlayDesktop/qml/components/StudioFloatingDock.qml"),
             QStringLiteral("qrc:/qt/qml/AuroraPlayDesktop/qml/pages/LoginPage.qml"),
             QStringLiteral("qrc:/qt/qml/AuroraPlayDesktop/qml/pages/ProfilePickerPage.qml"),
             QStringLiteral("qrc:/qt/qml/AuroraPlayDesktop/qml/pages/HomePage.qml"),
             QStringLiteral("qrc:/qt/qml/AuroraPlayDesktop/qml/pages/MusicPage.qml"),
+            QStringLiteral("qrc:/qt/qml/AuroraPlayDesktop/qml/pages/Mp3StudioPage.qml"),
+            QStringLiteral("qrc:/qt/qml/AuroraPlayDesktop/qml/pages/DrivePage.qml"),
             QStringLiteral("qrc:/qt/qml/AuroraPlayDesktop/qml/pages/CatalogPage.qml"),
             QStringLiteral("qrc:/qt/qml/AuroraPlayDesktop/qml/pages/TitleDetailPage.qml"),
             QStringLiteral("qrc:/qt/qml/AuroraPlayDesktop/qml/pages/TheaterPlayerPage.qml"),
@@ -209,11 +311,17 @@ int main(int argc, char* argv[]) {
         if (failures > 0) {
             vts << "FAILED count=" << failures << '\n';
             vts.flush();
+            QThreadPool::globalInstance()->waitForDone(3000);
+            qInstallMessageHandler(nullptr);
+            closeDesktopLog();
             return 1;
         }
         vts << "Verified " << qmlUrls.size() << " QML components cleanly.\n";
         vts.flush();
         std::fprintf(stdout, "Verified %d QML components cleanly.\n", static_cast<int>(qmlUrls.size()));
+        QThreadPool::globalInstance()->waitForDone(3000);
+        qInstallMessageHandler(nullptr);
+        closeDesktopLog();
         return 0;
     }
 
@@ -223,7 +331,39 @@ int main(int argc, char* argv[]) {
         QCoreApplication::exit(-1);
     }, Qt::QueuedConnection);
     engine.load(url);
+    if (!engine.rootObjects().isEmpty()) {
+        if (auto* qw = qobject_cast<QQuickWindow*>(engine.rootObjects().first())) {
+            qw->setIcon(app.windowIcon());
+            QObject::connect(qw, &QQuickWindow::sceneGraphInitialized, &app, [qw, &windowHelper]() {
+                QString renderer;
+                QString vendor;
+                if (auto* ctx = QOpenGLContext::currentContext()) {
+                    if (auto* fn = ctx->functions()) {
+                        if (const auto* r = fn->glGetString(GL_RENDERER)) {
+                            renderer = QString::fromLatin1(reinterpret_cast<const char*>(r));
+                        }
+                        if (const auto* v = fn->glGetString(GL_VENDOR)) {
+                            vendor = QString::fromLatin1(reinterpret_cast<const char*>(v));
+                        }
+                    }
+                }
+                const QString full = renderer.isEmpty() ? QStringLiteral("OpenGL") : renderer;
+                qInfo("[GPU] Active OpenGL renderer: %s (vendor=%s)", qPrintable(full), qPrintable(vendor));
+                QMetaObject::invokeMethod(&windowHelper, [helper = &windowHelper, full]() {
+                    helper->setGpuRenderer(full);
+                }, Qt::QueuedConnection);
+            }, Qt::DirectConnection);
+        }
+    }
 
     controller.bootstrap();
-    return app.exec();
+    const int rc = app.exec();
+    if (activationServer) {
+        activationServer->close();
+    }
+    proxy.stop();
+    QThreadPool::globalInstance()->waitForDone(3000);
+    qInstallMessageHandler(nullptr);
+    closeDesktopLog();
+    return rc;
 }

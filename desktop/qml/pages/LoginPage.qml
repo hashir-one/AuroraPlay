@@ -53,8 +53,12 @@ Item {
 
                 ColumnLayout {
                     id: cardCol
-                    anchors.fill: parent
-                    anchors.margins: 28
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.top: parent.top
+                    anchors.leftMargin: 28
+                    anchors.rightMargin: 28
+                    anchors.topMargin: 28
                     spacing: 14
 
                     // Framed Aurora Glass Crest Medallion + Wordmark (matching LoginScreen.kt)
@@ -225,6 +229,7 @@ Item {
                                 leftPadding: 14
                                 rightPadding: 54
                                 Keys.onReturnPressed: if (!loginPage.isRegisterMode) loginPage.submitAuth()
+                                Keys.onEnterPressed: if (!loginPage.isRegisterMode) loginPage.submitAuth()
                                 background: Rectangle {
                                     radius: 13
                                     color: Theme.glass
@@ -293,6 +298,7 @@ Item {
                             leftPadding: 14
                             rightPadding: 14
                             Keys.onReturnPressed: loginPage.submitAuth()
+                            Keys.onEnterPressed: loginPage.submitAuth()
                             background: Rectangle {
                                 radius: 13
                                 color: Theme.glass

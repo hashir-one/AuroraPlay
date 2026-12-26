@@ -2,7 +2,9 @@
 
 #include "core/AppConfigStore.hpp"
 #include "core/AuroraApiClient.hpp"
+#include "core/BulkMusicStudioController.hpp"
 #include "core/DownloadManager.hpp"
+#include "core/MusicMp3Exporter.hpp"
 #include "player/AudioSpectrumAnalyzer.hpp"
 #include "player/MpvAudioPlayer.hpp"
 
@@ -38,12 +40,32 @@ MusicController::MusicController(AppConfigStore* config, AuroraApiClient* api, Q
       m_api(api),
       m_player(new MpvAudioPlayer(this)),
       m_analyzer(new AudioSpectrumAnalyzer(this)),
+      m_mp3Exporter(new MusicMp3Exporter(config, api, this)),
+      m_studio(new BulkMusicStudioController(config, api, m_mp3Exporter, this)),
       m_sessionId(QUuid::createUuid().toString(QUuid::WithoutBraces)) {
     m_spectrumBands10 = QVariantList(AudioSpectrumAnalyzer::kBandCount10, AudioSpectrumAnalyzer::kFloorLevel);
     m_spectrumBars36 = QVariantList(AudioSpectrumAnalyzer::kBarCount36, AudioSpectrumAnalyzer::kFloorLevel);
 
     loadPrefs();
     loadOfflineIndex();
+
+    m_mp3Exporter->setCandidateResolver([this](const QVariantMap& song) {
+        return buildCandidateUrls(normalizeSong(song, m_api));
+    });
+    connect(m_mp3Exporter, &MusicMp3Exporter::toastRequested, this, &MusicController::toastRequested);
+
+    m_studio->setSongNormalizer([this](const QVariantMap& raw) {
+        return normalizeSong(raw, m_api);
+    });
+    m_studio->setPlayAllCallback([this](const QVariantList& songs, const QString& label) {
+        if (songs.isEmpty()) return;
+        m_playContextLabel = label;
+        playSong(songs.first().toMap(), songs, 0, 0.0);
+    });
+    m_studio->setLibraryRefreshCallback([this]() {
+        loadLibrary();
+    });
+    connect(m_studio, &BulkMusicStudioController::toastRequested, this, &MusicController::toastRequested);
 
     connect(m_analyzer, &AudioSpectrumAnalyzer::spectrumUpdated, this,
             [this](const QVariantList& bands10, const QVariantList& bars36) {
@@ -250,9 +272,11 @@ void MusicController::openOnboardingDialog(bool onlyIfNeeded) {
     }
     setOnboardingDialogOpen(true);
     if (m_api && m_sessionProfileId > 0) {
+        const QString expectedUser = m_sessionUser;
+        const int expectedPid = m_sessionProfileId;
         m_api->requestMusicJson("GET", QStringLiteral("/api/music/onboarding"), QJsonValue(), nullptr,
-                                [this](const QVariant& data, const QString& err) {
-            if (!err.isEmpty()) return;
+                                [this, expectedUser, expectedPid](const QVariant& data, const QString& err) {
+            if (!err.isEmpty() || m_sessionUser != expectedUser || m_sessionProfileId != expectedPid) return;
             const QVariantMap st = data.toMap();
             QStringList langs;
             for (const QVariant& lv : st.value(QStringLiteral("languages")).toList()) {
@@ -271,7 +295,7 @@ void MusicController::openOnboardingDialog(bool onlyIfNeeded) {
                 if (!aid.isEmpty()) seedIds << aid;
             }
             loadOnboardingCatalog(m_onboardingSavedLanguages, QString(), seedIds);
-        });
+        }, this);
         if (m_onboardingCatalog.isEmpty()) {
             loadOnboardingCatalog(m_onboardingSavedLanguages, QString(), QStringList());
         }
@@ -288,14 +312,17 @@ void MusicController::loadOnboardingCatalog(const QStringList& langs, const QStr
     if (!query.trimmed().isEmpty()) uq.addQueryItem(QStringLiteral("q"), query.trimmed());
     if (!seedArtistIds.isEmpty()) uq.addQueryItem(QStringLiteral("seed_artist_ids"), seedArtistIds.mid(0, 3).join(QLatin1Char(',')));
 
+    const QString expectedUser = m_sessionUser;
+    const int expectedPid = m_sessionProfileId;
     m_api->requestMusicJson("GET", QStringLiteral("/api/music/onboarding/catalog?") + uq.toString(QUrl::FullyEncoded),
-                            QJsonValue(), &m_onboardingSeq, [this](const QVariant& data, const QString& err) {
+                            QJsonValue(), &m_onboardingSeq, [this, expectedUser, expectedPid](const QVariant& data, const QString& err) {
+        if (m_sessionUser != expectedUser || m_sessionProfileId != expectedPid) return;
         m_onboardingLoading = false;
         if (err.isEmpty()) {
             m_onboardingCatalog = data.toMap().value(QStringLiteral("artists")).toList();
         }
         emit onboardingChanged();
-    });
+    }, this);
 }
 
 void MusicController::submitOnboarding(const QStringList& langs, const QVariantList& artists, bool skipped) {
@@ -322,8 +349,11 @@ void MusicController::submitOnboarding(const QStringList& langs, const QVariantL
     }
     body.insert(QStringLiteral("artists"), aArr);
 
+    const QString expectedUser = m_sessionUser;
+    const int expectedPid = m_sessionProfileId;
     m_api->requestMusicJson("POST", QStringLiteral("/api/music/onboarding"), body, nullptr,
-                            [this, skipped, count = artists.size()](const QVariant&, const QString& err) {
+                            [this, skipped, count = artists.size(), expectedUser, expectedPid](const QVariant&, const QString& err) {
+        if (m_sessionUser != expectedUser || m_sessionProfileId != expectedPid) return;
         if (!err.isEmpty()) {
             emit toastRequested(err);
             return;
@@ -337,7 +367,7 @@ void MusicController::submitOnboarding(const QStringList& langs, const QVariantL
         loadLibrary();
         emit toastRequested(skipped ? QStringLiteral("Skipped taste setup \u2014 open Tune Taste anytime")
                                     : QStringLiteral("Saved %1 favorite artists & refreshed your Mixes").arg(count));
-    });
+    }, this);
 }
 
 QVariantList MusicController::eqBands() const {
@@ -565,90 +595,102 @@ int MusicController::activeLyricIndex() const {
     return findActiveLyricIndex(m_lyricsLines, static_cast<qint64>(position() * 1000.0));
 }
 
+void MusicController::clearSessionData(bool clearTimers) {
+    ++m_homeSeq;
+    ++m_searchSeq;
+    ++m_detailSeq;
+    ++m_lyricsSeq;
+    ++m_onboardingSeq;
+    m_audioLoadedForCurrent = false;
+    m_player->stop();
+    if (clearTimers) {
+        m_resumeDebounce.stop();
+        m_pendingServerSync = false;
+        m_sleepCountdown.stop();
+        m_sleepTimerMode = QStringLiteral("off");
+        m_sleepRemainingSec = 0;
+    }
+    m_homeLoading = false;
+    m_homeLoaded = false;
+    m_searchLoading = false;
+    m_detailLoading = false;
+    m_lyricsLoading = false;
+    m_onboardingLoading = false;
+    m_currentTrack.clear();
+    m_queue.clear();
+    m_queueIndex = -1;
+    m_candidates.clear();
+    m_candidateIdx = 0;
+    m_hasSavedResume = false;
+    m_restoredPosSec = 0.0;
+    m_localUpdatedMs = 0;
+    m_expandedStage = false;
+    m_miniDismissed = false;
+    m_onboardingDialogOpen = false;
+    m_needsOnboarding = false;
+    m_onboardingPromptedThisSession = false;
+    m_onboardingCatalog.clear();
+    m_onboardingSavedLanguages.clear();
+    m_onboardingSavedArtists.clear();
+    m_radioSeeded = false;
+    m_prefetchedForId.clear();
+    m_prebufferedNextKey.clear();
+    m_engagedSongId.clear();
+    m_consecutiveEarlySkips = 0;
+    m_sessionSkippedIds.clear();
+    m_homeData.clear();
+    m_likes.clear();
+    m_likedIds.clear();
+    m_history.clear();
+    m_playlists.clear();
+    m_following.clear();
+    m_blocked.clear();
+    m_searchHistory.clear();
+    m_analytics.clear();
+    m_searchQuery.clear();
+    m_searchResults.clear();
+    m_detailType.clear();
+    m_detailData.clear();
+    m_lyricsSynced = false;
+    m_lyricsLines.clear();
+    m_lyricsPlain.clear();
+    m_lyricsSource.clear();
+    m_lyricsSongId.clear();
+}
+
 void MusicController::handleSessionState(bool authenticated, const QString& username, int profileId) {
     const bool userOrProfileChanged = (m_sessionUser != username) || (m_sessionProfileId != profileId);
+    if (userOrProfileChanged && hasTrack() && m_sessionProfileId > 0) {
+        flushResumeSave(false);
+    }
     m_sessionUser = username;
     m_sessionProfileId = profileId;
 
-    if (!authenticated || profileId <= 0) {
-        if (hasTrack()) {
-            flushResumeSave(false);
-        }
-        m_player->stop();
-        m_audioLoadedForCurrent = false;
-        m_currentTrack.clear();
-        m_queue.clear();
-        m_queueIndex = -1;
-        m_hasSavedResume = false;
-        m_restoredPosSec = 0.0;
-        m_localUpdatedMs = 0;
-        m_expandedStage = false;
-        m_miniDismissed = false;
-        m_onboardingDialogOpen = false;
-        m_needsOnboarding = false;
-        m_onboardingPromptedThisSession = false;
-        m_onboardingCatalog.clear();
-        m_onboardingSavedLanguages.clear();
-        m_onboardingSavedArtists.clear();
-        m_radioSeeded = false;
-        m_prefetchedForId.clear();
-        m_engagedSongId.clear();
-        m_consecutiveEarlySkips = 0;
-        m_sessionSkippedIds.clear();
-        m_homeLoaded = false;
-        m_homeData.clear();
-        m_likes.clear();
-        m_likedIds.clear();
-        m_history.clear();
-        m_playlists.clear();
-        m_following.clear();
-        m_blocked.clear();
-        m_searchHistory.clear();
-        m_analytics.clear();
-        m_searchQuery.clear();
-        m_searchResults.clear();
-        m_detailData.clear();
-        m_lyricsLines.clear();
-        m_lyricsPlain.clear();
-        m_lyricsSongId.clear();
+    auto emitAllCleared = [this](bool includeSettings) {
         emit playbackStateChanged();
         emit progressChanged();
+        if (includeSettings) emit settingsChanged();
         emit queueChanged();
         emit uiStateChanged();
+        emit onboardingChanged();
         emit homeChanged();
         emit libraryChanged();
         emit analyticsChanged();
         emit searchChanged();
         emit detailChanged();
         emit lyricsChanged();
+    };
+
+    if (!authenticated || profileId <= 0) {
+        clearSessionData(true);
+        emitAllCleared(true);
         return;
     }
 
     if (userOrProfileChanged) {
-        m_player->stop();
-        m_audioLoadedForCurrent = false;
-        m_currentTrack.clear();
-        m_queue.clear();
-        m_queueIndex = -1;
-        m_hasSavedResume = false;
-        m_restoredPosSec = 0.0;
-        m_localUpdatedMs = 0;
-        m_expandedStage = false;
-        m_miniDismissed = false;
-        m_onboardingDialogOpen = false;
-        m_needsOnboarding = false;
-        m_onboardingPromptedThisSession = false;
-        m_onboardingCatalog.clear();
-        m_onboardingSavedLanguages.clear();
-        m_onboardingSavedArtists.clear();
-        m_radioSeeded = false;
-        m_prefetchedForId.clear();
-        m_engagedSongId.clear();
-        m_consecutiveEarlySkips = 0;
-        m_sessionSkippedIds.clear();
-        m_homeLoaded = false;
+        clearSessionData(false);
         loadLocalResumeState();
-        emit uiStateChanged();
+        emitAllCleared(false);
     }
 
     if (m_api) {
@@ -663,9 +705,9 @@ void MusicController::handleSessionState(bool authenticated, const QString& user
                 applyRestoredSnapshot(song, np.value(QStringLiteral("queue")).toList(),
                                       np.value(QStringLiteral("position_sec")).toInt(), serverMs);
             }
-        });
+        }, this);
     }
-    loadHome(false);
+    loadHome(userOrProfileChanged);
     loadLibrary();
 }
 
@@ -682,8 +724,11 @@ void MusicController::loadHome(bool force) {
     m_homeLoading = true;
     emit homeChanged();
 
-    m_api->requestMusicJson("GET", QStringLiteral("/api/music/home"), QJsonValue(), nullptr,
-                            [this](const QVariant& data, const QString& err) {
+    const QString expectedUser = m_sessionUser;
+    const int expectedPid = m_sessionProfileId;
+    m_api->requestMusicJson("GET", QStringLiteral("/api/music/home"), QJsonValue(), &m_homeSeq,
+                            [this, expectedUser, expectedPid](const QVariant& data, const QString& err) {
+        if (m_sessionUser != expectedUser || m_sessionProfileId != expectedPid) return;
         m_homeLoading = false;
         if (!err.isEmpty()) {
             emit homeChanged();
@@ -694,7 +739,7 @@ void MusicController::loadHome(bool force) {
             QVariantList out;
             out.reserve(arr.size());
             for (const QVariant& v : arr) {
-                QVariantMap s = normalizeSong(v.toMap(), m_api);
+                QVariantMap s = normalizeSong(v.toMap(), m_api.data());
                 s.insert(QStringLiteral("offline_downloaded"), isSongDownloaded(s.value(QStringLiteral("id")).toString()));
                 out.append(s);
             }
@@ -747,19 +792,21 @@ void MusicController::loadHome(bool force) {
             emit analyticsChanged();
         }
         emit homeChanged();
-    });
+    }, this);
 }
 
 void MusicController::loadLibrary() {
     if (!m_api || m_sessionProfileId <= 0) return;
 
+    const QString expectedUser = m_sessionUser;
+    const int expectedPid = m_sessionProfileId;
     m_api->requestMusicJson("GET", QStringLiteral("/api/music/library/likes?limit=100"), QJsonValue(), nullptr,
-                            [this](const QVariant& data, const QString& err) {
-        if (!err.isEmpty()) return;
+                            [this, expectedUser, expectedPid](const QVariant& data, const QString& err) {
+        if (!err.isEmpty() || m_sessionUser != expectedUser || m_sessionProfileId != expectedPid) return;
         QVariantList out;
         m_likedIds.clear();
         for (const QVariant& v : data.toList()) {
-            QVariantMap s = normalizeSong(v.toMap(), m_api);
+            QVariantMap s = normalizeSong(v.toMap(), m_api.data());
             s.insert(QStringLiteral("is_liked"), true);
             m_likedIds.insert(s.value(QStringLiteral("id")).toString());
             out.append(s);
@@ -768,20 +815,20 @@ void MusicController::loadLibrary() {
         refreshLikedFlagsOnModels();
         emit libraryChanged();
         emit playbackStateChanged();
-    });
+    }, this);
 
     m_api->requestMusicJson("GET", QStringLiteral("/api/music/library/history?limit=40"), QJsonValue(), nullptr,
-                            [this](const QVariant& data, const QString& err) {
-        if (!err.isEmpty()) return;
+                            [this, expectedUser, expectedPid](const QVariant& data, const QString& err) {
+        if (!err.isEmpty() || m_sessionUser != expectedUser || m_sessionProfileId != expectedPid) return;
         QVariantList out;
-        for (const QVariant& v : data.toList()) out.append(normalizeSong(v.toMap(), m_api));
+        for (const QVariant& v : data.toList()) out.append(normalizeSong(v.toMap(), m_api.data()));
         m_history = out;
         emit libraryChanged();
-    });
+    }, this);
 
     m_api->requestMusicJson("GET", QStringLiteral("/api/music/library/playlists"), QJsonValue(), nullptr,
-                            [this](const QVariant& data, const QString& err) {
-        if (!err.isEmpty()) return;
+                            [this, expectedUser, expectedPid](const QVariant& data, const QString& err) {
+        if (!err.isEmpty() || m_sessionUser != expectedUser || m_sessionProfileId != expectedPid) return;
         QVariantList out;
         for (const QVariant& v : data.toList()) {
             QVariantMap p = v.toMap();
@@ -791,38 +838,40 @@ void MusicController::loadLibrary() {
         }
         m_playlists = out;
         emit libraryChanged();
-    });
+    }, this);
 
     m_api->requestMusicJson("GET", QStringLiteral("/api/music/library/following"), QJsonValue(), nullptr,
-                            [this](const QVariant& data, const QString& err) {
-        if (!err.isEmpty()) return;
+                            [this, expectedUser, expectedPid](const QVariant& data, const QString& err) {
+        if (!err.isEmpty() || m_sessionUser != expectedUser || m_sessionProfileId != expectedPid) return;
         m_following = data.toList();
         emit libraryChanged();
-    });
+    }, this);
 
     m_api->requestMusicJson("GET", QStringLiteral("/api/music/library/blocked"), QJsonValue(), nullptr,
-                            [this](const QVariant& data, const QString& err) {
-        if (!err.isEmpty()) return;
+                            [this, expectedUser, expectedPid](const QVariant& data, const QString& err) {
+        if (!err.isEmpty() || m_sessionUser != expectedUser || m_sessionProfileId != expectedPid) return;
         m_blocked = data.toList();
         emit libraryChanged();
-    });
+    }, this);
 
     m_api->requestMusicJson("GET", QStringLiteral("/api/music/library/search-history"), QJsonValue(), nullptr,
-                            [this](const QVariant& data, const QString& err) {
-        if (!err.isEmpty()) return;
+                            [this, expectedUser, expectedPid](const QVariant& data, const QString& err) {
+        if (!err.isEmpty() || m_sessionUser != expectedUser || m_sessionProfileId != expectedPid) return;
         m_searchHistory = data.toList();
         emit libraryChanged();
-    });
+    }, this);
 }
 
 void MusicController::loadAnalytics(int days) {
     if (!m_api || m_sessionProfileId <= 0) return;
+    const QString expectedUser = m_sessionUser;
+    const int expectedPid = m_sessionProfileId;
     m_api->requestMusicJson("GET", QStringLiteral("/api/music/analytics?days=%1").arg(qBound(1, days, 365)),
-                            QJsonValue(), nullptr, [this](const QVariant& data, const QString& err) {
-        if (!err.isEmpty()) return;
+                            QJsonValue(), nullptr, [this, expectedUser, expectedPid](const QVariant& data, const QString& err) {
+        if (!err.isEmpty() || m_sessionUser != expectedUser || m_sessionProfileId != expectedPid) return;
         m_analytics = data.toMap();
         emit analyticsChanged();
-    });
+    }, this);
 }
 
 void MusicController::search(const QString& query, bool saveToHistory) {
@@ -843,9 +892,11 @@ void MusicController::search(const QString& query, bool saveToHistory) {
     const QString allPath = QStringLiteral("/api/music/search?q=%1").arg(enc);
     const quint64 seqExpected = ++m_searchSeq;
 
+    const QString expectedUser = m_sessionUser;
+    const int expectedPid = m_sessionProfileId;
     m_api->requestMusicJson("GET", songsPath, QJsonValue(), nullptr,
-                            [this, seqExpected, saveToHistory](const QVariant& data, const QString& err) {
-        if (seqExpected != m_searchSeq) return;
+                            [this, seqExpected, saveToHistory, expectedUser, expectedPid](const QVariant& data, const QString& err) {
+        if (seqExpected != m_searchSeq || m_sessionUser != expectedUser || m_sessionProfileId != expectedPid) return;
         m_searchLoading = false;
         if (!err.isEmpty()) {
             emit toastRequested(err);
@@ -855,7 +906,7 @@ void MusicController::search(const QString& query, bool saveToHistory) {
         const QVariantMap res = data.toMap();
         QVariantList songs;
         for (const QVariant& v : res.value(QStringLiteral("results")).toList()) {
-            QVariantMap s = normalizeSong(v.toMap(), m_api);
+            QVariantMap s = normalizeSong(v.toMap(), m_api.data());
             if (m_likedIds.contains(s.value(QStringLiteral("id")).toString())) {
                 s.insert(QStringLiteral("is_liked"), true);
             }
@@ -865,17 +916,17 @@ void MusicController::search(const QString& query, bool saveToHistory) {
         emit searchChanged();
         if (saveToHistory) {
             m_api->requestMusicJson("GET", QStringLiteral("/api/music/library/search-history"), QJsonValue(), nullptr,
-                                    [this](const QVariant& hist, const QString& hErr) {
-                if (hErr.isEmpty()) {
+                                    [this, expectedUser, expectedPid](const QVariant& hist, const QString& hErr) {
+                if (hErr.isEmpty() && m_sessionUser == expectedUser && m_sessionProfileId == expectedPid) {
                     m_searchHistory = hist.toList();
                     emit libraryChanged();
                 }
-            });
+            }, this);
         }
-    });
+    }, this);
 
-    m_api->requestMusicJson("GET", allPath, QJsonValue(), nullptr, [this, seqExpected](const QVariant& data, const QString& err) {
-        if (seqExpected != m_searchSeq || !err.isEmpty()) return;
+    m_api->requestMusicJson("GET", allPath, QJsonValue(), nullptr, [this, seqExpected, expectedUser, expectedPid](const QVariant& data, const QString& err) {
+        if (seqExpected != m_searchSeq || !err.isEmpty() || m_sessionUser != expectedUser || m_sessionProfileId != expectedPid) return;
         const QVariantMap res = data.toMap();
         auto extractHits = [](const QVariantMap& cat) {
             QVariantList out;
@@ -890,7 +941,7 @@ void MusicController::search(const QString& query, bool saveToHistory) {
         m_searchResults.insert(QStringLiteral("artists"), extractHits(res.value(QStringLiteral("artists")).toMap()));
         m_searchResults.insert(QStringLiteral("playlists"), extractHits(res.value(QStringLiteral("playlists")).toMap()));
         emit searchChanged();
-    });
+    }, this);
 }
 
 void MusicController::clearSearch() {
@@ -907,15 +958,17 @@ void MusicController::deleteSearchHistoryQuery(const QString& query) {
     if (!query.trimmed().isEmpty()) {
         path += QStringLiteral("?q=") + QString::fromUtf8(QUrl::toPercentEncoding(query.trimmed()));
     }
-    m_api->requestMusicJson("DELETE", path, QJsonValue(), nullptr, [this, query](const QVariant&, const QString& err) {
-        if (!err.isEmpty()) return;
+    const QString expectedUser = m_sessionUser;
+    const int expectedPid = m_sessionProfileId;
+    m_api->requestMusicJson("DELETE", path, QJsonValue(), nullptr, [this, query, expectedUser, expectedPid](const QVariant&, const QString& err) {
+        if (!err.isEmpty() || m_sessionUser != expectedUser || m_sessionProfileId != expectedPid) return;
         if (query.trimmed().isEmpty()) {
             m_searchHistory.clear();
         } else {
             m_searchHistory.removeIf([&query](const QVariant& v) { return v.toString() == query.trimmed(); });
         }
         emit libraryChanged();
-    });
+    }, this);
 }
 
 void MusicController::openAlbum(const QString& albumId) {
@@ -924,8 +977,11 @@ void MusicController::openAlbum(const QString& albumId) {
     m_detailData.clear();
     m_detailLoading = true;
     emit detailChanged();
+    const QString expectedUser = m_sessionUser;
+    const int expectedPid = m_sessionProfileId;
     m_api->requestMusicJson("GET", QStringLiteral("/api/music/albums/") + QString::fromUtf8(QUrl::toPercentEncoding(albumId)),
-                            QJsonValue(), &m_detailSeq, [this](const QVariant& data, const QString& err) {
+                            QJsonValue(), &m_detailSeq, [this, expectedUser, expectedPid](const QVariant& data, const QString& err) {
+        if (m_sessionUser != expectedUser || m_sessionProfileId != expectedPid) return;
         m_detailLoading = false;
         if (!err.isEmpty()) {
             emit toastRequested(err);
@@ -935,11 +991,11 @@ void MusicController::openAlbum(const QString& albumId) {
         QVariantMap al = data.toMap();
         al.insert(QStringLiteral("cover"), bestImageUrl(al.value(QStringLiteral("image"))));
         QVariantList songs;
-        for (const QVariant& v : al.value(QStringLiteral("songs")).toList()) songs.append(normalizeSong(v.toMap(), m_api));
+        for (const QVariant& v : al.value(QStringLiteral("songs")).toList()) songs.append(normalizeSong(v.toMap(), m_api.data()));
         al.insert(QStringLiteral("songs"), songs);
         m_detailData = al;
         emit detailChanged();
-    });
+    }, this);
 }
 
 void MusicController::openArtist(const QString& artistId) {
@@ -948,8 +1004,11 @@ void MusicController::openArtist(const QString& artistId) {
     m_detailData.clear();
     m_detailLoading = true;
     emit detailChanged();
+    const QString expectedUser = m_sessionUser;
+    const int expectedPid = m_sessionProfileId;
     m_api->requestMusicJson("GET", QStringLiteral("/api/music/artists/") + QString::fromUtf8(QUrl::toPercentEncoding(artistId)),
-                            QJsonValue(), &m_detailSeq, [this](const QVariant& data, const QString& err) {
+                            QJsonValue(), &m_detailSeq, [this, expectedUser, expectedPid](const QVariant& data, const QString& err) {
+        if (m_sessionUser != expectedUser || m_sessionProfileId != expectedPid) return;
         m_detailLoading = false;
         if (!err.isEmpty()) {
             emit toastRequested(err);
@@ -959,7 +1018,7 @@ void MusicController::openArtist(const QString& artistId) {
         QVariantMap ar = data.toMap();
         ar.insert(QStringLiteral("cover"), bestImageUrl(ar.value(QStringLiteral("image"))));
         QVariantList topSongs, albums;
-        for (const QVariant& v : ar.value(QStringLiteral("top_songs")).toList()) topSongs.append(normalizeSong(v.toMap(), m_api));
+        for (const QVariant& v : ar.value(QStringLiteral("top_songs")).toList()) topSongs.append(normalizeSong(v.toMap(), m_api.data()));
         for (const QVariant& v : ar.value(QStringLiteral("top_albums")).toList()) {
             QVariantMap m = v.toMap();
             m.insert(QStringLiteral("cover"), bestImageUrl(m.value(QStringLiteral("image"))));
@@ -969,7 +1028,7 @@ void MusicController::openArtist(const QString& artistId) {
         ar.insert(QStringLiteral("top_albums"), albums);
         m_detailData = ar;
         emit detailChanged();
-    });
+    }, this);
 }
 
 void MusicController::openCatalogPlaylist(const QString& playlistId) {
@@ -978,8 +1037,11 @@ void MusicController::openCatalogPlaylist(const QString& playlistId) {
     m_detailData.clear();
     m_detailLoading = true;
     emit detailChanged();
+    const QString expectedUser = m_sessionUser;
+    const int expectedPid = m_sessionProfileId;
     m_api->requestMusicJson("GET", QStringLiteral("/api/music/playlists/") + QString::fromUtf8(QUrl::toPercentEncoding(playlistId)),
-                            QJsonValue(), &m_detailSeq, [this](const QVariant& data, const QString& err) {
+                            QJsonValue(), &m_detailSeq, [this, expectedUser, expectedPid](const QVariant& data, const QString& err) {
+        if (m_sessionUser != expectedUser || m_sessionProfileId != expectedPid) return;
         m_detailLoading = false;
         if (!err.isEmpty()) {
             emit toastRequested(err);
@@ -989,11 +1051,11 @@ void MusicController::openCatalogPlaylist(const QString& playlistId) {
         QVariantMap pl = data.toMap();
         pl.insert(QStringLiteral("cover"), bestImageUrl(pl.value(QStringLiteral("image"))));
         QVariantList songs;
-        for (const QVariant& v : pl.value(QStringLiteral("songs")).toList()) songs.append(normalizeSong(v.toMap(), m_api));
+        for (const QVariant& v : pl.value(QStringLiteral("songs")).toList()) songs.append(normalizeSong(v.toMap(), m_api.data()));
         pl.insert(QStringLiteral("songs"), songs);
         m_detailData = pl;
         emit detailChanged();
-    });
+    }, this);
 }
 
 void MusicController::openUserPlaylist(qint64 playlistId) {
@@ -1002,8 +1064,11 @@ void MusicController::openUserPlaylist(qint64 playlistId) {
     m_detailData.clear();
     m_detailLoading = true;
     emit detailChanged();
+    const QString expectedUser = m_sessionUser;
+    const int expectedPid = m_sessionProfileId;
     m_api->requestMusicJson("GET", QStringLiteral("/api/music/library/playlists/%1").arg(playlistId),
-                            QJsonValue(), &m_detailSeq, [this](const QVariant& data, const QString& err) {
+                            QJsonValue(), &m_detailSeq, [this, expectedUser, expectedPid](const QVariant& data, const QString& err) {
+        if (m_sessionUser != expectedUser || m_sessionProfileId != expectedPid) return;
         m_detailLoading = false;
         if (!err.isEmpty()) {
             emit toastRequested(err);
@@ -1012,7 +1077,7 @@ void MusicController::openUserPlaylist(qint64 playlistId) {
         }
         QVariantMap pl = data.toMap();
         QVariantList songs;
-        for (const QVariant& v : pl.value(QStringLiteral("songs")).toList()) songs.append(normalizeSong(v.toMap(), m_api));
+        for (const QVariant& v : pl.value(QStringLiteral("songs")).toList()) songs.append(normalizeSong(v.toMap(), m_api.data()));
         pl.insert(QStringLiteral("songs"), songs);
         QString cover;
         const QVariantList covs = pl.value(QStringLiteral("cover_images")).toList();
@@ -1021,7 +1086,7 @@ void MusicController::openUserPlaylist(qint64 playlistId) {
         pl.insert(QStringLiteral("cover"), cover);
         m_detailData = pl;
         emit detailChanged();
-    });
+    }, this);
 }
 
 void MusicController::openMixDetail(const QVariantMap& mixObj) {
@@ -1073,9 +1138,11 @@ void MusicController::requestRadioBatch(const QString& seedId, const QString& mo
     const QString exCsv = collectExcludeIdsCsv();
     if (!exCsv.isEmpty()) uq.addQueryItem(QStringLiteral("exclude_ids"), exCsv);
 
+    const QString expectedUser = m_sessionUser;
+    const int expectedPid = m_sessionProfileId;
     m_api->requestMusicJson("GET", QStringLiteral("/api/music/radio/next?") + uq.toString(QUrl::FullyEncoded),
-                            QJsonValue(), nullptr, [this, seedId, playNextResult, replaceTailAfterCurrent](const QVariant& data, const QString& err) {
-        if (!err.isEmpty() || currentSongId() != seedId) return;
+                            QJsonValue(), nullptr, [this, seedId, playNextResult, replaceTailAfterCurrent, expectedUser, expectedPid](const QVariant& data, const QString& err) {
+        if (!err.isEmpty() || currentSongId() != seedId || m_sessionUser != expectedUser || m_sessionProfileId != expectedPid) return;
         if (replaceTailAfterCurrent && m_queueIndex >= 0 && m_queueIndex + 1 < m_queue.size()) {
             m_queue = m_queue.mid(0, m_queueIndex + 1);
         }
@@ -1085,7 +1152,7 @@ void MusicController::requestRadioBatch(const QString& seedId, const QString& mo
         }
         const int prevLen = m_queue.size();
         for (const QVariant& v : data.toList()) {
-            const QVariantMap s = normalizeSong(v.toMap(), m_api);
+            const QVariantMap s = normalizeSong(v.toMap(), m_api.data());
             const QString id = s.value(QStringLiteral("id")).toString();
             if (!id.isEmpty() && !existing.contains(id) && !m_sessionSkippedIds.contains(id)) {
                 existing.insert(id);
@@ -1100,7 +1167,7 @@ void MusicController::requestRadioBatch(const QString& seedId, const QString& mo
                 scheduleResumeSave(true);
             }
         }
-    });
+    }, this);
 }
 
 void MusicController::playSearchSong(const QVariantMap& song, const QString& queryLabel) {
@@ -1196,8 +1263,11 @@ void MusicController::playSong(const QVariantMap& song, const QVariantList& cont
 void MusicController::playSongById(const QString& songId, double startSec, const QString& contextLabel) {
     const QString sid = songId.trimmed();
     if (!m_api || sid.isEmpty()) return;
+    const QString expectedUser = m_sessionUser;
+    const int expectedPid = m_sessionProfileId;
     m_api->requestMusicJson("GET", QStringLiteral("/api/music/songs/") + QString::fromUtf8(QUrl::toPercentEncoding(sid)),
-                            QJsonValue(), nullptr, [this, startSec, contextLabel](const QVariant& data, const QString& err) {
+                            QJsonValue(), nullptr, [this, startSec, contextLabel, expectedUser, expectedPid](const QVariant& data, const QString& err) {
+        if (m_sessionUser != expectedUser || m_sessionProfileId != expectedPid) return;
         if (!err.isEmpty()) {
             emit toastRequested(err);
             return;
@@ -1212,7 +1282,7 @@ void MusicController::playSongById(const QString& songId, double startSec, const
             m_playContextLabel = contextLabel;
             emit queueChanged();
         }
-    });
+    }, this);
 }
 
 void MusicController::playQueueIndex(int index) {
@@ -1404,8 +1474,11 @@ void MusicController::saveQueueAsPlaylist(const QString& name) {
     QJsonObject body;
     body.insert(QStringLiteral("name"), trimmed);
     body.insert(QStringLiteral("description"), QStringLiteral("Saved from Aurora Music Queue"));
+    const QString expectedUser = m_sessionUser;
+    const int expectedPid = m_sessionProfileId;
     m_api->requestMusicJson("POST", QStringLiteral("/api/music/library/playlists"), body, nullptr,
-                            [this, songs = m_queue, trimmed](const QVariant& data, const QString& err) {
+                            [this, songs = m_queue, trimmed, expectedUser, expectedPid](const QVariant& data, const QString& err) {
+        if (m_sessionUser != expectedUser || m_sessionProfileId != expectedPid) return;
         if (!err.isEmpty()) {
             emit toastRequested(err);
             return;
@@ -1417,20 +1490,24 @@ void MusicController::saveQueueAsPlaylist(const QString& name) {
             QJsonObject sBody;
             sBody.insert(QStringLiteral("song_id"), s.value(QStringLiteral("id")).toString());
             sBody.insert(QStringLiteral("song"), QJsonObject::fromVariantMap(stripToServerSong(s)));
-            m_api->requestMusicJson("POST", QStringLiteral("/api/music/library/playlists/%1/songs").arg(pid), sBody);
+            m_api->requestMusicJson("POST", QStringLiteral("/api/music/library/playlists/%1/songs").arg(pid),
+                                    sBody, nullptr, nullptr, this);
         }
         emit toastRequested(QStringLiteral("Saved queue as \"%1\"").arg(trimmed));
         loadLibrary();
-    });
+    }, this);
 }
 
 void MusicController::startRadioFromSong(const QVariantMap& song) {
-    const QVariantMap norm = normalizeSong(song, m_api);
+    const QVariantMap norm = normalizeSong(song, m_api.data());
     const QString sid = norm.value(QStringLiteral("id")).toString();
     if (sid.isEmpty() || !m_api) return;
     emit toastRequested(QStringLiteral("Starting radio from \"%1\"...").arg(norm.value(QStringLiteral("name")).toString()));
+    const QString expectedUser = m_sessionUser;
+    const int expectedPid = m_sessionProfileId;
     m_api->requestMusicJson("GET", QStringLiteral("/api/music/radio/next?song_id=%1&limit=15").arg(QString::fromUtf8(QUrl::toPercentEncoding(sid))),
-                            QJsonValue(), nullptr, [this, norm](const QVariant& data, const QString& err) {
+                            QJsonValue(), nullptr, [this, norm, expectedUser, expectedPid](const QVariant& data, const QString& err) {
+        if (m_sessionUser != expectedUser || m_sessionProfileId != expectedPid) return;
         if (!err.isEmpty()) {
             playSong(norm);
             return;
@@ -1438,18 +1515,18 @@ void MusicController::startRadioFromSong(const QVariantMap& song) {
         QVariantList q;
         q.append(norm);
         for (const QVariant& v : data.toList()) {
-            const QVariantMap s = normalizeSong(v.toMap(), m_api);
+            const QVariantMap s = normalizeSong(v.toMap(), m_api.data());
             if (s.value(QStringLiteral("id")).toString() != norm.value(QStringLiteral("id")).toString()) {
                 q.append(s);
             }
         }
         playSong(norm, q, 0, 0.0);
-    });
+    }, this);
 }
 
 void MusicController::toggleLike(const QVariantMap& song) {
     if (!m_api) return;
-    const QVariantMap target = song.isEmpty() ? m_currentTrack : normalizeSong(song, m_api);
+    const QVariantMap target = song.isEmpty() ? m_currentTrack : normalizeSong(song, m_api.data());
     const QString sid = target.value(QStringLiteral("id")).toString();
     if (sid.isEmpty()) return;
 
@@ -1459,8 +1536,11 @@ void MusicController::toggleLike(const QVariantMap& song) {
     body.insert(QStringLiteral("liked"), nextLiked);
     body.insert(QStringLiteral("song"), QJsonObject::fromVariantMap(stripToServerSong(target)));
 
+    const QString expectedUser = m_sessionUser;
+    const int expectedPid = m_sessionProfileId;
     m_api->requestMusicJson("POST", QStringLiteral("/api/music/library/likes"), body, nullptr,
-                            [this, sid](const QVariant& data, const QString& err) {
+                            [this, sid, expectedUser, expectedPid](const QVariant& data, const QString& err) {
+        if (m_sessionUser != expectedUser || m_sessionProfileId != expectedPid) return;
         if (!err.isEmpty()) {
             emit toastRequested(err);
             return;
@@ -1472,7 +1552,7 @@ void MusicController::toggleLike(const QVariantMap& song) {
         emit playbackStateChanged();
         emit toastRequested(liked ? QStringLiteral("Saved to Liked Songs") : QStringLiteral("Removed from Liked Songs"));
         loadLibrary();
-    });
+    }, this);
 }
 
 void MusicController::toggleFollowArtist(const QString& artistId, const QString& artistName, const QString& imageUrl) {
@@ -1484,9 +1564,12 @@ void MusicController::toggleFollowArtist(const QString& artistId, const QString&
             break;
         }
     }
+    const QString expectedUser = m_sessionUser;
+    const int expectedPid = m_sessionProfileId;
     if (currentlyFollowing) {
         m_api->requestMusicJson("DELETE", QStringLiteral("/api/music/library/following/") + QString::fromUtf8(QUrl::toPercentEncoding(artistId)),
-                                QJsonValue(), nullptr, [this, artistId](const QVariant&, const QString& err) {
+                                QJsonValue(), nullptr, [this, artistId, expectedUser, expectedPid](const QVariant&, const QString& err) {
+            if (m_sessionUser != expectedUser || m_sessionProfileId != expectedPid) return;
             if (!err.isEmpty()) { emit toastRequested(err); return; }
             if (m_detailType == QStringLiteral("artist") && m_detailData.value(QStringLiteral("id")).toString() == artistId) {
                 m_detailData.insert(QStringLiteral("is_following"), false);
@@ -1494,14 +1577,15 @@ void MusicController::toggleFollowArtist(const QString& artistId, const QString&
             }
             emit toastRequested(QStringLiteral("Unfollowed artist"));
             loadLibrary();
-        });
+        }, this);
     } else {
         QJsonObject body;
         body.insert(QStringLiteral("artist_id"), artistId);
         body.insert(QStringLiteral("artist_name"), artistName);
         body.insert(QStringLiteral("image_url"), imageUrl);
         m_api->requestMusicJson("POST", QStringLiteral("/api/music/library/following"), body, nullptr,
-                                [this, artistId](const QVariant&, const QString& err) {
+                                [this, artistId, expectedUser, expectedPid](const QVariant&, const QString& err) {
+            if (m_sessionUser != expectedUser || m_sessionProfileId != expectedPid) return;
             if (!err.isEmpty()) { emit toastRequested(err); return; }
             if (m_detailType == QStringLiteral("artist") && m_detailData.value(QStringLiteral("id")).toString() == artistId) {
                 m_detailData.insert(QStringLiteral("is_following"), true);
@@ -1509,7 +1593,7 @@ void MusicController::toggleFollowArtist(const QString& artistId, const QString&
             }
             emit toastRequested(QStringLiteral("Following artist"));
             loadLibrary();
-        });
+        }, this);
     }
 }
 
@@ -1519,15 +1603,18 @@ void MusicController::blockEntity(const QString& entityType, const QString& enti
     body.insert(QStringLiteral("entity_type"), entityType);
     body.insert(QStringLiteral("entity_id"), entityId);
     body.insert(QStringLiteral("label"), label);
+    const QString expectedUser = m_sessionUser;
+    const int expectedPid = m_sessionProfileId;
     m_api->requestMusicJson("POST", QStringLiteral("/api/music/library/blocked"), body, nullptr,
-                            [this, entityType, entityId, label](const QVariant&, const QString& err) {
+                            [this, entityType, entityId, label, expectedUser, expectedPid](const QVariant&, const QString& err) {
+        if (m_sessionUser != expectedUser || m_sessionProfileId != expectedPid) return;
         if (!err.isEmpty()) { emit toastRequested(err); return; }
         emit toastRequested(QStringLiteral("Muted \"%1\" from Radio & Mixes").arg(label));
         if (entityType == QStringLiteral("song") && currentSongId() == entityId) {
             nextTrack(false);
         }
         loadLibrary();
-    });
+    }, this);
 }
 
 void MusicController::unblockEntity(const QString& entityType, const QString& entityId) {
@@ -1535,12 +1622,15 @@ void MusicController::unblockEntity(const QString& entityType, const QString& en
     const QString path = QStringLiteral("/api/music/library/blocked?entity_type=%1&entity_id=%2")
                              .arg(QString::fromUtf8(QUrl::toPercentEncoding(entityType)),
                                   QString::fromUtf8(QUrl::toPercentEncoding(entityId)));
-    m_api->requestMusicJson("DELETE", path, QJsonValue(), nullptr, [this](const QVariant&, const QString& err) {
+    const QString expectedUser = m_sessionUser;
+    const int expectedPid = m_sessionProfileId;
+    m_api->requestMusicJson("DELETE", path, QJsonValue(), nullptr, [this, expectedUser, expectedPid](const QVariant&, const QString& err) {
+        if (m_sessionUser != expectedUser || m_sessionProfileId != expectedPid) return;
         if (err.isEmpty()) {
             emit toastRequested(QStringLiteral("Unmuted item"));
             loadLibrary();
         }
-    });
+    }, this);
 }
 
 void MusicController::createPlaylist(const QString& name, const QString& description) {
@@ -1548,12 +1638,15 @@ void MusicController::createPlaylist(const QString& name, const QString& descrip
     QJsonObject body;
     body.insert(QStringLiteral("name"), name.trimmed());
     body.insert(QStringLiteral("description"), description.trimmed());
+    const QString expectedUser = m_sessionUser;
+    const int expectedPid = m_sessionProfileId;
     m_api->requestMusicJson("POST", QStringLiteral("/api/music/library/playlists"), body, nullptr,
-                            [this, n = name.trimmed()](const QVariant&, const QString& err) {
+                            [this, n = name.trimmed(), expectedUser, expectedPid](const QVariant&, const QString& err) {
+        if (m_sessionUser != expectedUser || m_sessionProfileId != expectedPid) return;
         if (!err.isEmpty()) { emit toastRequested(err); return; }
         emit toastRequested(QStringLiteral("Created playlist \"%1\"").arg(n));
         loadLibrary();
-    });
+    }, this);
 }
 
 void MusicController::renamePlaylist(qint64 playlistId, const QString& name, const QString& description) {
@@ -1561,47 +1654,56 @@ void MusicController::renamePlaylist(qint64 playlistId, const QString& name, con
     QJsonObject body;
     body.insert(QStringLiteral("name"), name.trimmed());
     body.insert(QStringLiteral("description"), description.trimmed());
+    const QString expectedUser = m_sessionUser;
+    const int expectedPid = m_sessionProfileId;
     m_api->requestMusicJson("PUT", QStringLiteral("/api/music/library/playlists/%1").arg(playlistId), body, nullptr,
-                            [this, playlistId](const QVariant&, const QString& err) {
+                            [this, playlistId, expectedUser, expectedPid](const QVariant&, const QString& err) {
+        if (m_sessionUser != expectedUser || m_sessionProfileId != expectedPid) return;
         if (!err.isEmpty()) { emit toastRequested(err); return; }
         emit toastRequested(QStringLiteral("Playlist updated"));
         loadLibrary();
         if (m_detailType == QStringLiteral("user_playlist") && m_detailData.value(QStringLiteral("id")).toLongLong() == playlistId) {
             openUserPlaylist(playlistId);
         }
-    });
+    }, this);
 }
 
 void MusicController::deletePlaylist(qint64 playlistId) {
     if (!m_api || playlistId <= 0) return;
+    const QString expectedUser = m_sessionUser;
+    const int expectedPid = m_sessionProfileId;
     m_api->requestMusicJson("DELETE", QStringLiteral("/api/music/library/playlists/%1").arg(playlistId), QJsonValue(), nullptr,
-                            [this, playlistId](const QVariant&, const QString& err) {
+                            [this, playlistId, expectedUser, expectedPid](const QVariant&, const QString& err) {
+        if (m_sessionUser != expectedUser || m_sessionProfileId != expectedPid) return;
         if (!err.isEmpty()) { emit toastRequested(err); return; }
         if (m_detailType == QStringLiteral("user_playlist") && m_detailData.value(QStringLiteral("id")).toLongLong() == playlistId) {
             clearDetail();
         }
         emit toastRequested(QStringLiteral("Deleted playlist"));
         loadLibrary();
-    });
+    }, this);
 }
 
 void MusicController::addSongToPlaylist(qint64 playlistId, const QVariantMap& song) {
     if (!m_api || playlistId <= 0) return;
-    const QVariantMap target = song.isEmpty() ? m_currentTrack : normalizeSong(song, m_api);
+    const QVariantMap target = song.isEmpty() ? m_currentTrack : normalizeSong(song, m_api.data());
     const QString sid = target.value(QStringLiteral("id")).toString();
     if (sid.isEmpty()) return;
     QJsonObject body;
     body.insert(QStringLiteral("song_id"), sid);
     body.insert(QStringLiteral("song"), QJsonObject::fromVariantMap(stripToServerSong(target)));
+    const QString expectedUser = m_sessionUser;
+    const int expectedPid = m_sessionProfileId;
     m_api->requestMusicJson("POST", QStringLiteral("/api/music/library/playlists/%1/songs").arg(playlistId), body, nullptr,
-                            [this, playlistId](const QVariant&, const QString& err) {
+                            [this, playlistId, expectedUser, expectedPid](const QVariant&, const QString& err) {
+        if (m_sessionUser != expectedUser || m_sessionProfileId != expectedPid) return;
         if (!err.isEmpty()) { emit toastRequested(err); return; }
         emit toastRequested(QStringLiteral("Added song to playlist"));
         loadLibrary();
         if (m_detailType == QStringLiteral("user_playlist") && m_detailData.value(QStringLiteral("id")).toLongLong() == playlistId) {
             openUserPlaylist(playlistId);
         }
-    });
+    }, this);
 }
 
 void MusicController::removeSongFromPlaylist(qint64 playlistId, const QString& songId) {
@@ -1609,14 +1711,17 @@ void MusicController::removeSongFromPlaylist(qint64 playlistId, const QString& s
     const QString path = QStringLiteral("/api/music/library/playlists/%1/songs/%2")
                              .arg(playlistId)
                              .arg(QString::fromUtf8(QUrl::toPercentEncoding(songId)));
-    m_api->requestMusicJson("DELETE", path, QJsonValue(), nullptr, [this, playlistId](const QVariant&, const QString& err) {
+    const QString expectedUser = m_sessionUser;
+    const int expectedPid = m_sessionProfileId;
+    m_api->requestMusicJson("DELETE", path, QJsonValue(), nullptr, [this, playlistId, expectedUser, expectedPid](const QVariant&, const QString& err) {
+        if (m_sessionUser != expectedUser || m_sessionProfileId != expectedPid) return;
         if (!err.isEmpty()) { emit toastRequested(err); return; }
         emit toastRequested(QStringLiteral("Removed from playlist"));
         loadLibrary();
         if (m_detailType == QStringLiteral("user_playlist") && m_detailData.value(QStringLiteral("id")).toLongLong() == playlistId) {
             openUserPlaylist(playlistId);
         }
-    });
+    }, this);
 }
 
 void MusicController::setVolume(double vol) {
@@ -1827,7 +1932,7 @@ void MusicController::downloadSongOffline(const QVariantMap& song) {
     QNetworkReply* reply = m_api->getMusicFile(downloadUrl);
     connect(reply, &QNetworkReply::finished, this, [this, reply, sid, norm, finalPath, tmpPath]() {
         m_activeDownloadIds.remove(sid);
-        const QByteArray data = reply->readAll();
+        const QByteArray data = (reply->isOpen() && reply->isReadable()) ? reply->readAll() : QByteArray();
         const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
         const bool ok = (reply->error() == QNetworkReply::NoError) && status >= 200 && status < 300 && data.size() > 4096;
         reply->deleteLater();
@@ -1913,7 +2018,7 @@ void MusicController::fetchLyricsForCurrent(bool force) {
         m_lyricsPlain = res.value(QStringLiteral("plain_lyrics")).toString();
         m_lyricsSource = res.value(QStringLiteral("provider")).toString();
         emit lyricsChanged();
-    });
+    }, this);
 }
 
 QString MusicController::formatDuration(double seconds) const {
@@ -2032,7 +2137,7 @@ void MusicController::recordServerEvent(const QString& eventType, const QVariant
         eventType == QStringLiteral("skip")) {
         body.insert(QStringLiteral("song"), QJsonObject::fromVariantMap(stripToServerSong(song)));
     }
-    m_api->requestMusicJson("POST", QStringLiteral("/api/music/events"), body);
+    m_api->requestMusicJson("POST", QStringLiteral("/api/music/events"), body, nullptr, nullptr, this);
 }
 
 void MusicController::applyRestoredSnapshot(const QVariantMap& songRaw, const QVariantList& queueRaw, int posSec, qint64 updatedEpochMs) {
@@ -2109,6 +2214,7 @@ void MusicController::loadPrefs() {
     if (!doc.isObject()) return;
     const QJsonObject o = doc.object();
     m_volume = qBound(0.0, o.value(QStringLiteral("volume")).toDouble(85.0), 150.0);
+    if (m_volume > 0.5) m_preMuteVolume = m_volume;
     m_speed = qBound(0.5, o.value(QStringLiteral("speed")).toDouble(1.0), 2.0);
     if (!o.value(QStringLiteral("bitrate")).toString().isEmpty()) {
         m_bitrate = o.value(QStringLiteral("bitrate")).toString();
@@ -2207,7 +2313,7 @@ void MusicController::flushResumeSave(bool syncServer) {
             qArr.append(QJsonObject::fromVariantMap(stripToServerSong(m_queue.at(i).toMap())));
         }
         apiBody.insert(QStringLiteral("queue"), qArr);
-        m_api->requestMusicJson("POST", QStringLiteral("/api/music/library/now-playing"), apiBody);
+        m_api->requestMusicJson("POST", QStringLiteral("/api/music/library/now-playing"), apiBody, nullptr, nullptr, this);
     }
 }
 

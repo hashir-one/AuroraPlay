@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(AuroraPlayDesktop VERSION 1.3.0 LANGUAGES CXX)
+project(AuroraPlayDesktop VERSION 1.7.5 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -35,12 +35,32 @@ set(LIBMPV_INCLUDE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/libmpv/include" 
 add_library(auroraplay_core STATIC
     src/core/AppConfigStore.hpp
     src/core/AppConfigStore.cpp
+    src/core/DpapiVault.hpp
+    src/core/DpapiVault.cpp
+    src/core/PersonalChannelController.hpp
+    src/core/PersonalChannelController.cpp
+    src/core/DriveController.hpp
+    src/core/DriveController.cpp
     src/core/AuroraApiClient.hpp
     src/core/AuroraApiClient.cpp
     src/core/LocalFailoverProxy.hpp
     src/core/LocalFailoverProxy.cpp
     src/core/DownloadManager.hpp
     src/core/DownloadManager.cpp
+    src/core/Id3TagWriter.hpp
+    src/core/Id3TagWriter.cpp
+    src/core/RemovableDrives.hpp
+    src/core/RemovableDrives.cpp
+    src/core/SongDeduplicator.hpp
+    src/core/SongDeduplicator.cpp
+    src/core/PlaylistImportParser.hpp
+    src/core/PlaylistImportParser.cpp
+    src/core/SpotifyClient.hpp
+    src/core/SpotifyClient.cpp
+    src/core/MusicMp3Exporter.hpp
+    src/core/MusicMp3Exporter.cpp
+    src/core/BulkMusicStudioController.hpp
+    src/core/BulkMusicStudioController.cpp
     src/core/VlcLauncher.hpp
     src/core/VlcLauncher.cpp
     src/core/DesktopUpdater.hpp
@@ -80,7 +100,7 @@ target_link_libraries(auroraplay_core PUBLIC
 )
 
 if(WIN32)
-    target_link_libraries(auroraplay_core PUBLIC windowscodecs ole32)
+    target_link_libraries(auroraplay_core PUBLIC windowscodecs ole32 crypt32 bcrypt)
 endif()
 
 qt_add_executable(AuroraPlay WIN32
@@ -116,7 +136,7 @@ target_link_libraries(AuroraPlay PRIVATE
 )
 
 if(WIN32)
-    target_link_libraries(AuroraPlay PRIVATE dwmapi user32 shell32)
+    target_link_libraries(AuroraPlay PRIVATE dwmapi user32 shell32 gdi32 advapi32)
 endif()
 
 set_source_files_properties(qml/theme/Theme.qml PROPERTIES
@@ -145,6 +165,20 @@ qt_add_qml_module(AuroraPlay
         qml/components/ContinueCard.qml
         qml/components/HorizontalShelf.qml
         qml/components/QuickSearchModal.qml
+        qml/components/JoinPartyModal.qml
+        qml/components/PersonalChannelWizard.qml
+        qml/components/PersonalPairingModal.qml
+        qml/components/DriveSetupWizard.qml
+        qml/components/DriveBranchSheet.qml
+        qml/components/BatchMp3Dialog.qml
+        qml/components/Mp3QueueBar.qml
+        qml/components/SpotifyConnectorDialog.qml
+        qml/components/StudioAddSongsDialog.qml
+        qml/components/StudioFloatingDock.qml
+        qml/components/ActivityPopover.qml
+        qml/components/ProfileMenuPopover.qml
+        qml/components/ShortcutCheatSheetModal.qml
+        qml/components/TheaterOverflowMenu.qml
         qml/components/MusicMiniDock.qml
         qml/components/MusicStageOverlay.qml
         qml/components/TasteOnboardingDialog.qml
@@ -155,6 +189,8 @@ qt_add_qml_module(AuroraPlay
         qml/pages/ProfilePickerPage.qml
         qml/pages/HomePage.qml
         qml/pages/MusicPage.qml
+        qml/pages/Mp3StudioPage.qml
+        qml/pages/DrivePage.qml
         qml/pages/CatalogPage.qml
         qml/pages/TitleDetailPage.qml
         qml/pages/TheaterPlayerPage.qml
@@ -170,6 +206,9 @@ qt_add_qml_module(AuroraPlay
         resources/icons/auroraplay_64.png
         resources/icons/auroraplay_128.png
         resources/icons/auroraplay_256.png
+        resources/splash/splash_bg_dark.png
+        resources/splash/splash_bg_light.png
+        resources/shaders/aurora_splash.frag.qsb
 )
 
 # Copy bundled libmpv-2.dll beside built AuroraPlay.exe for local testing if available

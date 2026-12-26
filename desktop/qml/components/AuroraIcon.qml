@@ -450,6 +450,171 @@ Item {
                 ctx.beginPath();
                 ctx.roundedRect(11.4, 11.4, 7.2, 5.4, 1.2, 1.2);
                 ctx.fill();
+            } else if (n === "filter") {
+                ctx.beginPath();
+                ctx.moveTo(4.0, 6.5); ctx.lineTo(20.0, 6.5);
+                ctx.moveTo(7.2, 12.0); ctx.lineTo(16.8, 12.0);
+                ctx.moveTo(10.2, 17.5); ctx.lineTo(13.8, 17.5);
+                ctx.stroke();
+            } else if (n === "keyboard") {
+                ctx.beginPath();
+                ctx.roundedRect(2.8, 6.0, 18.4, 12.0, 2.2, 2.2);
+                ctx.moveTo(6.6, 10.2); ctx.lineTo(7.4, 10.2);
+                ctx.moveTo(10.2, 10.2); ctx.lineTo(11.0, 10.2);
+                ctx.moveTo(13.8, 10.2); ctx.lineTo(14.6, 10.2);
+                ctx.moveTo(17.0, 10.2); ctx.lineTo(17.8, 10.2);
+                ctx.moveTo(8.0, 14.2); ctx.lineTo(16.0, 14.2);
+                ctx.stroke();
+            } else if (n === "activity") {
+                ctx.beginPath();
+                ctx.moveTo(3.0, 12.2);
+                ctx.lineTo(7.2, 12.2);
+                ctx.lineTo(10.0, 5.2);
+                ctx.lineTo(14.0, 18.8);
+                ctx.lineTo(16.8, 12.2);
+                ctx.lineTo(21.0, 12.2);
+                ctx.stroke();
+            } else if (n === "settings") {
+                ctx.beginPath();
+                ctx.arc(12, 12, 3.2, 0, Math.PI * 2);
+                ctx.stroke();
+                for (var g = 0; g < 6; ++g) {
+                    var ang = (g * Math.PI) / 3.0;
+                    ctx.beginPath();
+                    ctx.moveTo(12 + Math.cos(ang) * 5.6, 12 + Math.sin(ang) * 5.6);
+                    ctx.lineTo(12 + Math.cos(ang) * 8.4, 12 + Math.sin(ang) * 8.4);
+                    ctx.stroke();
+                }
+            } else if (n === "grid") {
+                ctx.beginPath();
+                ctx.roundedRect(4.0, 4.0, 6.4, 6.4, 1.4, 1.4);
+                ctx.roundedRect(13.6, 4.0, 6.4, 6.4, 1.4, 1.4);
+                ctx.roundedRect(4.0, 13.6, 6.4, 6.4, 1.4, 1.4);
+                ctx.roundedRect(13.6, 13.6, 6.4, 6.4, 1.4, 1.4);
+                ctx.stroke();
+            } else if (n === "list") {
+                ctx.beginPath();
+                ctx.moveTo(4.5, 6.8); ctx.lineTo(19.5, 6.8);
+                ctx.moveTo(4.5, 12.0); ctx.lineTo(19.5, 12.0);
+                ctx.moveTo(4.5, 17.2); ctx.lineTo(19.5, 17.2);
+                ctx.stroke();
+            } else if (n === "lock") {
+                ctx.beginPath();
+                ctx.roundedRect(5.2, 10.6, 13.6, 9.4, 2.2, 2.2);
+                ctx.moveTo(8.2, 10.6);
+                ctx.lineTo(8.2, 7.8);
+                ctx.arc(12.0, 7.8, 3.8, Math.PI, 0, false);
+                ctx.lineTo(15.8, 10.6);
+                ctx.stroke();
+            } else if (n === "audio_bars") {
+                ctx.beginPath();
+                ctx.moveTo(4.5, 10.0); ctx.lineTo(4.5, 14.0);
+                ctx.moveTo(8.2, 7.2); ctx.lineTo(8.2, 16.8);
+                ctx.moveTo(12.0, 4.4); ctx.lineTo(12.0, 19.6);
+                ctx.moveTo(15.8, 7.2); ctx.lineTo(15.8, 16.8);
+                ctx.moveTo(19.5, 10.0); ctx.lineTo(19.5, 14.0);
+                ctx.stroke();
+            } else if (n === "subtitles") {
+                ctx.beginPath();
+                ctx.roundedRect(3.2, 5.2, 17.6, 13.6, 2.2, 2.2);
+                ctx.moveTo(6.8, 12.6); ctx.lineTo(10.8, 12.6);
+                ctx.moveTo(13.2, 12.6); ctx.lineTo(17.2, 12.6);
+                ctx.moveTo(6.8, 15.8); ctx.lineTo(17.2, 15.8);
+                ctx.stroke();
+            } else if (n === "link") {
+                ctx.beginPath();
+                ctx.moveTo(10.0, 13.0);
+                ctx.bezierCurveTo(11.6, 14.6, 14.2, 14.6, 15.8, 13.0);
+                ctx.lineTo(18.6, 10.2);
+                ctx.bezierCurveTo(20.2, 8.6, 20.2, 6.0, 18.6, 4.4);
+                ctx.bezierCurveTo(17.0, 2.8, 14.4, 2.8, 12.8, 4.4);
+                ctx.lineTo(11.4, 5.8);
+                ctx.stroke();
+                ctx.beginPath();
+                ctx.moveTo(14.0, 11.0);
+                ctx.bezierCurveTo(12.4, 9.4, 9.8, 9.4, 8.2, 11.0);
+                ctx.lineTo(5.4, 13.8);
+                ctx.bezierCurveTo(3.8, 15.4, 3.8, 18.0, 5.4, 19.6);
+                ctx.bezierCurveTo(7.0, 21.2, 9.6, 21.2, 11.2, 19.6);
+                ctx.lineTo(12.6, 18.2);
+                ctx.stroke();
+            } else if (n === "folder") {
+                ctx.beginPath();
+                ctx.moveTo(3.2, 7.2);
+                ctx.quadraticCurveTo(3.2, 5.2, 5.2, 5.2);
+                ctx.lineTo(9.4, 5.2);
+                ctx.lineTo(11.6, 7.8);
+                ctx.lineTo(18.8, 7.8);
+                ctx.quadraticCurveTo(20.8, 7.8, 20.8, 9.8);
+                ctx.lineTo(20.8, 17.2);
+                ctx.quadraticCurveTo(20.8, 19.2, 18.8, 19.2);
+                ctx.lineTo(5.2, 19.2);
+                ctx.quadraticCurveTo(3.2, 19.2, 3.2, 17.2);
+                ctx.closePath();
+                ctx.stroke();
+            } else if (n === "usb") {
+                ctx.beginPath();
+                ctx.roundedRect(6.5, 9.0, 11.0, 11.2, 2.2, 2.2);
+                ctx.moveTo(9.0, 9.0); ctx.lineTo(9.0, 4.2); ctx.lineTo(15.0, 4.2); ctx.lineTo(15.0, 9.0);
+                ctx.stroke();
+                ctx.beginPath();
+                ctx.arc(10.6, 6.8, 0.9, 0, Math.PI * 2);
+                ctx.arc(13.4, 6.8, 0.9, 0, Math.PI * 2);
+                ctx.fill();
+            } else if (n === "copy") {
+                ctx.beginPath();
+                ctx.roundedRect(9.2, 9.2, 10.6, 10.6, 2.0, 2.0);
+                ctx.moveTo(14.8, 9.2);
+                ctx.lineTo(14.8, 6.2);
+                ctx.quadraticCurveTo(14.8, 4.4, 13.0, 4.4);
+                ctx.lineTo(6.2, 4.4);
+                ctx.quadraticCurveTo(4.4, 4.4, 4.4, 6.2);
+                ctx.lineTo(4.4, 13.0);
+                ctx.quadraticCurveTo(4.4, 14.8, 6.2, 14.8);
+                ctx.lineTo(9.2, 14.8);
+                ctx.stroke();
+            } else if (n === "swap") {
+                ctx.beginPath();
+                ctx.moveTo(4.5, 8.2); ctx.lineTo(19.5, 8.2);
+                ctx.moveTo(15.8, 4.6); ctx.lineTo(19.5, 8.2); ctx.lineTo(15.8, 11.8);
+                ctx.moveTo(19.5, 15.8); ctx.lineTo(4.5, 15.8);
+                ctx.moveTo(8.2, 12.2); ctx.lineTo(4.5, 15.8); ctx.lineTo(8.2, 19.4);
+                ctx.stroke();
+            } else if (n === "trash") {
+                ctx.beginPath();
+                ctx.moveTo(4.2, 6.5); ctx.lineTo(19.8, 6.5);
+                ctx.moveTo(9.0, 6.5); ctx.lineTo(9.8, 4.0); ctx.lineTo(14.2, 4.0); ctx.lineTo(15.0, 6.5);
+                ctx.moveTo(6.5, 6.5); ctx.lineTo(7.4, 19.2); ctx.quadraticCurveTo(7.5, 20.4, 8.8, 20.4);
+                ctx.lineTo(15.2, 20.4); ctx.quadraticCurveTo(16.5, 20.4, 16.6, 19.2); ctx.lineTo(17.5, 6.5);
+                ctx.stroke();
+            } else if (n === "upload") {
+                ctx.beginPath();
+                ctx.moveTo(12, 15.2); ctx.lineTo(12, 4.2);
+                ctx.moveTo(7.5, 8.6); ctx.lineTo(12, 4.0); ctx.lineTo(16.5, 8.6);
+                ctx.moveTo(4.8, 19.5); ctx.lineTo(19.2, 19.5);
+                ctx.stroke();
+            } else if (n === "bookmark") {
+                ctx.beginPath();
+                ctx.moveTo(6.2, 4.2);
+                ctx.lineTo(17.8, 4.2);
+                ctx.lineTo(17.8, 20.0);
+                ctx.lineTo(12.0, 15.8);
+                ctx.lineTo(6.2, 20.0);
+                ctx.closePath();
+                if (root.filled) ctx.fill();
+                ctx.stroke();
+            } else if (n === "file") {
+                ctx.beginPath();
+                ctx.moveTo(6.2, 3.8);
+                ctx.lineTo(14.0, 3.8);
+                ctx.lineTo(18.2, 8.0);
+                ctx.lineTo(18.2, 20.2);
+                ctx.lineTo(6.2, 20.2);
+                ctx.closePath();
+                ctx.moveTo(13.8, 3.8); ctx.lineTo(13.8, 8.2); ctx.lineTo(18.2, 8.2);
+                ctx.moveTo(9.0, 12.6); ctx.lineTo(15.4, 12.6);
+                ctx.moveTo(9.0, 16.2); ctx.lineTo(13.6, 16.2);
+                ctx.stroke();
             }
 
             ctx.restore();

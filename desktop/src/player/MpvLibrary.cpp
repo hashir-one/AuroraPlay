@@ -10,8 +10,6 @@ const MpvApiTable& loadMpvApi() {
         const QStringList candidates = {
             QDir(appDir).filePath(QStringLiteral("libmpv-2.dll")),
             QDir(appDir).filePath(QStringLiteral("mpv-2.dll")),
-            QStringLiteral("libmpv-2.dll"),
-            QStringLiteral("mpv-2.dll"),
         };
 
         QLibrary* lib = nullptr;

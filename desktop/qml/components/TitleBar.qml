@@ -2,52 +2,45 @@ import QtQuick
 import QtQuick.Layouts
 import "../theme"
 
-// Uncrowded Pure Liquid Glass Title Bar matching Android Home top bar & website header
+// Calm 3-Zone TitleBar (Crest | Unified Command Pill | Party? · Activity Pulse · Profile Menu · Win)
 Item {
     id: bar
     property bool isTheaterMode: false
     property string theaterTitle: ""
     property bool isMaximized: false
+    property bool activityOpen: false
+    property bool profileMenuOpen: false
     signal openSearch()
+    signal openJoinParty()
+    signal toggleActivity()
+    signal toggleProfileMenu()
     signal goBack()
-    signal openProfilePicker()
     signal minimizeRequested()
     signal maximizeRequested()
     signal closeRequested()
 
-    height: 54
+    implicitHeight: 50
+    height: 50
 
-    // Frosted glass backdrop bar floating along top edge
+    readonly property bool hasAttentionDot: (App.downloads && App.downloads.activeCount > 0) ||
+                                            (App.updater && App.updater.updateAvailable) ||
+                                            (App.clusterWorkers > 0)
+
+    // Subtle frosted translucent top bar
     Rectangle {
         anchors.fill: parent
-        gradient: Gradient {
-            GradientStop { position: 0.0; color: Theme.glassStrongTop }
-            GradientStop { position: 1.0; color: Theme.railBg }
-        }
+        color: Theme.railBg
 
-        // Upper dome reflection
-        Rectangle {
-            anchors.left: parent.left
-            anchors.right: parent.right
-            anchors.top: parent.top
-            height: 24
-            gradient: Gradient {
-                GradientStop { position: 0.0; color: Theme.glossDomeTop }
-                GradientStop { position: 1.0; color: "transparent" }
-            }
-        }
-
-        // Bottom hairline border
         Rectangle {
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.bottom: parent.bottom
             height: 1
-            color: Theme.borderSoft
+            color: Theme.dividerSubtle
         }
     }
 
-    // Native Aero window drag surface across non-interactive regions
+    // Native window drag surface
     MouseArea {
         anchors.fill: parent
         acceptedButtons: Qt.LeftButton
@@ -61,48 +54,51 @@ Item {
         anchors.rightMargin: 10
         spacing: 12
 
-        // Left: Aurora Ribbon Crest + Aurora · Play Wordmark (or Back button in Theater)
+        // Left: Brand or Back button in Theater
         Row {
             Layout.alignment: Qt.AlignVCenter
             spacing: 10
 
             AuroraCrest {
-                emblemSize: 32
+                visible: !bar.isTheaterMode
+                emblemSize: 28
                 framed: true
                 animatedSheen: false
                 anchors.verticalCenter: parent.verticalCenter
             }
 
             AuroraWordmark {
-                fontSize: 17
+                visible: !bar.isTheaterMode
+                fontSize: 16
                 anchors.verticalCenter: parent.verticalCenter
             }
 
             GoldButton {
                 visible: bar.isTheaterMode
-                text: bar.width < 1100 ? "Back" : "Back to Library"
+                text: bar.width < 1080 ? "Back" : "Library"
                 iconName: "arrow_left"
-                variant: "glass"
+                variant: "ghost"
                 compact: true
                 anchors.verticalCenter: parent.verticalCenter
                 onClicked: bar.goBack()
             }
         }
 
-        // Center: Global Search Glass Pill or Theater Now-Playing Pill
+        // Center: Unified Command & Search Pill (empty during Theater to avoid duplicate title)
         Item {
             Layout.fillWidth: true
             Layout.fillHeight: true
 
-            GlassPanel {
+            Rectangle {
                 visible: !bar.isTheaterMode && App.profileSelected
                 anchors.centerIn: parent
-                width: Math.max(180, Math.min(440, parent.width - 16))
-                height: 36
-                panelRadius: 18
-                strong: true
-                highlighted: searchHover.containsMouse
-                interactiveLift: true
+                width: Math.max(180, Math.min(430, parent.width - 16))
+                height: 34
+                radius: 17
+                color: searchHover.containsMouse ? Theme.glassHover : Theme.surfaceTonal
+                border.width: 1
+                border.color: searchHover.containsMouse ? Theme.borderGold : Theme.borderSoft
+                Behavior on color { ColorAnimation { duration: 130 } }
 
                 RowLayout {
                     anchors.fill: parent
@@ -112,33 +108,29 @@ Item {
 
                     AuroraIcon {
                         name: "search"
-                        iconSize: 15
+                        iconSize: 14
                         color: Theme.goldBright
-                        Layout.preferredWidth: 15
-                        Layout.preferredHeight: 15
+                        Layout.preferredWidth: 14
+                        Layout.preferredHeight: 14
                     }
 
                     Text {
                         Layout.fillWidth: true
-                        text: bar.width < 1120 ? "Search..." : "Search movies, series, Live TV..."
+                        text: bar.width < 1120 ? "Search..." : "Search or command..."
                         font.family: Theme.fontSans
-                        font.pixelSize: 13
+                        font.pixelSize: 12
                         color: Theme.muted
                         elide: Text.ElideRight
                     }
 
                     Rectangle {
                         visible: bar.width >= 1060
-                        implicitWidth: kbdTxt.implicitWidth + 14
-                        implicitHeight: 22
+                        implicitWidth: kbdTxt.implicitWidth + 12
+                        implicitHeight: 20
                         Layout.preferredWidth: implicitWidth
-                        Layout.preferredHeight: 22
-                        radius: 7
-                        clip: true
+                        Layout.preferredHeight: 20
+                        radius: 6
                         color: Theme.glass
-                        border.width: 1
-                        border.color: Theme.borderSoft
-
                         Text {
                             id: kbdTxt
                             anchors.centerIn: parent
@@ -159,126 +151,118 @@ Item {
                     onClicked: bar.openSearch()
                 }
             }
-
-            GlassPanel {
-                visible: bar.isTheaterMode && bar.theaterTitle !== ""
-                anchors.centerIn: parent
-                height: 32
-                width: Math.min(460, nowPlayingTxt.implicitWidth + 36)
-                panelRadius: 16
-                strong: true
-                accentRim: true
-
-                Row {
-                    anchors.centerIn: parent
-                    spacing: 8
-
-                    Rectangle {
-                        width: 7
-                        height: 7
-                        radius: 4
-                        color: Theme.okGreen
-                        anchors.verticalCenter: parent.verticalCenter
-                    }
-
-                    Text {
-                        id: nowPlayingTxt
-                        text: bar.theaterTitle
-                        font.family: Theme.fontSans
-                        font.pixelSize: 12
-                        font.weight: Font.DemiBold
-                        color: Theme.text
-                        elide: Text.ElideRight
-                        width: Math.min(390, implicitWidth)
-                    }
-                }
-            }
         }
 
-        // Right: Live Worker Pulse Pill + Liquid Glass Theme Toggle + Profile Avatar Pill + Window Controls
+        // Right: Party? · Activity Pulse · Profile Avatar Menu · Window Controls
         Row {
             Layout.alignment: Qt.AlignVCenter
-            spacing: 8
+            spacing: 6
 
-            GlassPanel {
-                visible: App.authenticated && App.clusterWorkers > 0
+            // Compact Watch Party trigger (highlighted badge when room active)
+            Rectangle {
+                visible: App.authenticated && App.profileSelected && (!bar.isTheaterMode || !!(App.sync && App.sync.partyActive))
                 height: 30
-                width: poolRow.implicitWidth + 20
-                panelRadius: 15
+                width: partyRow.implicitWidth + 16
+                radius: 15
+                color: (App.sync && App.sync.partyActive)
+                       ? Theme.okBg
+                       : (partyHover.containsMouse ? Theme.surfaceTonalHover : "transparent")
+                border.width: (App.sync && App.sync.partyActive) ? 1 : 0
+                border.color: Theme.okGreen
                 anchors.verticalCenter: parent.verticalCenter
 
                 Row {
-                    id: poolRow
+                    id: partyRow
                     anchors.centerIn: parent
                     spacing: 6
-
                     Rectangle {
-                        id: pulseDot
-                        width: 7
-                        height: 7
-                        radius: 4
+                        visible: !!(App.sync && App.sync.partyActive)
+                        width: 6
+                        height: 6
+                        radius: 3
                         color: Theme.okGreen
                         anchors.verticalCenter: parent.verticalCenter
                     }
-
+                    AuroraIcon {
+                        visible: !(App.sync && App.sync.partyActive)
+                        name: "users"
+                        iconSize: 14
+                        color: partyHover.containsMouse ? Theme.goldBright : Theme.textSub
+                        anchors.verticalCenter: parent.verticalCenter
+                    }
                     Text {
-                        text: bar.width < 1120 ? String(App.clusterWorkers) : (App.clusterWorkers + " Bots Live")
-                        font.family: Theme.fontMono
+                        text: (App.sync && App.sync.partyActive)
+                              ? (App.sync.partyCode + " \u2022 " + App.sync.partyMembers)
+                              : "Party"
+                        font.family: (App.sync && App.sync.partyActive) ? Theme.fontMono : Theme.fontSans
                         font.pixelSize: 11
-                        font.weight: Font.Bold
-                        color: Theme.okGreen
+                        font.weight: Font.SemiBold
+                        color: (App.sync && App.sync.partyActive) ? Theme.okGreen : Theme.textSub
                         anchors.verticalCenter: parent.verticalCenter
                     }
-                }
-            }
-
-            // Glass Theme switcher button
-            GlassPanel {
-                width: 34
-                height: 34
-                panelRadius: 11
-                strong: true
-                highlighted: themeMouse.containsMouse
-                interactiveLift: true
-                anchors.verticalCenter: parent.verticalCenter
-
-                Text {
-                    anchors.centerIn: parent
-                    visible: false
-                }
-                AuroraIcon {
-                    anchors.centerIn: parent
-                    name: Theme.dark ? "sun" : "moon"
-                    filled: !Theme.dark
-                    iconSize: 15
-                    color: Theme.goldBright
                 }
 
                 MouseArea {
-                    id: themeMouse
+                    id: partyHover
                     anchors.fill: parent
                     hoverEnabled: true
                     cursorShape: Qt.PointingHandCursor
-                    onClicked: App.toggleTheme()
+                    onClicked: bar.openJoinParty()
                 }
             }
 
-            // Active Profile glass pill with Android Avatar badge
-            GlassPanel {
+            // Activity & Cluster Pulse Trigger
+            Rectangle {
+                visible: App.authenticated
+                width: 32
+                height: 32
+                radius: 10
+                color: (bar.activityOpen || actHover.containsMouse) ? Theme.surfaceTonalHover : "transparent"
+                anchors.verticalCenter: parent.verticalCenter
+
+                AuroraIcon {
+                    anchors.centerIn: parent
+                    name: "activity"
+                    iconSize: 15
+                    color: bar.activityOpen ? Theme.goldBright : Theme.textSub
+                }
+
+                Rectangle {
+                    visible: bar.hasAttentionDot
+                    width: 6
+                    height: 6
+                    radius: 3
+                    anchors.top: parent.top
+                    anchors.right: parent.right
+                    anchors.topMargin: 6
+                    anchors.rightMargin: 6
+                    color: (App.updater && App.updater.updateAvailable)
+                           ? Theme.gold
+                           : (App.downloads && App.downloads.activeCount > 0 ? Theme.goldBright : Theme.okGreen)
+                }
+
+                MouseArea {
+                    id: actHover
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: bar.toggleActivity()
+                }
+            }
+
+            // Profile Avatar Dropdown Trigger (houses Theme, Switch Profile, Settings, Shortcuts, Sign Out)
+            Rectangle {
                 visible: App.profileSelected
-                height: 34
-                width: profRow.implicitWidth + 16
-                panelRadius: 17
-                strong: true
-                highlighted: profMouse.containsMouse
-                accentRim: true
-                interactiveLift: true
+                height: 32
+                width: profRow.implicitWidth + 12
+                radius: 16
+                color: (bar.profileMenuOpen || profHover.containsMouse) ? Theme.surfaceTonalHover : Theme.surfaceTonal
                 anchors.verticalCenter: parent.verticalCenter
 
                 Row {
                     id: profRow
                     anchors.centerIn: parent
-                    spacing: 7
+                    spacing: 5
 
                     ProfileAvatarBadge {
                         badgeSize: 22
@@ -289,27 +273,24 @@ Item {
                         anchors.verticalCenter: parent.verticalCenter
                     }
 
-                    Text {
-                        visible: bar.width >= 1080
-                        text: App.activeProfile.name || "Main"
-                        font.family: Theme.fontSans
-                        font.pixelSize: 12
-                        font.weight: Font.Bold
-                        color: Theme.text
+                    AuroraIcon {
+                        name: "chevron_down"
+                        iconSize: 11
+                        color: Theme.muted
                         anchors.verticalCenter: parent.verticalCenter
                     }
                 }
 
                 MouseArea {
-                    id: profMouse
+                    id: profHover
                     anchors.fill: parent
                     hoverEnabled: true
                     cursorShape: Qt.PointingHandCursor
-                    onClicked: bar.openProfilePicker()
+                    onClicked: bar.toggleProfileMenu()
                 }
             }
 
-            // Native Window Caption Buttons
+            // Window Caption Buttons
             Row {
                 spacing: 2
                 anchors.verticalCenter: parent.verticalCenter
@@ -321,11 +302,11 @@ Item {
                         { id: "cls", icon: "close" }
                     ]
                     delegate: Rectangle {
-                        width: 34
-                        height: 32
-                        radius: 9
+                        width: 32
+                        height: 30
+                        radius: 8
                         color: capMouse.containsMouse
-                               ? (modelData.id === "cls" ? "#DC2626" : Theme.glassHover)
+                               ? (modelData.id === "cls" ? "#DC2626" : Theme.surfaceTonalHover)
                                : "transparent"
                         Behavior on color { ColorAnimation { duration: 120 } }
 

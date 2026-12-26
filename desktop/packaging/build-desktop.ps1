@@ -25,6 +25,16 @@ if (-not $QtPrefix -or -not (Test-Path (Join-Path $QtPrefix "bin\qmake6.exe"))) 
 
 & (Join-Path $PSScriptRoot "fetch-libmpv.ps1")
 
+Write-Host "==> Building Go personal-proxy sidecar..."
+Push-Location $RepoRoot
+try {
+    New-Item -ItemType Directory -Force -Path $BuildDir | Out-Null
+    go build -trimpath -ldflags="-s -w" -o (Join-Path $BuildDir "personal-proxy.exe") ./cmd/personal-proxy
+    if ($LASTEXITCODE -ne 0) { throw "personal-proxy Go build failed with exit code $LASTEXITCODE" }
+} finally {
+    Pop-Location
+}
+
 $vcvars = $null
 foreach ($cand in @(
     "C:\Program Files\Microsoft Visual Studio\18\Community\VC\Auxiliary\Build\vcvars64.bat",
@@ -101,6 +111,9 @@ try {
 }
 
 Copy-Item $builtExe $StageDir -Force
+$sidecarExe = Join-Path $BuildDir "personal-proxy.exe"
+if (-not (Test-Path $sidecarExe)) { throw "Missing compiled $sidecarExe" }
+Copy-Item $sidecarExe $StageDir -Force
 Copy-Item (Join-Path $DesktopDir "third_party\libmpv\libmpv-2.dll") $StageDir -Force
 
 $windeployqt = Join-Path $QtPrefix "bin\windeployqt.exe"
@@ -127,7 +140,8 @@ foreach ($rr in $redistRoots) {
 
 # Optional Authenticode signing of app binaries BEFORE packaging archives & installers
 & (Join-Path $PSScriptRoot "sign-artifacts.ps1") -Paths @(
-    (Join-Path $StageDir "AuroraPlay.exe")
+    (Join-Path $StageDir "AuroraPlay.exe"),
+    (Join-Path $StageDir "personal-proxy.exe")
 ) -Description "AuroraPlay Desktop v$Version"
 
 $zipPath = Join-Path $DistDir ("AuroraPlay-v{0}-win-x64.zip" -f $Version)

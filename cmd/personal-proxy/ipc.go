@@ -32,6 +32,9 @@ type sidecarServer struct {
 	sessionDir string
 	log        *zap.Logger
 	autoSetup  *autoSetupManager
+	drive      *driveService
+	daemonMode bool
+	shutdownFn func()
 
 	mu         sync.RWMutex
 	apiID      int
@@ -54,12 +57,16 @@ func newSidecarServer(token, sessionDir string, log *zap.Logger) *sidecarServer 
 		sessionDir: sessionDir,
 		log:        log.Named("sidecar"),
 		autoSetup:  newAutoSetupManager(log),
+		drive:      newDriveService(sessionDir, log),
 	}
 }
 
 func (s *sidecarServer) close() {
 	if s.autoSetup != nil {
 		s.autoSetup.cancelActive()
+	}
+	if s.drive != nil {
+		s.drive.close()
 	}
 	s.mu.Lock()
 	cancel := s.poolCancel
@@ -93,6 +100,7 @@ func writeJSONResp(w http.ResponseWriter, status int, payload any) {
 func (s *sidecarServer) handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/control/health", s.wrapAuth(s.handleHealth))
+	mux.HandleFunc("POST /v1/control/shutdown", s.wrapAuth(s.handleShutdown))
 	mux.HandleFunc("POST /v1/control/configure", s.wrapAuth(s.handleConfigure))
 	mux.HandleFunc("POST /v1/control/verify-channel", s.wrapAuth(s.handleVerifyChannel))
 	mux.HandleFunc("GET /v1/control/index", s.wrapAuth(s.handleGetIndex))
@@ -100,12 +108,15 @@ func (s *sidecarServer) handler() http.Handler {
 	mux.HandleFunc("POST /v1/control/qr", s.wrapAuth(s.handleQrEncode))
 	mux.HandleFunc("POST /v1/control/auth/start", s.wrapAuth(s.handleAuthStart))
 	mux.HandleFunc("GET /v1/control/auth/status", s.wrapAuth(s.handleAuthStatus))
+	mux.HandleFunc("POST /v1/control/auth/confirm", s.wrapAuth(s.handleAuthConfirm))
 	mux.HandleFunc("POST /v1/control/auth/code", s.wrapAuth(s.handleAuthCode))
 	mux.HandleFunc("POST /v1/control/auth/password", s.wrapAuth(s.handleAuthPassword))
 	mux.HandleFunc("POST /v1/control/auth/claim", s.wrapAuth(s.handleAuthClaim))
 	mux.HandleFunc("POST /v1/control/auth/cancel", s.wrapAuth(s.handleAuthCancel))
+	mux.HandleFunc("POST /v1/control/auth/logout", s.wrapAuth(s.handleAuthLogout))
 	mux.HandleFunc("GET /stream/{msgID}", s.wrapAuth(s.handleStream))
 	mux.HandleFunc("HEAD /stream/{msgID}", s.wrapAuth(s.handleStream))
+	s.mountDriveRoutes(mux)
 	return mux
 }
 
@@ -144,13 +155,24 @@ func (s *sidecarServer) handleHealth(w http.ResponseWriter, _ *http.Request) {
 		bots = []map[string]any{}
 	}
 	writeJSONResp(w, http.StatusOK, map[string]any{
-		"ok":         true,
-		"ready":      ready,
-		"channel_id": chID,
-		"bots":       bots,
-		"last_error": lastErr,
-		"version":    sidecarVersion,
+		"ok":          true,
+		"ready":       ready,
+		"channel_id":  chID,
+		"bots":        bots,
+		"last_error":  lastErr,
+		"version":     sidecarVersion,
+		"daemon_mode": s.daemonMode,
 	})
+}
+
+func (s *sidecarServer) handleShutdown(w http.ResponseWriter, _ *http.Request) {
+	writeJSONResp(w, http.StatusOK, map[string]any{"ok": true, "shutting_down": true})
+	if s.shutdownFn != nil {
+		go func() {
+			time.Sleep(100 * time.Millisecond)
+			s.shutdownFn()
+		}()
+	}
 }
 
 func (s *sidecarServer) handleConfigure(w http.ResponseWriter, r *http.Request) {
@@ -177,6 +199,7 @@ func (s *sidecarServer) handleConfigure(w http.ResponseWriter, r *http.Request) 
 		_ = os.MkdirAll(sessDir, 0o700)
 	}
 	cfg := &config.Config{
+		BotMode:                    "worker", // Strictly NoUpdates: true — paired devices never open duplicate update loops
 		APIID:                      req.APIID,
 		APIHash:                    strings.TrimSpace(req.APIHash),
 		BotToken:                   tokens[0],
@@ -197,9 +220,17 @@ func (s *sidecarServer) handleConfigure(w http.ResponseWriter, r *http.Request) 
 	streamer := stream.NewStreamer(cfg, s.log, fetcher)
 
 	poolCtx, cancel := context.WithCancel(context.Background())
-	startCtx, sCancel := context.WithTimeout(poolCtx, 25*time.Second)
-	err := pool.Start(startCtx)
-	sCancel()
+	startErrCh := make(chan error, 1)
+	go func() {
+		startErrCh <- pool.Start(poolCtx)
+	}()
+	var err error
+	select {
+	case err = <-startErrCh:
+	case <-time.After(25 * time.Second):
+		cancel()
+		err = errors.New("telegram worker pool startup timed out")
+	}
 	if err != nil {
 		cancel()
 		s.mu.Lock()

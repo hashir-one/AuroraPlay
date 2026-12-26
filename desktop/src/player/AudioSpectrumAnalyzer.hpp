@@ -5,6 +5,8 @@
 #include <QObject>
 #include <QVariantList>
 #include <atomic>
+#include <condition_variable>
+#include <mutex>
 #include <thread>
 #include <vector>
 
@@ -49,6 +51,8 @@ private:
 
     std::atomic<bool> m_active{false};
     std::atomic<bool> m_stopRequested{false};
+    std::mutex m_stopMu;
+    std::condition_variable m_stopCv;
     std::thread m_worker;
 
     mutable QMutex m_mutex;

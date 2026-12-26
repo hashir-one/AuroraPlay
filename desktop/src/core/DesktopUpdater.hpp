@@ -4,7 +4,9 @@
 #include <QNetworkReply>
 #include <QObject>
 #include <QPointer>
+#include <QSaveFile>
 #include <QString>
+#include <memory>
 
 class AppConfigStore;
 
@@ -22,6 +24,7 @@ class DesktopUpdater : public QObject {
 
 public:
     explicit DesktopUpdater(AppConfigStore* config, QObject* parent = nullptr);
+    ~DesktopUpdater() override;
 
     QString currentVersion() const { return QStringLiteral(AURORAPLAY_DESKTOP_VERSION); }
     QString latestVersion() const { return m_latestVersion; }
@@ -47,12 +50,16 @@ signals:
 private:
     AppConfigStore* m_config = nullptr;
     QNetworkAccessManager m_nam;
+    QPointer<QNetworkReply> m_checkReply;
     QPointer<QNetworkReply> m_activeReply;
+    std::unique_ptr<QSaveFile> m_saveFile;
 
     QString m_latestVersion;
     QString m_releaseNotes;
     QString m_downloadUrl;
     QString m_expectedSha256;
+    QString m_downloadExpectedSha256;
+    QString m_downloadVersion;
     qint64 m_expectedSize = 0;
     bool m_updateAvailable = false;
     bool m_checking = false;

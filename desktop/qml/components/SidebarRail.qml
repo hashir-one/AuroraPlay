@@ -87,10 +87,11 @@ Item {
                     { key: "series", label: "TV Series", section: "" },
                     { key: "livetv", label: "Live TV", section: "", showLiveDot: true },
                     { key: "music", label: "Aurora Music", section: "", showMusicLive: true },
-                    { key: "mylist", label: "My List", section: "YOUR VAULT", myListBadge: true },
+                    { key: "mp3studio", label: "MP3 Studio", section: "YOUR VAULT", studioBadge: true },
+                    { key: "drive", label: "AuroraDrive", section: "", driveDraftDot: true },
+                    { key: "mylist", label: "My List", section: "", myListBadge: true },
                     { key: "downloads", label: "Saved", section: "", badgeCount: true },
-                    { key: "profiles", label: "Profiles", section: "ACCOUNT" },
-                    { key: "settings", label: "Profile & App", section: "" }
+                    { key: "settings", label: "Settings", section: "ACCOUNT", showUpdateDot: true }
                 ]
 
                 delegate: ColumnLayout {
@@ -137,52 +138,26 @@ Item {
                         Layout.preferredHeight: 40
 
                         Rectangle {
-                        anchors.fill: parent
-                        radius: 13
-                        border.width: 1
-                        border.color: isActive ? Theme.borderGold : (navMouse.containsMouse ? Theme.border : "transparent")
-                        Behavior on border.color { ColorAnimation { duration: 150 } }
+                            anchors.fill: parent
+                            radius: 11
+                            border.width: 0
+                            color: isActive
+                                   ? Theme.surfaceTonalActive
+                                   : (navMouse.containsMouse ? Theme.surfaceTonalHover : "transparent")
+                            Behavior on color { ColorAnimation { duration: 130 } }
 
-                        gradient: Gradient {
-                            GradientStop {
-                                position: 0.0
-                                color: isActive
-                                       ? (Theme.dark ? Qt.rgba(0.83, 0.69, 0.22, 0.26) : Qt.rgba(1.0, 0.96, 0.80, 0.90))
-                                       : (navMouse.containsMouse ? Theme.glassHover : "transparent")
+                            // Left vertical gold active bar
+                            Rectangle {
+                                visible: isActive && !rail.collapsed
+                                width: 3
+                                height: 16
+                                radius: 2
+                                anchors.left: parent.left
+                                anchors.leftMargin: 4
+                                anchors.verticalCenter: parent.verticalCenter
+                                color: Theme.goldBright
                             }
-                            GradientStop {
-                                position: 1.0
-                                color: isActive
-                                       ? (Theme.dark ? Qt.rgba(0.46, 0.35, 0.08, 0.18) : Qt.rgba(0.96, 0.89, 0.68, 0.64))
-                                       : (navMouse.containsMouse ? Theme.glass : "transparent")
-                            }
                         }
-
-                        // Subtle specular lip when active
-                        Rectangle {
-                            visible: isActive
-                            anchors.left: parent.left
-                            anchors.right: parent.right
-                            anchors.top: parent.top
-                            anchors.leftMargin: 10
-                            anchors.rightMargin: 10
-                            anchors.topMargin: 1
-                            height: 1
-                            color: Qt.rgba(1, 1, 1, Theme.dark ? 0.42 : 0.96)
-                        }
-
-                        // Left vertical gold active bar
-                        Rectangle {
-                            visible: isActive && !rail.collapsed
-                            width: 3
-                            height: 18
-                            radius: 2
-                            anchors.left: parent.left
-                            anchors.leftMargin: 4
-                            anchors.verticalCenter: parent.verticalCenter
-                            color: Theme.goldBright
-                        }
-                    }
 
                     RowLayout {
                         anchors.fill: parent
@@ -278,6 +253,24 @@ Item {
                                         ctx.moveTo(7.1, 6.8);
                                         ctx.lineTo(14.5, 5.4);
                                         ctx.stroke();
+                                    } else if (keyName === "mp3studio") {
+                                        ctx.beginPath();
+                                        ctx.moveTo(3, 5); ctx.lineTo(11, 5);
+                                        ctx.moveTo(3, 9); ctx.lineTo(9, 9);
+                                        ctx.moveTo(3, 13); ctx.lineTo(8, 13);
+                                        ctx.stroke();
+                                        ctx.beginPath();
+                                        ctx.moveTo(13.5, 8); ctx.lineTo(13.5, 14);
+                                        ctx.moveTo(11, 11.8); ctx.lineTo(13.5, 14.3); ctx.lineTo(16, 11.8);
+                                        ctx.stroke();
+                                    } else if (keyName === "drive") {
+                                        ctx.beginPath();
+                                        ctx.roundedRect(2.5, 4, 13, 10, 2, 2);
+                                        ctx.moveTo(2.5, 10.5); ctx.lineTo(15.5, 10.5);
+                                        ctx.stroke();
+                                        ctx.beginPath();
+                                        ctx.arc(12.8, 12.2, 0.9, 0, Math.PI * 2);
+                                        ctx.fill();
                                     } else if (keyName === "mylist") {
                                         ctx.beginPath();
                                         ctx.moveTo(5, 3);
@@ -327,37 +320,24 @@ Item {
                             elide: Text.ElideRight
                         }
 
-                        Rectangle {
+                        EqBarsIndicator {
                             visible: !rail.collapsed && !!modelData.showMusicLive && App.music.playing
-                            radius: 8
-                            implicitWidth: playLiveRow.implicitWidth + 12
-                            implicitHeight: 20
-                            Layout.preferredHeight: 20
-                            Layout.preferredWidth: implicitWidth
-                            color: Qt.rgba(0.83, 0.69, 0.22, Theme.dark ? 0.16 : 0.14)
-                            border.width: 1
-                            border.color: Theme.borderGold
-                            Row {
-                                id: playLiveRow
-                                anchors.centerIn: parent
-                                spacing: 4
-                                EqBarsIndicator {
-                                    anchors.verticalCenter: parent.verticalCenter
-                                    active: App.music.playing
-                                    barWidth: 2.2
-                                    barHeight: 10
-                                    barSpacing: 1.8
-                                    barColor: Theme.goldBright
-                                }
-                                Text {
-                                    anchors.verticalCenter: parent.verticalCenter
-                                    text: "LIVE"
-                                    font.family: Theme.fontMono
-                                    font.pixelSize: 9
-                                    font.weight: Font.Bold
-                                    color: Theme.goldBright
-                                }
-                            }
+                            Layout.alignment: Qt.AlignVCenter
+                            active: App.music.playing
+                            barWidth: 2.2
+                            barHeight: 11
+                            barSpacing: 1.8
+                            barColor: Theme.goldBright
+                        }
+
+                        Rectangle {
+                            visible: !rail.collapsed && !!modelData.showUpdateDot && App.updater.updateAvailable
+                            implicitWidth: 7
+                            implicitHeight: 7
+                            Layout.preferredWidth: 7
+                            Layout.preferredHeight: 7
+                            radius: 4
+                            color: Theme.gold
                         }
 
                         Rectangle {
@@ -368,6 +348,16 @@ Item {
                             Layout.preferredHeight: 7
                             radius: 4
                             color: Theme.okGreen
+                        }
+
+                        Rectangle {
+                            visible: !rail.collapsed && !!modelData.driveDraftDot && App.drive && App.drive.pendingDrafts > 0
+                            implicitWidth: 7
+                            implicitHeight: 7
+                            Layout.preferredWidth: 7
+                            Layout.preferredHeight: 7
+                            radius: 4
+                            color: Theme.warnAmber
                         }
 
                         Rectangle {
@@ -390,7 +380,31 @@ Item {
                         }
 
                         Rectangle {
-                            visible: !!modelData.badgeCount && App.downloads.activeCount > 0
+                            visible: !!modelData.studioBadge && (
+                                (App.music && App.music.mp3Exporter && App.music.mp3Exporter.activeCount > 0) ||
+                                (App.music && App.music.studio && App.music.studio.pendingSearchCount > 0)
+                            )
+                            radius: 9
+                            Layout.preferredHeight: 18
+                            Layout.preferredWidth: Math.max(18, stCntTxt.implicitWidth + 10)
+                            gradient: Gradient {
+                                GradientStop { position: 0.0; color: Theme.ctaStart }
+                                GradientStop { position: 1.0; color: Theme.ctaEnd }
+                            }
+                            Text {
+                                id: stCntTxt
+                                anchors.centerIn: parent
+                                text: String(((App.music && App.music.mp3Exporter) ? App.music.mp3Exporter.activeCount : 0) +
+                                             ((App.music && App.music.studio) ? App.music.studio.pendingSearchCount : 0))
+                                font.family: Theme.fontMono
+                                font.pixelSize: 10
+                                font.weight: Font.Bold
+                                color: Theme.ctaInk
+                            }
+                        }
+
+                        Rectangle {
+                            visible: !!modelData.badgeCount && (App.downloads.activeCount + ((App.music && App.music.mp3Exporter) ? App.music.mp3Exporter.activeCount : 0)) > 0
                             radius: 9
                             Layout.preferredHeight: 18
                             Layout.preferredWidth: Math.max(18, cntTxt.implicitWidth + 10)
@@ -402,7 +416,7 @@ Item {
                             Text {
                                 id: cntTxt
                                 anchors.centerIn: parent
-                                text: String(App.downloads.activeCount)
+                                text: String(App.downloads.activeCount + ((App.music && App.music.mp3Exporter) ? App.music.mp3Exporter.activeCount : 0))
                                 font.family: Theme.fontMono
                                 font.pixelSize: 10
                                 font.weight: Font.Bold
@@ -428,71 +442,40 @@ Item {
 
             Item { Layout.fillHeight: true }
 
-            // Read-only Aurora Engine & OTA card (locked to oracle.hxdev.in like Android)
-            GlassPanel {
+            // Subtle footer version & status strip (full Engine & OTA details moved into TitleBar ActivityPopover)
+            RowLayout {
                 visible: !rail.collapsed
                 Layout.fillWidth: true
-                Layout.preferredHeight: App.updater.updateAvailable ? 84 : 62
-                panelRadius: 14
-                highlighted: cardHover.containsMouse
-                accentRim: App.updater.updateAvailable
+                Layout.leftMargin: 8
+                Layout.rightMargin: 6
+                Layout.bottomMargin: 2
+                spacing: 6
 
-                Column {
-                    anchors.fill: parent
-                    anchors.margins: 10
-                    spacing: 4
+                Text {
+                    text: "v" + App.updater.currentVersion
+                    font.family: Theme.fontMono
+                    font.pixelSize: 10
+                    color: Theme.muted
+                    Layout.fillWidth: true
+                }
 
-                    Row {
-                        spacing: 6
-                        Rectangle {
-                            width: 7
-                            height: 7
-                            radius: 4
-                            color: Theme.okGreen
-                            anchors.verticalCenter: parent.verticalCenter
-                        }
-                        Text {
-                            text: "Aurora Engine Live"
-                            font.family: Theme.fontSans
-                            font.pixelSize: 12
-                            font.weight: Font.Bold
-                            color: Theme.text
-                        }
-                    }
+                Rectangle {
+                    width: 6
+                    height: 6
+                    radius: 3
+                    color: App.updater.updateAvailable ? Theme.gold : Theme.okGreen
+                }
 
-                    Text {
-                        width: parent.width
-                        text: "Desktop v" + App.updater.currentVersion + " \u2022 " + (App.clusterWorkers > 0 ? (App.clusterWorkers + " Bots Ready") : "Auto Proxy")
-                        font.family: Theme.fontMono
-                        font.pixelSize: 10
-                        color: Theme.muted
-                        elide: Text.ElideRight
-                    }
-
-                    Row {
-                        visible: App.updater.updateAvailable
-                        spacing: 4
-                        AuroraIcon {
-                            anchors.verticalCenter: parent.verticalCenter
-                            name: "arrow_right"
-                            iconSize: 11
-                            color: Theme.goldBright
-                        }
-                        Text {
-                            anchors.verticalCenter: parent.verticalCenter
-                            text: "Update v" + App.updater.latestVersion + " ready"
-                            font.family: Theme.fontSans
-                            font.pixelSize: 11
-                            font.weight: Font.Bold
-                            color: Theme.goldBright
-                        }
-                    }
+                Text {
+                    text: App.updater.updateAvailable ? "Update" : "Online"
+                    font.family: Theme.fontSans
+                    font.pixelSize: 10
+                    font.weight: Font.SemiBold
+                    color: App.updater.updateAvailable ? Theme.goldBright : Theme.okGreen
                 }
 
                 MouseArea {
-                    id: cardHover
                     anchors.fill: parent
-                    hoverEnabled: true
                     cursorShape: Qt.PointingHandCursor
                     onClicked: rail.navigate("settings")
                 }

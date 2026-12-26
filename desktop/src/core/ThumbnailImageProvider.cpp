@@ -2,8 +2,10 @@
 
 #include <QCache>
 #include <QCryptographicHash>
+#include <QDateTime>
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QImageReader>
 #include <QMutex>
 #include <QMutexLocker>
@@ -11,9 +13,11 @@
 #include <QNetworkRequest>
 #include <QQueue>
 #include <QRunnable>
+#include <QSet>
 #include <QThreadPool>
 #include <QUrl>
 #include <QUuid>
+#include <algorithm>
 #include <cstring>
 #include <memory>
 
@@ -173,6 +177,42 @@ QImage decodeAndScaleImage(const QByteArray& bytes, const QSize& requestedSize, 
     return img;
 }
 
+void evictDiskCacheIfNeeded(const QString& cacheDir) {
+    static QMutex s_evictMu;
+    QMutexLocker lk(&s_evictMu);
+    constexpr qint64 kMaxDiskBytes = 250LL * 1024LL * 1024LL;
+    constexpr qint64 kTargetDiskBytes = 200LL * 1024LL * 1024LL;
+
+    QDir dir(cacheDir);
+    QFileInfoList files = dir.entryInfoList({QStringLiteral("*.img")}, QDir::Files | QDir::NoSymLinks);
+    qint64 totalBytes = 0;
+    for (const QFileInfo& fi : files) {
+        totalBytes += fi.size();
+    }
+    if (totalBytes <= kMaxDiskBytes) {
+        return;
+    }
+
+    auto touchTime = [](const QFileInfo& fi) -> qint64 {
+        const QDateTime lm = fi.lastModified();
+        const QDateTime lr = fi.lastRead();
+        const QDateTime best = (lr.isValid() && (!lm.isValid() || lr > lm)) ? lr : lm;
+        return best.isValid() ? best.toMSecsSinceEpoch() : 0;
+    };
+
+    std::sort(files.begin(), files.end(), [&touchTime](const QFileInfo& a, const QFileInfo& b) {
+        return touchTime(a) < touchTime(b);
+    });
+
+    for (const QFileInfo& fi : files) {
+        if (totalBytes <= kTargetDiskBytes) break;
+        const qint64 sz = fi.size();
+        if (QFile::remove(fi.absoluteFilePath())) {
+            totalBytes -= sz;
+        }
+    }
+}
+
 void writeCacheAtomic(const QString& cacheDir, const QString& cachePath, const QByteArray& bytes) {
     if (bytes.isEmpty() || QFile::exists(cachePath)) return;
     QDir().mkpath(cacheDir);
@@ -184,6 +224,8 @@ void writeCacheAtomic(const QString& cacheDir, const QString& cachePath, const Q
         if (written == bytes.size()) {
             if (!QFile::rename(tmpPath, cachePath)) {
                 QFile::remove(tmpPath);
+            } else {
+                evictDiskCacheIfNeeded(cacheDir);
             }
             return;
         }
@@ -214,7 +256,7 @@ public:
         auto selfRef = m_selfRef;
         auto memCache = m_memCache;
         QMetaObject::invokeMethod(this, [this, selfRef, memCache, item]() {
-            if (!item.bridge) return;
+            if (m_shuttingDown || !item.bridge) return;
             {
                 QMutexLocker lk(&item.bridge->mu);
                 if (item.bridge->cancelled) return;
@@ -273,6 +315,23 @@ public:
         }, Qt::QueuedConnection);
     }
 
+public slots:
+    void shutdown() {
+        m_shuttingDown = true;
+        m_queue.clear();
+        const QList<QNetworkReply*> active = m_activeReplies.values();
+        m_activeReplies.clear();
+        for (QNetworkReply* reply : active) {
+            if (!reply) continue;
+            QObject::disconnect(reply, nullptr, this, nullptr);
+            if (reply->isRunning()) {
+                reply->abort();
+            }
+            reply->deleteLater();
+        }
+        m_inFlight = 0;
+    }
+
 private:
     struct PendingReq {
         QString url;
@@ -287,11 +346,12 @@ private:
     static constexpr int kMaxConcurrent = 6;
 
     void drainQueue() {
+        if (m_shuttingDown) return;
         if (!m_nam) {
             m_nam = new QNetworkAccessManager(this);
             m_nam->setTransferTimeout(8000);
         }
-        while (m_inFlight < kMaxConcurrent && !m_queue.isEmpty()) {
+        while (!m_shuttingDown && m_inFlight < kMaxConcurrent && !m_queue.isEmpty()) {
             PendingReq item = m_queue.dequeue();
             if (!item.bridge) continue;
             {
@@ -316,12 +376,20 @@ private:
         }
 
         QNetworkReply* reply = m_nam->get(req);
+        m_activeReplies.insert(reply);
         connect(reply, &QNetworkReply::finished, this, [this, reply, item]() {
+            m_activeReplies.remove(reply);
             --m_inFlight;
             QByteArray data;
             QString err;
+            if (m_shuttingDown) {
+                reply->deleteLater();
+                return;
+            }
             if (reply->error() == QNetworkReply::NoError) {
-                data = reply->readAll();
+                if (reply->isOpen() && reply->isReadable()) {
+                    data = reply->readAll();
+                }
                 if (data.isEmpty()) {
                     err = QStringLiteral("Empty response body");
                 }
@@ -364,7 +432,9 @@ private:
     std::shared_ptr<WorkerRef> m_selfRef;
     QNetworkAccessManager* m_nam = nullptr;
     QQueue<PendingReq> m_queue;
+    QSet<QNetworkReply*> m_activeReplies;
     int m_inFlight = 0;
+    bool m_shuttingDown = false;
 };
 
 namespace {
@@ -472,8 +542,14 @@ ThumbnailImageProvider::ThumbnailImageProvider(const QString& cacheDir)
 }
 
 ThumbnailImageProvider::~ThumbnailImageProvider() {
-    m_workerThread.quit();
-    m_workerThread.wait(3000);
+    if (m_worker && m_workerThread.isRunning()) {
+        QMetaObject::invokeMethod(m_worker, "shutdown", Qt::BlockingQueuedConnection);
+        m_workerThread.quit();
+        m_workerThread.wait(3000);
+    } else if (m_workerThread.isRunning()) {
+        m_workerThread.quit();
+        m_workerThread.wait(3000);
+    }
 }
 
 void ThumbnailImageProvider::setAuthContext(const QString& serverUrl, const QString& bearerToken) {

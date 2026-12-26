@@ -1,14 +1,23 @@
 import QtQuick
 
-// Attaches vsync-locked FrameAnimation smooth wheel scrolling to any vertical Flickable.
+// Attaches vsync-locked FrameAnimation smooth wheel scrolling directly to any vertical Flickable
+// via WheelHandler.parent so nested lists always receive wheel events before outer ScrollViews.
 Item {
     id: scroller
+    width: 0
+    height: 0
     property Flickable target: null
+    property var chainTarget: null
     property real wheelStepPx: 165
     property real smoothingRate: 17.5
-    property bool enabled: true
     readonly property bool scrolling: scrollFrame.running || scrollCooldown.running
     property real _targetY: 0
+
+    Component.onDestruction: {
+        if (scrollFrame.running) scrollFrame.stop();
+        wheelHandler.enabled = false;
+        wheelHandler.parent = scroller;
+    }
 
     Timer {
         id: scrollCooldown
@@ -29,8 +38,8 @@ Item {
         }
         function onContentHeightChanged() {
             if (!scroller.target) return;
-            var minY = scroller.target.originY;
-            var maxY = Math.max(minY, minY + scroller.target.contentHeight - scroller.target.height);
+            var minY = scroller.target.originY - scroller.target.topMargin;
+            var maxY = Math.max(minY, scroller.target.originY + scroller.target.contentHeight + scroller.target.bottomMargin - scroller.target.height);
             if (scroller._targetY > maxY) {
                 scroller._targetY = maxY;
             }
@@ -52,60 +61,76 @@ Item {
         }
     }
 
+    function _delegateToChain(event) {
+        if (scroller.chainTarget && scroller.chainTarget !== scroller && scroller.chainTarget.enabled) {
+            scroller.chainTarget.handleWheelEvent(event);
+            return;
+        }
+        event.accepted = false;
+    }
+
+    function handleWheelEvent(event) {
+        var flick = scroller.target;
+        var minY = flick ? (flick.originY - flick.topMargin) : 0;
+        var maxY = flick ? Math.max(minY, flick.originY + flick.contentHeight + flick.bottomMargin - flick.height) : 0;
+        if (!flick || maxY <= minY + 1) {
+            scroller._delegateToChain(event);
+            return;
+        }
+        if (Math.abs(event.angleDelta.x) > Math.abs(event.angleDelta.y)) {
+            event.accepted = false;
+            return;
+        }
+
+        // Precision touchpad sends per-pixel deltas: track 1:1 with zero artificial lag
+        if (event.pixelDelta && Math.abs(event.pixelDelta.y) > 0) {
+            if (scrollFrame.running) scrollFrame.stop();
+            var pxNext = Math.max(minY, Math.min(maxY, flick.contentY - event.pixelDelta.y));
+            if (Math.abs(pxNext - flick.contentY) < 0.5) {
+                scroller._delegateToChain(event);
+                return;
+            }
+            flick.contentY = pxNext;
+            scroller._targetY = pxNext;
+            scrollCooldown.restart();
+            event.accepted = true;
+            return;
+        }
+
+        var dy = event.angleDelta.y;
+        if (dy === 0) {
+            event.accepted = false;
+            return;
+        }
+
+        var scaledStep = Math.max(scroller.wheelStepPx, Math.round(flick.height * 0.21));
+        var step = (-dy / 120.0) * scaledStep;
+        var baseY = scrollFrame.running ? scroller._targetY : flick.contentY;
+        var nextTarget = Math.max(minY, Math.min(maxY, baseY + step));
+
+        // Let outer SmoothScrollBehavior take over smoothly only when pinned at bound in that direction
+        if (Math.abs(nextTarget - flick.contentY) < 0.5 && !scrollFrame.running) {
+            scroller._delegateToChain(event);
+            return;
+        }
+
+        scroller._targetY = nextTarget;
+        if (!scrollFrame.running) {
+            scrollFrame.start();
+        }
+        scrollCooldown.restart();
+        event.accepted = true;
+    }
+
     WheelHandler {
         id: wheelHandler
+        parent: scroller.target ? scroller.target : scroller
         enabled: scroller.enabled && scroller.target !== null
         acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
         orientation: Qt.Vertical
 
         onWheel: function(event) {
-            var flick = scroller.target;
-            if (!flick || flick.contentHeight <= flick.height + 1) {
-                event.accepted = false;
-                return;
-            }
-            if (Math.abs(event.angleDelta.x) > Math.abs(event.angleDelta.y)) {
-                event.accepted = false;
-                return;
-            }
-
-            var minY = flick.originY;
-            var maxY = Math.max(minY, minY + flick.contentHeight - flick.height);
-
-            // Precision touchpad sends per-pixel deltas: track 1:1 with zero artificial lag
-            if (event.pixelDelta && Math.abs(event.pixelDelta.y) > 0) {
-                if (scrollFrame.running) scrollFrame.stop();
-                var pxNext = Math.max(minY, Math.min(maxY, flick.contentY - event.pixelDelta.y));
-                flick.contentY = pxNext;
-                scroller._targetY = pxNext;
-                scrollCooldown.restart();
-                event.accepted = true;
-                return;
-            }
-
-            var dy = event.angleDelta.y;
-            if (dy === 0) {
-                event.accepted = false;
-                return;
-            }
-
-            var scaledStep = Math.max(scroller.wheelStepPx, Math.round(flick.height * 0.21));
-            var step = (-dy / 120.0) * scaledStep;
-            var baseY = scrollFrame.running ? scroller._targetY : flick.contentY;
-            var nextTarget = Math.max(minY, Math.min(maxY, baseY + step));
-
-            // Let outer handler take over only if already pinned at bound in that scroll direction
-            if (Math.abs(nextTarget - flick.contentY) < 0.5 && !scrollFrame.running) {
-                event.accepted = false;
-                return;
-            }
-
-            scroller._targetY = nextTarget;
-            if (!scrollFrame.running) {
-                scrollFrame.start();
-            }
-            scrollCooldown.restart();
-            event.accepted = true;
+            scroller.handleWheelEvent(event);
         }
     }
 

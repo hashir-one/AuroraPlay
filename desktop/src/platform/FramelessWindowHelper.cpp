@@ -1,29 +1,149 @@
 #include "platform/FramelessWindowHelper.hpp"
 
 #include <QCoreApplication>
+#include <QDir>
 #include <QQuickWindow>
 
 #ifdef Q_OS_WIN
 #include <windows.h>
 #include <windowsx.h>
 #include <dwmapi.h>
+
+namespace {
+constexpr int kAppIconResId = 101;
+
+DWORD queryWindowsBuildNumber() {
+    using RtlGetVersionFn = LONG(WINAPI*)(OSVERSIONINFOW*);
+    HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+    if (!ntdll) return 0;
+    auto fn = reinterpret_cast<RtlGetVersionFn>(GetProcAddress(ntdll, "RtlGetVersion"));
+    if (!fn) return 0;
+    OSVERSIONINFOW vi{};
+    vi.dwOSVersionInfoSize = sizeof(vi);
+    if (fn(&vi) != 0) return 0;
+    return vi.dwBuildNumber;
+}
+
+bool writeUserGpuPreference(const QString& exePath, int gpuPref) {
+    if (exePath.isEmpty()) return false;
+    const QString nativeExe = QDir::toNativeSeparators(exePath);
+    const QString val = QStringLiteral("GpuPreference=%1;").arg(gpuPref);
+    HKEY hKey = nullptr;
+    const LONG rc = RegCreateKeyExW(
+        HKEY_CURRENT_USER,
+        L"Software\\Microsoft\\DirectX\\UserGpuPreferences",
+        0, nullptr, 0, KEY_SET_VALUE, nullptr, &hKey, nullptr);
+    if (rc != ERROR_SUCCESS || !hKey) return false;
+    const std::wstring nameW = nativeExe.toStdWString();
+    const std::wstring valW = val.toStdWString();
+    const DWORD bytes = static_cast<DWORD>((valW.size() + 1) * sizeof(wchar_t));
+    const LONG setRc = RegSetValueExW(
+        hKey, nameW.c_str(), 0, REG_SZ,
+        reinterpret_cast<const BYTE*>(valW.c_str()), bytes);
+    RegCloseKey(hKey);
+    return setRc == ERROR_SUCCESS;
+}
+} // namespace
 #endif
 
+QString FramelessWindowHelper::applyPowerGpuPreference(const QString& exePath) {
+#ifdef Q_OS_WIN
+    SYSTEM_POWER_STATUS sps{};
+    if (!GetSystemPowerStatus(&sps)) {
+        return QStringLiteral("System Default");
+    }
+    if (sps.ACLineStatus == 1) {
+        writeUserGpuPreference(exePath, 2); // High Performance (Dedicated GPU)
+        return QStringLiteral("AC Charger \u2192 Dedicated GPU");
+    }
+    if (sps.ACLineStatus == 0) {
+        writeUserGpuPreference(exePath, 1); // Power Saving (Integrated GPU)
+        return QStringLiteral("Battery \u2192 Integrated GPU");
+    }
+    return QStringLiteral("System Default");
+#else
+    Q_UNUSED(exePath);
+    return QStringLiteral("System Default");
+#endif
+}
+
 FramelessWindowHelper::FramelessWindowHelper(QObject* parent) : QObject(parent) {
-    QCoreApplication::instance()->installNativeEventFilter(this);
+#ifdef Q_OS_WIN
+    const DWORD build = queryWindowsBuildNumber();
+    m_nativeRoundedCorners = (build >= 22000);
+    m_windowCornerRadius = m_nativeRoundedCorners ? 8 : 12;
+    SYSTEM_POWER_STATUS sps{};
+    if (GetSystemPowerStatus(&sps)) {
+        m_lastAcLineStatus = sps.ACLineStatus;
+        if (sps.ACLineStatus == 1) m_powerGpuMode = QStringLiteral("AC Charger \u2192 Dedicated GPU");
+        else if (sps.ACLineStatus == 0) m_powerGpuMode = QStringLiteral("Battery \u2192 Integrated GPU");
+        else m_powerGpuMode = QStringLiteral("System Default");
+    }
+#endif
+    if (auto* app = QCoreApplication::instance()) {
+        app->installNativeEventFilter(this);
+    }
 }
 
 FramelessWindowHelper::~FramelessWindowHelper() {
     if (QCoreApplication::instance()) {
         QCoreApplication::instance()->removeNativeEventFilter(this);
     }
+#ifdef Q_OS_WIN
+    if (m_smallIcon) { DestroyIcon(reinterpret_cast<HICON>(m_smallIcon)); m_smallIcon = nullptr; }
+    if (m_bigIcon) { DestroyIcon(reinterpret_cast<HICON>(m_bigIcon)); m_bigIcon = nullptr; }
+#endif
+}
+
+void FramelessWindowHelper::setGpuRenderer(const QString& renderer) {
+    const QString trimmed = renderer.trimmed();
+    if (m_gpuRenderer != trimmed) {
+        m_gpuRenderer = trimmed;
+        emit gpuInfoChanged();
+    }
+}
+
+void FramelessWindowHelper::applyWindowIcons() {
+#ifdef Q_OS_WIN
+    if (!m_window || !m_window->handle()) return;
+    HWND hwnd = reinterpret_cast<HWND>(m_window->winId());
+    if (!hwnd) return;
+    HINSTANCE hInst = GetModuleHandleW(nullptr);
+    const int smCx = GetSystemMetrics(SM_CXSMICON);
+    const int smCy = GetSystemMetrics(SM_CYSMICON);
+    const int bigCx = GetSystemMetrics(SM_CXICON);
+    const int bigCy = GetSystemMetrics(SM_CYICON);
+
+    if (HICON hSmall = reinterpret_cast<HICON>(
+            LoadImageW(hInst, MAKEINTRESOURCEW(kAppIconResId), IMAGE_ICON, smCx, smCy, LR_DEFAULTCOLOR))) {
+        if (m_smallIcon) DestroyIcon(reinterpret_cast<HICON>(m_smallIcon));
+        m_smallIcon = hSmall;
+        SendMessageW(hwnd, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(hSmall));
+    }
+    if (HICON hBig = reinterpret_cast<HICON>(
+            LoadImageW(hInst, MAKEINTRESOURCEW(kAppIconResId), IMAGE_ICON, bigCx, bigCy, LR_DEFAULTCOLOR))) {
+        if (m_bigIcon) DestroyIcon(reinterpret_cast<HICON>(m_bigIcon));
+        m_bigIcon = hBig;
+        SendMessageW(hwnd, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(hBig));
+    }
+#endif
 }
 
 void FramelessWindowHelper::attach(QWindow* window) {
+    if (m_window && m_window != window) {
+        QObject::disconnect(m_window, nullptr, this, nullptr);
+    }
     m_window = window;
+    m_lastRgnW = -1;
+    m_lastRgnH = -1;
+    m_lastRgnDiam = -1;
+    m_lastRgnCleared = false;
     if (!window) {
         return;
     }
+    QObject::connect(window, &QWindow::windowStateChanged, this, [this](Qt::WindowState) {
+        updateWindowCornerRegion();
+    }, Qt::UniqueConnection);
 #ifdef Q_OS_WIN
     HWND hwnd = reinterpret_cast<HWND>(window->winId());
     if (!hwnd) {
@@ -38,12 +158,61 @@ void FramelessWindowHelper::attach(QWindow* window) {
     MARGINS margins = {1, 1, 1, 1};
     DwmExtendFrameIntoClientArea(hwnd, &margins);
 
-    // DWMWA_WINDOW_CORNER_PREFERENCE = 33, DWMWCP_ROUND = 2 (Windows 11)
-    const DWORD cornerPref = 2;
-    DwmSetWindowAttribute(hwnd, 33, &cornerPref, sizeof(cornerPref));
+    if (m_nativeRoundedCorners) {
+        // DWMWA_WINDOW_CORNER_PREFERENCE = 33, DWMWCP_ROUND = 2 (Windows 11)
+        const DWORD cornerPref = 2;
+        DwmSetWindowAttribute(hwnd, 33, &cornerPref, sizeof(cornerPref));
+    }
 
     SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
                  SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    applyWindowIcons();
+    updateWindowCornerRegion();
+#endif
+}
+
+void FramelessWindowHelper::updateWindowCornerRegion() {
+#ifdef Q_OS_WIN
+    if (!m_window || !m_window->handle()) return;
+    HWND hwnd = reinterpret_cast<HWND>(m_window->winId());
+    if (!hwnd) return;
+    if (m_nativeRoundedCorners) {
+        if (!m_lastRgnCleared) {
+            SetWindowRgn(hwnd, nullptr, TRUE);
+            m_lastRgnCleared = true;
+            m_lastRgnW = m_lastRgnH = m_lastRgnDiam = -1;
+        }
+        return;
+    }
+    if (IsZoomed(hwnd) || IsIconic(hwnd) || (m_window->windowState() & Qt::WindowFullScreen)) {
+        if (!m_lastRgnCleared) {
+            SetWindowRgn(hwnd, nullptr, TRUE);
+            m_lastRgnCleared = true;
+            m_lastRgnW = m_lastRgnH = m_lastRgnDiam = -1;
+        }
+        return;
+    }
+    RECT wr{};
+    if (!GetWindowRect(hwnd, &wr)) return;
+    const int w = wr.right - wr.left;
+    const int h = wr.bottom - wr.top;
+    if (w <= 0 || h <= 0) return;
+    const qreal dpr = m_window->devicePixelRatio();
+    const int diam = qMax(2, qRound(m_windowCornerRadius * dpr) * 2);
+    if (!m_lastRgnCleared && w == m_lastRgnW && h == m_lastRgnH && diam == m_lastRgnDiam) {
+        return;
+    }
+    HRGN rgn = CreateRoundRectRgn(0, 0, w + 1, h + 1, diam, diam);
+    if (rgn) {
+        if (SetWindowRgn(hwnd, rgn, TRUE) != 0) {
+            m_lastRgnW = w;
+            m_lastRgnH = h;
+            m_lastRgnDiam = diam;
+            m_lastRgnCleared = false;
+        } else {
+            DeleteObject(rgn);
+        }
+    }
 #endif
 }
 
@@ -124,7 +293,9 @@ bool FramelessWindowHelper::nativeEventFilter(const QByteArray& eventType, void*
         return false;
     }
     MSG* msg = static_cast<MSG*>(message);
-    if (msg->message != WM_NCCALCSIZE && msg->message != WM_NCHITTEST) {
+    if (msg->message != WM_NCCALCSIZE && msg->message != WM_NCHITTEST &&
+        msg->message != WM_SIZE && msg->message != WM_DPICHANGED &&
+        msg->message != WM_POWERBROADCAST) {
         return false;
     }
     HWND hwnd = reinterpret_cast<HWND>(m_window->winId());
@@ -133,6 +304,25 @@ bool FramelessWindowHelper::nativeEventFilter(const QByteArray& eventType, void*
     }
 
     switch (msg->message) {
+    case WM_POWERBROADCAST:
+        if (msg->wParam == PBT_APMPOWERSTATUSCHANGE) {
+            SYSTEM_POWER_STATUS sps{};
+            if (GetSystemPowerStatus(&sps) && sps.ACLineStatus != m_lastAcLineStatus) {
+                m_lastAcLineStatus = sps.ACLineStatus;
+                m_powerGpuMode = applyPowerGpuPreference(QCoreApplication::applicationFilePath());
+                emit gpuInfoChanged();
+                if (sps.ACLineStatus == 1) {
+                    emit powerGpuModeChanged(QStringLiteral("On AC Charger \u2014 restart AuroraPlay to use Dedicated GPU"));
+                } else if (sps.ACLineStatus == 0) {
+                    emit powerGpuModeChanged(QStringLiteral("On Battery \u2014 restart AuroraPlay to use Integrated GPU"));
+                }
+            }
+        }
+        return false;
+    case WM_SIZE:
+    case WM_DPICHANGED:
+        updateWindowCornerRegion();
+        return false;
     case WM_NCCALCSIZE: {
         if (msg->wParam == TRUE) {
             if ((m_window->windowState() & Qt::WindowFullScreen) || IsIconic(hwnd)) {

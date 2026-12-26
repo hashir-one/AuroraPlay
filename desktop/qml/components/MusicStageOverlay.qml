@@ -19,6 +19,12 @@ Item {
     property bool saveQueueFormOpen: false
     property bool showRemainingTime: false
 
+    onVisibleChanged: {
+        if (!visible && stagePlaylistPopup.opened) {
+            stagePlaylistPopup.close();
+        }
+    }
+
     function toggleDrawer(tabIdx) {
         if (activeTab === tabIdx) {
             activeTab = -1;
@@ -146,86 +152,22 @@ Item {
                 }
             }
 
-            // Right Status Pills (Explicit RowLayout bounds — zero overflow/collision)
-            RowLayout {
-                Layout.alignment: Qt.AlignVCenter
-                spacing: 8
-
-                Rectangle {
-                    id: stageCtxPill
-                    readonly property real maxPillW: Math.max(120, stage.width * 0.22)
-                    implicitWidth: Math.min(maxPillW, stagePillTxt.implicitWidth + 22)
-                    implicitHeight: 26
-                    Layout.preferredWidth: implicitWidth
-                    Layout.maximumWidth: maxPillW
-                    Layout.preferredHeight: 26
-                    radius: 13
-                    clip: true
-                    color: Qt.rgba(0.83, 0.69, 0.22, Theme.dark ? 0.16 : 0.13)
-                    border.width: 1
-                    border.color: Theme.borderGold
-                    Text {
-                        id: stagePillTxt
-                        anchors.left: parent.left
-                        anchors.right: parent.right
-                        anchors.leftMargin: 11
-                        anchors.rightMargin: 11
-                        anchors.verticalCenter: parent.verticalCenter
-                        horizontalAlignment: Text.AlignHCenter
-                        elide: Text.ElideRight
-                        text: stage.isOffline ? "OFFLINE FLAC/AAC" : (controller && controller.preferProxy ? "GO PROXY TUNNEL" : (controller ? controller.bitrate.toUpperCase() : "320KBPS"))
-                        font.family: Theme.fontMono
-                        font.pixelSize: 10
-                        font.weight: Font.Bold
-                        font.letterSpacing: 0.6
-                        color: Theme.goldBright
-                    }
-                }
-
-                Rectangle {
-                    id: stageEqPill
-                    visible: !!(controller && controller.eqEnabled)
-                    readonly property real maxEqW: Math.max(130, stage.width * 0.24)
-                    implicitWidth: Math.min(maxEqW, eqActiveTxt.implicitWidth + 22)
-                    implicitHeight: 26
-                    Layout.preferredWidth: implicitWidth
-                    Layout.maximumWidth: maxEqW
-                    Layout.preferredHeight: 26
-                    radius: 13
-                    clip: true
-                    color: (controller && controller.deepBassActive)
-                           ? Qt.rgba(0.83, 0.69, 0.22, Theme.dark ? 0.25 : 0.22)
-                           : Theme.okBg
-                    border.width: 1
-                    border.color: (controller && controller.deepBassActive) ? Theme.goldBright : Theme.okGreen
-                    Text {
-                        id: eqActiveTxt
-                        anchors.left: parent.left
-                        anchors.right: parent.right
-                        anchors.leftMargin: 11
-                        anchors.rightMargin: 11
-                        anchors.verticalCenter: parent.verticalCenter
-                        horizontalAlignment: Text.AlignHCenter
-                        elide: Text.ElideRight
-                        text: (controller && controller.deepBassActive) ? "AURORA DEEP BASS" : ("EQ: " + (controller ? controller.eqPreset : ""))
-                        font.family: Theme.fontMono
-                        font.pixelSize: 10
-                        font.weight: Font.Bold
-                        color: (controller && controller.deepBassActive) ? Theme.goldBright : Theme.okGreen
-                    }
-                    MouseArea {
-                        anchors.fill: parent
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: controller.toggleDeepBass()
-                    }
-                    ToolTip.visible: eqActivePillHover.containsMouse
-                    ToolTip.text: "Toggle Aurora Deep Bass Mode (B)"
-                    MouseArea {
-                        id: eqActivePillHover
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        acceptedButtons: Qt.NoButton
-                    }
+            // Single quiet monospace quality pill (detailed routing & EQ live inside EQ & Audio tab)
+            Rectangle {
+                implicitWidth: stagePillTxt.implicitWidth + 18
+                implicitHeight: 24
+                Layout.preferredWidth: implicitWidth
+                Layout.preferredHeight: 24
+                radius: 12
+                color: Theme.surfaceTonal
+                Text {
+                    id: stagePillTxt
+                    anchors.centerIn: parent
+                    text: stage.isOffline ? "OFFLINE" : (controller ? controller.bitrate.toUpperCase().replace("KBPS", "K") : "320K")
+                    font.family: Theme.fontMono
+                    font.pixelSize: 10
+                    font.weight: Font.Bold
+                    color: Theme.muted
                 }
             }
         }
@@ -246,7 +188,8 @@ Item {
                 ColumnLayout {
                     id: heroCol
                     anchors.centerIn: parent
-                    width: stage.drawerOpen ? Math.max(300, parent.width - 8) : Math.min(820, parent.width - 32)
+                    readonly property real innerHeroW: stage.drawerOpen ? Math.max(300, heroContainer.width - 8) : Math.min(820, Math.max(300, heroContainer.width - 32))
+                    width: innerHeroW
                     spacing: stage.drawerOpen ? 11 : 13
 
                     // Hero Album Art Showcase with Warm Ambient Aura
@@ -254,7 +197,7 @@ Item {
                         Layout.alignment: Qt.AlignHCenter
                         readonly property real artSize: Math.min(
                             stage.drawerOpen ? 238 : 300,
-                            heroCol.width - 16,
+                            Math.max(120, heroCol.innerHeroW - 16),
                             Math.max(144, stage.height * (stage.drawerOpen ? 0.28 : 0.33))
                         )
                         Layout.preferredWidth: artSize
@@ -351,18 +294,14 @@ Item {
                         }
                     }
 
-                    // Live 36-Bar Web-Matched Real FFT Spectrum Visualizer
-                    GlassPanel {
+                    // Borderless 36-Bar Live FFT Spectrum Visualizer
+                    Item {
                         Layout.alignment: Qt.AlignHCenter
-                        Layout.preferredWidth: Math.min(stage.drawerOpen ? 340 : 440, heroCol.width - 8)
-                        Layout.preferredHeight: stage.drawerOpen ? 64 : 84
-                        panelRadius: 16
-                        lightweight: true
-                        accentRim: !!(controller && (controller.eqEnabled || controller.deepBassActive))
+                        Layout.preferredWidth: Math.min(stage.drawerOpen ? 340 : 460, heroCol.innerHeroW - 8)
+                        Layout.preferredHeight: stage.drawerOpen ? 58 : 76
 
                         EqSpectrumVisualizer {
                             anchors.fill: parent
-                            anchors.margins: 10
                             barCount: 36
                             levels: controller ? controller.spectrumBars36 : []
                             eqEnabled: !!(controller && controller.eqEnabled)
@@ -823,245 +762,132 @@ Item {
                         }
                     }
 
-                    // Frosted Utility & On-Demand Panel Dock
-                    GlassPanel {
+                    // Calm Borderless Utility & Drawer Icon Strip
+                    RowLayout {
                         Layout.alignment: Qt.AlignHCenter
-                        Layout.fillWidth: true
-                        Layout.maximumWidth: stage.drawerOpen ? heroCol.width : 800
-                        Layout.preferredHeight: utilFlow.implicitHeight + 16
-                        panelRadius: 18
-                        lightweight: true
-                        strong: true
+                        spacing: 12
 
-                        Flow {
-                            id: utilFlow
-                            x: 10
-                            y: 8
-                            width: Math.max(0, parent.width - 20)
-                            spacing: 6
-
-                            GoldButton {
-                                text: stage.isOffline ? "Offline" : (stage.isDownloading ? "Saving..." : "Offline")
-                                iconName: stage.isOffline ? "check" : "download"
-                                variant: stage.isOffline ? "gold" : "glass"
-                                compact: true
-                                onClicked: {
-                                    if (stage.isOffline) controller.removeOfflineSong(stage.songId);
-                                    else controller.downloadSongOffline(track);
-                                }
+                        GoldButton {
+                            iconName: stage.isOffline ? "check" : "download"
+                            iconOnly: true
+                            variant: "ghost"
+                            selected: stage.isOffline
+                            compact: true
+                            onClicked: {
+                                if (stage.isOffline) controller.removeOfflineSong(stage.songId);
+                                else controller.downloadSongOffline(track);
                             }
+                        }
 
-                            GoldButton {
-                                text: "Radio"
-                                iconName: "radio"
-                                variant: "glass"
-                                compact: true
-                                onClicked: controller.startRadioFromSong(track)
-                            }
+                        GoldButton {
+                            iconName: "radio"
+                            iconOnly: true
+                            variant: "ghost"
+                            compact: true
+                            onClicked: controller.startRadioFromSong(track)
+                        }
 
-                            GoldButton {
-                                text: "Deep Bass"
-                                iconName: "waveform"
-                                variant: (controller && controller.deepBassActive) ? "gold" : "glass"
-                                compact: true
-                                onClicked: controller.toggleDeepBass()
-                            }
+                        GoldButton {
+                            iconName: "waveform"
+                            iconOnly: true
+                            variant: "ghost"
+                            selected: !!(controller && controller.deepBassActive)
+                            compact: true
+                            onClicked: controller.toggleDeepBass()
+                        }
 
-                            GoldButton {
-                                text: "Handoff"
-                                iconName: "device"
-                                variant: "glass"
-                                compact: true
-                                onClicked: App.sendMusicHandoff()
-                            }
+                        GoldButton {
+                            iconName: "device"
+                            iconOnly: true
+                            variant: "ghost"
+                            compact: true
+                            onClicked: App.sendMusicHandoff()
+                        }
 
-                            // Inline Volume Group
-                            Rectangle {
-                                height: 34
-                                width: volCluster.implicitWidth + 16
-                                radius: 11
-                                color: Theme.glass
-                                border.width: 1
-                                border.color: Theme.borderSoft
+                        Rectangle {
+                            visible: !stage.drawerOpen
+                            width: 1
+                            height: 18
+                            color: Theme.dividerSubtle
+                        }
 
-                                Row {
-                                    id: volCluster
-                                    anchors.centerIn: parent
-                                    spacing: 6
+                        GoldButton {
+                            visible: !stage.drawerOpen
+                            text: "Lyrics"
+                            variant: "tab"
+                            onClicked: stage.toggleDrawer(0)
+                        }
 
-                                    Item {
-                                        width: 18
-                                        height: 18
-                                        anchors.verticalCenter: parent.verticalCenter
-                                        AuroraIcon {
-                                            anchors.centerIn: parent
-                                            name: (controller && (controller.muted || controller.volume <= 0.1)) ? "volume_mute" : "volume"
-                                            iconSize: 14
-                                            color: volMuteHover.containsMouse ? Theme.goldBright : Theme.textSub
-                                        }
-                                        MouseArea {
-                                            id: volMuteHover
-                                            anchors.fill: parent
-                                            hoverEnabled: true
-                                            cursorShape: Qt.PointingHandCursor
-                                            onClicked: if (controller) controller.toggleMute()
-                                        }
-                                    }
+                        GoldButton {
+                            visible: !stage.drawerOpen
+                            text: "Queue (" + (controller ? controller.queue.length : 0) + ")"
+                            variant: "tab"
+                            onClicked: stage.toggleDrawer(1)
+                        }
 
-                                    Item {
-                                        id: stageVolTrack
-                                        width: stage.drawerOpen ? 52 : 64
-                                        height: 18
-                                        anchors.verticalCenter: parent.verticalCenter
-                                        readonly property real vr: controller ? Math.max(0.0, Math.min(1.0, controller.volume / 150.0)) : 0.6
-                                        Rectangle {
-                                            anchors.verticalCenter: parent.verticalCenter
-                                            anchors.left: parent.left
-                                            anchors.right: parent.right
-                                            height: 4
-                                            radius: 2
-                                            color: Theme.borderSoft
-                                            Rectangle {
-                                                width: parent.width * stageVolTrack.vr
-                                                height: parent.height
-                                                radius: 2
-                                                color: Theme.gold
-                                            }
-                                        }
-                                        MouseArea {
-                                            anchors.fill: parent
-                                            cursorShape: Qt.PointingHandCursor
-                                            onPositionChanged: function(m) {
-                                                if (pressed && controller && stageVolTrack.width > 0) {
-                                                    controller.volume = Math.max(0.0, Math.min(150.0, (m.x / stageVolTrack.width) * 150.0));
-                                                }
-                                            }
-                                            onPressed: function(m) {
-                                                if (controller && stageVolTrack.width > 0) {
-                                                    controller.volume = Math.max(0.0, Math.min(150.0, (m.x / stageVolTrack.width) * 150.0));
-                                                }
-                                            }
-                                        }
-                                    }
-
-                                    Text {
-                                        anchors.verticalCenter: parent.verticalCenter
-                                        text: Math.round(controller ? controller.volume : 100) + "%"
-                                        font.family: Theme.fontMono
-                                        font.pixelSize: 10
-                                        color: Theme.muted
-                                    }
-                                }
-                            }
-
-                            // Hairline Divider when Drawer Toggles Sit Inline (anchor-free wrapper for Flow compatibility)
-                            Item {
-                                visible: !stage.drawerOpen
-                                width: 9
-                                height: 34
-
-                                Rectangle {
-                                    anchors.centerIn: parent
-                                    width: 1
-                                    height: 20
-                                    color: Theme.borderSoft
-                                }
-                            }
-
-                            // On-Demand Right Drawer Triggers (hidden when Drawer Header Tabs are already visible on the right)
-                            GoldButton {
-                                visible: !stage.drawerOpen
-                                text: "Lyrics"
-                                iconName: "lyrics"
-                                variant: "glass"
-                                compact: true
-                                onClicked: stage.toggleDrawer(0)
-                            }
-
-                            GoldButton {
-                                visible: !stage.drawerOpen
-                                text: "Queue (" + (controller ? controller.queue.length : 0) + ")"
-                                iconName: "queue"
-                                variant: "glass"
-                                compact: true
-                                onClicked: stage.toggleDrawer(1)
-                            }
-
-                            GoldButton {
-                                visible: !stage.drawerOpen
-                                text: "EQ & FX"
-                                iconName: "sliders"
-                                variant: "glass"
-                                compact: true
-                                onClicked: stage.toggleDrawer(2)
-                            }
+                        GoldButton {
+                            visible: !stage.drawerOpen
+                            text: "EQ & Audio"
+                            variant: "tab"
+                            onClicked: stage.toggleDrawer(2)
                         }
                     }
                 }
             }
 
-            // Right On-Demand Slide-Out Drawer (Hidden unless Lyrics, Queue, or EQ & FX clicked)
+            // Right On-Demand Slide-Out Drawer (tonal surface + single-row underline tabs)
             GlassPanel {
                 visible: stage.drawerOpen
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                panelRadius: 24
-                strong: true
-                accentRim: true
+                panelRadius: 20
+                elevation: "tonal"
 
                 ColumnLayout {
                     anchors.fill: parent
                     anchors.margins: 20
                     spacing: 14
 
-                    // Segmented Tab Row + Close Drawer Button
-                    RowLayout {
+                    // Single-row underline tab bar + close icon
+                    Item {
                         Layout.fillWidth: true
-                        spacing: 8
+                        Layout.preferredHeight: 38
 
-                        Repeater {
-                            model: [
-                                { idx: 0, label: "Synced Lyrics", icon: "lyrics" },
-                                { idx: 1, label: "Up Next Queue (" + (controller ? controller.queue.length : 0) + ")", icon: "queue" },
-                                { idx: 2, label: "10-Band EQ & Audio", icon: "sliders" }
-                            ]
-                            delegate: GoldButton {
-                                text: modelData.label
-                                iconName: modelData.icon
-                                variant: stage.activeTab === modelData.idx ? "gold" : "glass"
+                        RowLayout {
+                            anchors.fill: parent
+                            spacing: 18
+
+                            Repeater {
+                                model: [
+                                    { idx: 0, label: "Lyrics" },
+                                    { idx: 1, label: "Queue (" + (controller ? controller.queue.length : 0) + ")" },
+                                    { idx: 2, label: "EQ & Audio" }
+                                ]
+                                delegate: GoldButton {
+                                    text: modelData.label
+                                    variant: "tab"
+                                    selected: stage.activeTab === modelData.idx
+                                    onClicked: stage.activeTab = modelData.idx
+                                }
+                            }
+
+                            Item { Layout.fillWidth: true }
+
+                            GoldButton {
+                                iconName: "close"
+                                iconOnly: true
+                                variant: "ghost"
                                 compact: true
-                                onClicked: stage.activeTab = modelData.idx
+                                onClicked: stage.activeTab = -1
                             }
                         }
 
-                        Item { Layout.fillWidth: true }
-
                         Rectangle {
-                            implicitWidth: 32
-                            implicitHeight: 32
-                            Layout.preferredWidth: 32
-                            Layout.preferredHeight: 32
-                            radius: 16
-                            color: closeDrawerHover.containsMouse ? Theme.glassHover : Theme.glass
-                            border.width: 1
-                            border.color: closeDrawerHover.containsMouse ? Theme.borderGold : Theme.borderSoft
-
-                            AuroraIcon {
-                                anchors.centerIn: parent
-                                name: "close"
-                                iconSize: 13
-                                color: closeDrawerHover.containsMouse ? Theme.goldBright : Theme.textSub
-                            }
-
-                            MouseArea {
-                                id: closeDrawerHover
-                                anchors.fill: parent
-                                hoverEnabled: true
-                                cursorShape: Qt.PointingHandCursor
-                                onClicked: stage.activeTab = -1
-                            }
-                            ToolTip.visible: closeDrawerHover.containsMouse
-                            ToolTip.text: "Hide panel (Esc)"
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.bottom: parent.bottom
+                            height: 1
+                            color: Theme.dividerSubtle
                         }
                     }
 
@@ -1619,8 +1445,10 @@ Item {
                                         Layout.preferredHeight: 92
                                         panelRadius: 14
                                         lightweight: true
-                                        ColumnLayout {
-                                            anchors.fill: parent
+                                        Column {
+                                            anchors.left: parent.left
+                                            anchors.right: parent.right
+                                            anchors.top: parent.top
                                             anchors.margins: 12
                                             spacing: 8
                                             Text {
@@ -1631,7 +1459,7 @@ Item {
                                                 color: Theme.textSub
                                             }
                                             Flow {
-                                                Layout.fillWidth: true
+                                                width: parent.width
                                                 spacing: 6
                                                 Repeater {
                                                     model: ["320kbps", "160kbps", "96kbps"]
@@ -1651,8 +1479,10 @@ Item {
                                         Layout.preferredHeight: 92
                                         panelRadius: 14
                                         lightweight: true
-                                        ColumnLayout {
-                                            anchors.fill: parent
+                                        Column {
+                                            anchors.left: parent.left
+                                            anchors.right: parent.right
+                                            anchors.top: parent.top
                                             anchors.margins: 12
                                             spacing: 8
                                             Text {
@@ -1663,7 +1493,7 @@ Item {
                                                 color: Theme.textSub
                                             }
                                             Flow {
-                                                Layout.fillWidth: true
+                                                width: parent.width
                                                 spacing: 6
                                                 Repeater {
                                                     model: [0.75, 1.0, 1.25, 1.5]
@@ -1683,8 +1513,10 @@ Item {
                                         Layout.preferredHeight: 112
                                         panelRadius: 14
                                         lightweight: true
-                                        ColumnLayout {
-                                            anchors.fill: parent
+                                        Column {
+                                            anchors.left: parent.left
+                                            anchors.right: parent.right
+                                            anchors.top: parent.top
                                             anchors.margins: 12
                                             spacing: 8
                                             Text {
@@ -1695,7 +1527,7 @@ Item {
                                                 color: Theme.textSub
                                             }
                                             Flow {
-                                                Layout.fillWidth: true
+                                                width: parent.width
                                                 spacing: 6
                                                 Repeater {
                                                     model: [
@@ -1723,8 +1555,10 @@ Item {
                                         Layout.preferredHeight: 112
                                         panelRadius: 14
                                         lightweight: true
-                                        ColumnLayout {
-                                            anchors.fill: parent
+                                        Column {
+                                            anchors.left: parent.left
+                                            anchors.right: parent.right
+                                            anchors.top: parent.top
                                             anchors.margins: 12
                                             spacing: 8
                                             Text {
@@ -1735,7 +1569,7 @@ Item {
                                                 color: Theme.textSub
                                             }
                                             GoldButton {
-                                                Layout.fillWidth: true
+                                                width: parent.width
                                                 text: (controller && controller.preferProxy) ? "Go Range Proxy Primary" : "Direct CDN + Auto-Proxy"
                                                 variant: (controller && controller.preferProxy) ? "gold" : "glass"
                                                 compact: true

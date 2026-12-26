@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QAbstractListModel>
 #include <QMutex>
 #include <QThread>
 #include <QTimer>
@@ -10,10 +11,12 @@
 class AppConfigStore;
 class LocalFailoverProxy;
 class DownloadWorker;
+class DownloadTaskListModel;
 
 class DownloadManager : public QObject {
     Q_OBJECT
     Q_PROPERTY(QVariantList items READ items NOTIFY itemsChanged)
+    Q_PROPERTY(QAbstractListModel* tasksModel READ tasksModel CONSTANT)
     Q_PROPERTY(int activeCount READ activeCount NOTIFY itemsChanged)
     Q_PROPERTY(int completedCount READ completedCount NOTIFY itemsChanged)
     Q_PROPERTY(double offlineBytes READ offlineBytes NOTIFY itemsChanged)
@@ -23,6 +26,7 @@ public:
     ~DownloadManager() override;
 
     QVariantList items() const;
+    QAbstractListModel* tasksModel() const;
     int activeCount() const;
     int completedCount() const;
     double offlineBytes() const;
@@ -50,6 +54,8 @@ signals:
     void downloadCompleted(const QString& id, const QString& localPath);
 
 private:
+    friend class DownloadTaskListModel;
+
     struct DownloadTask {
         QString id;
         qint64 titleId = 0;
@@ -70,7 +76,7 @@ private:
         QList<ByteSegment> segments;
     };
 
-    void startDownload(int idx);
+    void startDownload(int idx, bool refreshMirrors = false);
     void loadState();
     void scheduleSaveState(bool immediate = false);
     void writeStateSync() const;
@@ -81,6 +87,7 @@ private:
     LocalFailoverProxy* m_proxy = nullptr;
     QThread m_workerThread;
     DownloadWorker* m_worker = nullptr;
+    DownloadTaskListModel* m_tasksModel = nullptr;
     QList<DownloadTask> m_tasks;
     struct SpeedTracker {
         qint64 lastTickBytes = 0;

@@ -53,6 +53,24 @@ QtObject {
     readonly property color dangerRed: dark ? "#F87171" : "#DC2626"
     readonly property color shadowColor: dark ? Qt.rgba(0, 0, 0, 0.62) : Qt.rgba(0.07, 0.09, 0.16, 0.09)
 
+    // Calm tonal surface tokens (avoid nested 1px bordered boxes)
+    readonly property color surfaceTonal: dark ? Qt.rgba(1.0, 1.0, 1.0, 0.048) : Qt.rgba(0.06, 0.09, 0.16, 0.042)
+    readonly property color surfaceTonalHover: dark ? Qt.rgba(1.0, 1.0, 1.0, 0.092) : Qt.rgba(0.06, 0.09, 0.16, 0.078)
+    readonly property color surfaceTonalActive: dark ? Qt.rgba(0.83, 0.69, 0.22, 0.16) : Qt.rgba(0.78, 0.59, 0.13, 0.13)
+    readonly property color dividerSubtle: dark ? Qt.rgba(1.0, 1.0, 1.0, 0.065) : Qt.rgba(0.06, 0.09, 0.16, 0.080)
+
+    // Persistent-for-session visual density preferences (toggled from Settings & Catalog)
+    property bool showAmbientMesh: false
+    property string cardDensity: "standard" // "compact" | "standard" | "cozy"
+
+    // Fixed z-index layer scale across window overlays
+    readonly property int layerBase: 0
+    readonly property int layerChrome: 20
+    readonly property int layerPopover: 65
+    readonly property int layerModal: 90
+    readonly property int layerHandoff: 95
+    readonly property int layerToast: 100
+
     readonly property string fontSans: "Segoe UI Variable, Segoe UI, Inter, sans-serif"
     readonly property string fontMono: "Cascadia Mono, Consolas, monospace"
 }

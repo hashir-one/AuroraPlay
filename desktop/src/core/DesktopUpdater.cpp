@@ -15,6 +15,26 @@ DesktopUpdater::DesktopUpdater(AppConfigStore* config, QObject* parent)
     m_nam.setTransferTimeout(60000);
 }
 
+DesktopUpdater::~DesktopUpdater() {
+    auto abortReply = [this](QPointer<QNetworkReply>& r) {
+        if (r) {
+            QNetworkReply* ptr = r.data();
+            r.clear();
+            QObject::disconnect(ptr, nullptr, this, nullptr);
+            if (ptr->isRunning()) {
+                ptr->abort();
+            }
+            ptr->deleteLater();
+        }
+    };
+    abortReply(m_checkReply);
+    abortReply(m_activeReply);
+    if (m_saveFile) {
+        m_saveFile->cancelWriting();
+        m_saveFile.reset();
+    }
+}
+
 int DesktopUpdater::compareVersions(const QString& a, const QString& b) {
     auto parseParts = [](const QString& raw) -> QList<int> {
         QString s = raw.trimmed();
@@ -83,9 +103,10 @@ void DesktopUpdater::checkForUpdates() {
     QNetworkRequest req{QUrl(base + QStringLiteral("/api/app/info"))};
     req.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("AuroraPlayDesktop/%1").arg(currentVersion()));
     QNetworkReply* reply = m_nam.get(req);
+    m_checkReply = reply;
     connect(reply, &QNetworkReply::finished, this, [this, reply]() {
         m_checking = false;
-        const QByteArray raw = reply->readAll();
+        const QByteArray raw = (reply->isOpen() && reply->isReadable()) ? reply->readAll() : QByteArray();
         const QJsonDocument doc = QJsonDocument::fromJson(raw);
         if (reply->error() == QNetworkReply::NoError && doc.isObject()) {
             applyFromAppInfo(doc.object().toVariantMap());
@@ -119,24 +140,68 @@ QString DesktopUpdater::detectInstallerKind(const QByteArray& bytes) {
 
 void DesktopUpdater::downloadAndInstall() {
     if (m_downloading || m_downloadUrl.isEmpty()) return;
+
+    m_downloadExpectedSha256 = m_expectedSha256.trimmed().toLower();
+    m_downloadVersion = m_latestVersion;
+    if (m_downloadExpectedSha256.isEmpty()) {
+        m_statusMessage = QStringLiteral("Update rejected: missing SHA-256 verification digest.");
+        emit statusChanged();
+        return;
+    }
+
     m_downloading = true;
     m_downloadProgress = 0.0;
-    m_statusMessage = QStringLiteral("Downloading AuroraPlay v%1 setup...").arg(m_latestVersion);
+    m_statusMessage = QStringLiteral("Downloading AuroraPlay v%1 setup...").arg(m_downloadVersion);
     emit statusChanged();
 
     const bool expectsMsi = m_downloadUrl.contains(QStringLiteral(".msi"), Qt::CaseInsensitive);
     const QString updDir = (m_config ? m_config->configDir() : QDir::tempPath()) + QStringLiteral("/updates");
     QDir().mkpath(updDir);
     const QString ext = expectsMsi ? QStringLiteral("msi") : QStringLiteral("exe");
-    const QString baseSetupPath = QDir(updDir).filePath(QStringLiteral("AuroraPlay-Setup-v%1.%2")
-                                                            .arg(m_latestVersion.isEmpty() ? QStringLiteral("latest") : m_latestVersion, ext));
+    const QString versionTag = m_downloadVersion.isEmpty() ? QStringLiteral("latest") : m_downloadVersion;
+    const QString baseSetupPath = QDir(updDir).filePath(QStringLiteral("AuroraPlay-Setup-v%1.%2").arg(versionTag, ext));
     QFile::remove(baseSetupPath);
+
+    if (m_saveFile) {
+        m_saveFile->cancelWriting();
+        m_saveFile.reset();
+    }
+    auto saveFile = std::make_unique<QSaveFile>(baseSetupPath);
+    if (!saveFile->open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        m_downloading = false;
+        m_statusMessage = QStringLiteral("Cannot open installer path for writing.");
+        emit statusChanged();
+        return;
+    }
+    m_saveFile = std::move(saveFile);
 
     QNetworkRequest req{QUrl(m_downloadUrl)};
     req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
     req.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("AuroraPlayDesktop/%1").arg(currentVersion()));
     QNetworkReply* reply = m_nam.get(req);
     m_activeReply = reply;
+
+    auto hasher = std::make_shared<QCryptographicHash>(QCryptographicHash::Sha256);
+    auto headerBytes = std::make_shared<QByteArray>();
+    auto writeFailed = std::make_shared<bool>(false);
+
+    auto ingestChunk = [this, hasher, headerBytes, writeFailed](const QByteArray& chunk) {
+        if (chunk.isEmpty() || *writeFailed || !m_saveFile) return;
+        if (headerBytes->size() < 8) {
+            headerBytes->append(chunk.left(8 - headerBytes->size()));
+        }
+        hasher->addData(chunk);
+        const qint64 written = m_saveFile->write(chunk);
+        if (written != chunk.size()) {
+            *writeFailed = true;
+        }
+    };
+
+    connect(reply, &QNetworkReply::readyRead, this, [reply, ingestChunk]() {
+        if (reply->isOpen() && reply->isReadable()) {
+            ingestChunk(reply->readAll());
+        }
+    });
 
     connect(reply, &QNetworkReply::downloadProgress, this, [this](qint64 rx, qint64 tot) {
         const qint64 denom = (tot > 0) ? tot : m_expectedSize;
@@ -146,55 +211,100 @@ void DesktopUpdater::downloadAndInstall() {
         }
     });
 
-    connect(reply, &QNetworkReply::finished, this, [this, reply, updDir]() {
+    connect(reply, &QNetworkReply::finished, this, [this, reply, updDir, versionTag, baseSetupPath, ext, hasher, headerBytes, writeFailed, ingestChunk]() {
         m_downloading = false;
-        if (reply->error() != QNetworkReply::NoError) {
-            m_statusMessage = QStringLiteral("Update download failed: %1").arg(reply->errorString());
-            reply->deleteLater();
+        if (m_activeReply == reply) {
+            m_activeReply.clear();
+        }
+        if (reply->isOpen() && reply->isReadable()) {
+            ingestChunk(reply->readAll());
+        }
+
+        const QNetworkReply::NetworkError netErr = reply->error();
+        const QString errStr = reply->errorString();
+        reply->deleteLater();
+
+        if (netErr != QNetworkReply::NoError || *writeFailed) {
+            if (m_saveFile) {
+                m_saveFile->cancelWriting();
+                m_saveFile.reset();
+            }
+            m_statusMessage = *writeFailed
+                ? QStringLiteral("Failed writing installer to disk.")
+                : QStringLiteral("Update download failed: %1").arg(errStr);
             emit statusChanged();
             return;
         }
-        const QByteArray data = reply->readAll();
-        reply->deleteLater();
-        const QString kind = detectInstallerKind(data);
+
+        const QString kind = detectInstallerKind(*headerBytes);
         if (kind.isEmpty()) {
+            if (m_saveFile) {
+                m_saveFile->cancelWriting();
+                m_saveFile.reset();
+            }
             m_statusMessage = QStringLiteral("Downloaded installer is not a valid Windows MSI or executable.");
             emit statusChanged();
             return;
         }
-        if (!m_expectedSha256.isEmpty()) {
-            const QString actualSha = QString::fromLatin1(QCryptographicHash::hash(data, QCryptographicHash::Sha256).toHex()).toLower();
-            if (actualSha != m_expectedSha256) {
-                m_statusMessage = QStringLiteral("Installer SHA-256 verification failed!");
-                emit statusChanged();
-                return;
+
+        const QString actualSha = QString::fromLatin1(hasher->result().toHex()).toLower();
+        if (m_downloadExpectedSha256.isEmpty() || actualSha != m_downloadExpectedSha256) {
+            if (m_saveFile) {
+                m_saveFile->cancelWriting();
+                m_saveFile.reset();
             }
-        }
-        const QString setupPath = QDir(updDir).filePath(
-            QStringLiteral("AuroraPlay-Setup-v%1.%2")
-                .arg(m_latestVersion.isEmpty() ? QStringLiteral("latest") : m_latestVersion, kind));
-        QFile::remove(setupPath);
-        QFile out(setupPath);
-        if (!out.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
-            m_statusMessage = QStringLiteral("Cannot write installer to disk.");
+            m_statusMessage = QStringLiteral("Installer SHA-256 verification failed!");
             emit statusChanged();
             return;
         }
-        out.write(data);
-        out.close();
+
+        const bool committed = m_saveFile && m_saveFile->commit();
+        m_saveFile.reset();
+        if (!committed) {
+            m_statusMessage = QStringLiteral("Cannot finalize installer on disk.");
+            emit statusChanged();
+            return;
+        }
+
+        QString setupPath = baseSetupPath;
+        if (kind != ext) {
+            setupPath = QDir(updDir).filePath(QStringLiteral("AuroraPlay-Setup-v%1.%2").arg(versionTag, kind));
+            QFile::remove(setupPath);
+            if (!QFile::rename(baseSetupPath, setupPath)) {
+                setupPath = baseSetupPath;
+            }
+        }
 
         m_downloadProgress = 1.0;
-        m_statusMessage = QStringLiteral("Launching AuroraPlay v%1 installer...").arg(m_latestVersion);
+        m_statusMessage = QStringLiteral("Launching AuroraPlay v%1 installer...").arg(m_downloadVersion);
         emit statusChanged();
 
         bool started = false;
+        const QString nativePath = QDir::toNativeSeparators(setupPath);
+#ifdef Q_OS_WIN
+        if (kind == QStringLiteral("msi")) {
+            started = QProcess::startDetached(
+                QStringLiteral("cmd.exe"),
+                {QStringLiteral("/c"), QStringLiteral("ping"), QStringLiteral("-n"), QStringLiteral("3"),
+                 QStringLiteral("127.0.0.1"), QStringLiteral(">nul"), QStringLiteral("&&"),
+                 QStringLiteral("msiexec.exe"), QStringLiteral("/i"), nativePath,
+                 QStringLiteral("/passive"), QStringLiteral("/norestart")});
+        } else {
+            started = QProcess::startDetached(
+                QStringLiteral("cmd.exe"),
+                {QStringLiteral("/c"), QStringLiteral("ping"), QStringLiteral("-n"), QStringLiteral("3"),
+                 QStringLiteral("127.0.0.1"), QStringLiteral(">nul"), QStringLiteral("&&"),
+                 nativePath, QStringLiteral("/SILENT")});
+        }
+#else
         if (kind == QStringLiteral("msi")) {
             started = QProcess::startDetached(
                 QStringLiteral("msiexec.exe"),
-                {QStringLiteral("/i"), QDir::toNativeSeparators(setupPath), QStringLiteral("/passive"), QStringLiteral("/norestart")});
+                {QStringLiteral("/i"), nativePath, QStringLiteral("/passive"), QStringLiteral("/norestart")});
         } else {
             started = QProcess::startDetached(setupPath, {QStringLiteral("/SILENT")});
         }
+#endif
         if (started) {
             emit readyToRestartForUpdate();
         } else {

@@ -83,7 +83,8 @@ public:
                                     const QString& pathAndQuery,
                                     const QJsonValue& jsonBody = QJsonValue(),
                                     quint64* seqTracker = nullptr,
-                                    MusicJsonCallback cb = nullptr);
+                                    MusicJsonCallback cb = nullptr,
+                                    QObject* receiver = nullptr);
     QNetworkReply* getMusicFile(const QString& urlOrPath);
     void prefetchRange(const QString& urlOrPath, qint64 maxBytes = 524288);
     QNetworkReply* openEventStream(const QString& pathAndQuery);

@@ -1,11 +1,19 @@
 #pragma once
 
 #include <QLibrary>
+#include <QMutex>
+#include <QObject>
 #include <QString>
 
 #include <mpv/client.h>
 #include <mpv/render.h>
 #include <mpv/render_gl.h>
+
+struct CallbackGate {
+    QMutex mu;
+    QObject* target = nullptr;
+    bool alive = true;
+};
 
 struct MpvApiTable {
     bool loaded = false;

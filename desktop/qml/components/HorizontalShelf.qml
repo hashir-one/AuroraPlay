@@ -56,7 +56,7 @@ ColumnLayout {
         GoldButton {
             visible: shelf.actionLabel !== ""
             text: shelf.actionLabel
-            variant: "glass"
+            variant: "ghost"
             compact: true
             onClicked: shelf.actionClicked()
         }

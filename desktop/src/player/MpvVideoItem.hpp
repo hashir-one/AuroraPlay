@@ -13,11 +13,13 @@
 struct MpvHandleOwner {
     MpvApiTable api;
     mpv_handle* handle = nullptr;
+    std::unique_ptr<std::shared_ptr<CallbackGate>> wakeupHolder;
     ~MpvHandleOwner() {
         if (handle && api.terminate_destroy) {
             api.terminate_destroy(handle);
             handle = nullptr;
         }
+        wakeupHolder.reset();
     }
 };
 
@@ -72,7 +74,8 @@ public:
     QString preferredSubtitleLang() const { return m_preferredSubtitleLang; }
 
     Q_INVOKABLE void loadMedia(const QString& url, double resumeSec = 0.0, const QVariantList& sidecarSubtitles = QVariantList(),
-                               const QString& userAgent = QString(), const QString& referrer = QString(), bool isLive = false);
+                               const QString& userAgent = QString(), const QString& referrer = QString(), bool isLive = false,
+                               bool startPaused = false);
     Q_INVOKABLE void stopMedia();
     Q_INVOKABLE void togglePlayPause();
     Q_INVOKABLE void setPaused(bool pause);
@@ -129,7 +132,7 @@ private:
 
     MpvApiTable m_api;
     std::shared_ptr<MpvHandleOwner> m_session;
-    std::shared_ptr<std::atomic<bool>> m_alive;
+    std::shared_ptr<CallbackGate> m_gate;
     std::shared_ptr<std::atomic<bool>> m_renderActive;
     mpv_handle* m_mpv = nullptr;
     QString m_engineError;
@@ -170,5 +173,4 @@ private:
     double m_pendingResumeSec = 0.0;
     QVariantList m_pendingSubtitles;
     QTimer m_progressTimer;
-    void* m_wakeupCtx = nullptr;
 };

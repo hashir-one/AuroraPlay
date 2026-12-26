@@ -13,19 +13,86 @@ GlassPanel {
     readonly property string songId: controller ? controller.currentSongId : ""
     readonly property bool isDownloaded: controller && songId ? controller.isSongDownloaded(songId) : false
 
-    implicitHeight: 74
-    panelRadius: 18
+    implicitHeight: 60
+    panelRadius: 16
     strong: true
-    accentRim: true
+    accentRim: false
     highlighted: false
+
+    onVisibleChanged: {
+        if (!visible && playlistPickerPopup.opened) {
+            playlistPickerPopup.close();
+        }
+        if (!visible && dockMoreMenu.opened) {
+            dockMoreMenu.close();
+        }
+    }
+
+    // Thin interactive progress filament along very top edge of the slim 60px dock
+    Item {
+        id: topEdgeScrub
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.top: parent.top
+        anchors.leftMargin: 12
+        anchors.rightMargin: 12
+        height: 10
+        z: 10
+
+        readonly property real ratio: {
+            if (topScrubMa.pressed && width > 0) {
+                return Math.max(0.0, Math.min(1.0, topScrubMa.mouseX / width));
+            }
+            return controller ? controller.progressRatio : 0.0;
+        }
+
+        Rectangle {
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.top: parent.top
+            height: topScrubMa.containsMouse || topScrubMa.pressed ? 4 : 2.5
+            radius: 2
+            color: Theme.borderSoft
+            Behavior on height { NumberAnimation { duration: 100 } }
+
+            Rectangle {
+                width: Math.max(0, Math.min(parent.width, parent.width * topEdgeScrub.ratio))
+                height: parent.height
+                radius: parent.radius
+                gradient: Gradient {
+                    orientation: Gradient.Horizontal
+                    GradientStop { position: 0.0; color: Theme.ctaStart }
+                    GradientStop { position: 1.0; color: Theme.ctaEnd }
+                }
+            }
+        }
+
+        MouseArea {
+            id: topScrubMa
+            anchors.fill: parent
+            hoverEnabled: true
+            cursorShape: Qt.PointingHandCursor
+            onReleased: function(mouse) {
+                if (controller && controller.duration > 0.5 && topEdgeScrub.width > 0) {
+                    controller.seekAbsolute(controller.duration * Math.max(0.0, Math.min(1.0, mouse.x / topEdgeScrub.width)));
+                }
+            }
+        }
+        ToolTip.visible: topScrubMa.containsMouse
+        ToolTip.text: {
+            var dur = controller ? controller.duration : 0;
+            var r = topEdgeScrub.width > 0 ? Math.max(0, Math.min(1, topScrubMa.mouseX / topEdgeScrub.width)) : 0;
+            return controller ? controller.formatDuration(dur * r) : "0:00";
+        }
+    }
 
     RowLayout {
         anchors.fill: parent
-        anchors.leftMargin: 14
-        anchors.rightMargin: 14
-        anchors.topMargin: 8
-        anchors.bottomMargin: 8
-        spacing: 14
+        anchors.leftMargin: 12
+        anchors.rightMargin: 12
+        anchors.topMargin: 6
+        anchors.bottomMargin: 6
+        spacing: 12
 
         // Left: Cover + Track Info + Like + Add-to-Playlist
         RowLayout {
@@ -36,11 +103,11 @@ GlassPanel {
 
             // Cover Thumbnail (click to expand Stage)
             Rectangle {
-                implicitWidth: 52
-                implicitHeight: 52
-                Layout.preferredWidth: 52
-                Layout.preferredHeight: 52
-                radius: 11
+                implicitWidth: 44
+                implicitHeight: 44
+                Layout.preferredWidth: 44
+                Layout.preferredHeight: 44
+                radius: 10
                 clip: true
                 color: Theme.glassStrong
                 border.width: 1
@@ -452,223 +519,47 @@ GlassPanel {
                 }
             }
 
-            // Interactive Scrubber Bar
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: 8
-
-                Text {
-                    text: controller ? controller.formatDuration(controller.position) : "0:00"
-                    font.family: Theme.fontMono
-                    font.pixelSize: 10
-                    color: Theme.muted
-                    Layout.minimumWidth: 34
-                    horizontalAlignment: Text.AlignRight
-                }
-
-                Item {
-                    id: scrubWrap
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: 16
-
-                    readonly property real ratio: {
-                        if (scrubMouse.pressed && scrubWrap.width > 0) {
-                            return Math.max(0.0, Math.min(1.0, scrubMouse.mouseX / scrubWrap.width));
-                        }
-                        return controller ? controller.progressRatio : 0.0;
-                    }
-
-                    Rectangle {
-                        anchors.verticalCenter: parent.verticalCenter
-                        anchors.left: parent.left
-                        anchors.right: parent.right
-                        height: scrubMouse.containsMouse || scrubMouse.pressed ? 6 : 4
-                        radius: height / 2
-                        color: Theme.borderSoft
-                        Behavior on height { NumberAnimation { duration: 100 } }
-
-                        Rectangle {
-                            width: Math.max(0, Math.min(parent.width, parent.width * scrubWrap.ratio))
-                            height: parent.height
-                            radius: parent.radius
-                            gradient: Gradient {
-                                orientation: Gradient.Horizontal
-                                GradientStop { position: 0.0; color: Theme.ctaStart }
-                                GradientStop { position: 1.0; color: Theme.ctaEnd }
-                            }
-                        }
-                    }
-
-                    Rectangle {
-                        visible: scrubMouse.containsMouse || scrubMouse.pressed
-                        width: 11
-                        height: 11
-                        radius: 6
-                        anchors.verticalCenter: parent.verticalCenter
-                        x: Math.max(0, Math.min(parent.width - width, parent.width * scrubWrap.ratio - width / 2))
-                        color: Theme.ctaStart
-                        border.width: 1
-                        border.color: Theme.ctaInk
-                    }
-
-                    ToolTip.visible: scrubMouse.containsMouse
-                    ToolTip.text: {
-                        var dur = controller ? controller.duration : 0;
-                        var hoverRatio = scrubWrap.width > 0 ? Math.max(0, Math.min(1, scrubMouse.mouseX / scrubWrap.width)) : 0;
-                        return controller ? controller.formatDuration(dur * hoverRatio) : "0:00";
-                    }
-
-                    MouseArea {
-                        id: scrubMouse
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onReleased: function(mouse) {
-                            if (controller && controller.duration > 0.5 && scrubWrap.width > 0) {
-                                var r = Math.max(0.0, Math.min(1.0, mouse.x / scrubWrap.width));
-                                controller.seekAbsolute(controller.duration * r);
-                            }
-                        }
-                    }
-                }
-
-                Text {
-                    text: controller ? controller.formatDuration(controller.duration) : "0:00"
-                    font.family: Theme.fontMono
-                    font.pixelSize: 10
-                    color: Theme.muted
-                    Layout.minimumWidth: 34
-                }
-            }
+            // Interactive Scrubber Bar removed (now thin top-edge progress filament for slim 60px dock)
+            Item { visible: false; Layout.preferredHeight: 0 }
         }
 
-        // Right: Lyrics / Queue / EQ / Volume / Offline / Expand / Close
+        // Progressive Right Cluster: compact icons on >= 1150px, tucked into More (•••) on narrower widths
         RowLayout {
             Layout.alignment: Qt.AlignVCenter
-            spacing: 6
+            spacing: 4
 
-            Rectangle {
-                implicitWidth: lyrTxt.implicitWidth + 16
-                implicitHeight: 28
-                Layout.preferredWidth: implicitWidth
-                Layout.preferredHeight: 28
-                radius: 14
-                clip: true
-                color: lyrHover.containsMouse ? Theme.glassHover : Theme.glass
-                border.width: 1
-                border.color: Theme.borderSoft
-                Text {
-                    id: lyrTxt
-                    anchors.centerIn: parent
-                    text: "Lyrics"
-                    font.family: Theme.fontSans
-                    font.pixelSize: 11
-                    font.weight: Font.DemiBold
-                    color: Theme.textSub
-                }
-                MouseArea {
-                    id: lyrHover
-                    anchors.fill: parent
-                    hoverEnabled: true
-                    cursorShape: Qt.PointingHandCursor
-                    onClicked: dock.navigateToMusicRequested(0)
-                }
+            GoldButton {
+                visible: dock.width >= 1020
+                iconName: "lyrics"
+                iconOnly: true
+                variant: "ghost"
+                compact: true
+                onClicked: dock.navigateToMusicRequested(0)
             }
 
-            Rectangle {
-                implicitWidth: qTxt.implicitWidth + 16
-                implicitHeight: 28
-                Layout.preferredWidth: implicitWidth
-                Layout.preferredHeight: 28
-                radius: 14
-                clip: true
-                color: qHover.containsMouse ? Theme.glassHover : Theme.glass
-                border.width: 1
-                border.color: Theme.borderSoft
-                Text {
-                    id: qTxt
-                    anchors.centerIn: parent
-                    text: "Queue (" + (controller ? controller.queue.length : 0) + ")"
-                    font.family: Theme.fontSans
-                    font.pixelSize: 11
-                    font.weight: Font.DemiBold
-                    color: Theme.textSub
-                }
-                MouseArea {
-                    id: qHover
-                    anchors.fill: parent
-                    hoverEnabled: true
-                    cursorShape: Qt.PointingHandCursor
-                    onClicked: dock.navigateToMusicRequested(1)
-                }
+            GoldButton {
+                visible: dock.width >= 1020
+                iconName: "queue"
+                iconOnly: true
+                variant: "ghost"
+                compact: true
+                onClicked: dock.navigateToMusicRequested(1)
             }
 
-            Rectangle {
-                implicitWidth: eqTxt.implicitWidth + 16
-                implicitHeight: 28
-                Layout.preferredWidth: implicitWidth
-                Layout.preferredHeight: 28
-                radius: 14
-                clip: true
-                color: (controller && controller.eqEnabled)
-                       ? Qt.rgba(0.83, 0.69, 0.22, 0.18)
-                       : (eqHover.containsMouse ? Theme.glassHover : Theme.glass)
-                border.width: 1
-                border.color: (controller && controller.eqEnabled) ? Theme.borderGold : Theme.borderSoft
-                Text {
-                    id: eqTxt
-                    anchors.centerIn: parent
-                    text: "EQ"
-                    font.family: Theme.fontMono
-                    font.pixelSize: 11
-                    font.weight: Font.Bold
-                    color: (controller && controller.eqEnabled) ? Theme.goldBright : Theme.textSub
-                }
-                MouseArea {
-                    id: eqHover
-                    anchors.fill: parent
-                    hoverEnabled: true
-                    cursorShape: Qt.PointingHandCursor
-                    onClicked: dock.navigateToMusicRequested(2)
-                }
+            GoldButton {
+                visible: dock.width >= 1020
+                iconName: "sliders"
+                iconOnly: true
+                variant: "ghost"
+                selected: !!(controller && controller.eqEnabled)
+                compact: true
+                onClicked: dock.navigateToMusicRequested(2)
             }
 
-            Rectangle {
-                implicitWidth: bassTxt.implicitWidth + 16
-                implicitHeight: 28
-                Layout.preferredWidth: implicitWidth
-                Layout.preferredHeight: 28
-                radius: 14
-                clip: true
-                color: (controller && controller.deepBassActive)
-                       ? Theme.gold
-                       : (bassHover.containsMouse ? Theme.glassHover : Theme.glass)
-                border.width: 1
-                border.color: (controller && controller.deepBassActive) ? Theme.goldBright : Theme.borderSoft
-                Text {
-                    id: bassTxt
-                    anchors.centerIn: parent
-                    text: "Deep Bass"
-                    font.family: Theme.fontMono
-                    font.pixelSize: 10
-                    font.weight: Font.Bold
-                    color: (controller && controller.deepBassActive) ? Theme.ctaInk : Theme.textSub
-                }
-                MouseArea {
-                    id: bassHover
-                    anchors.fill: parent
-                    hoverEnabled: true
-                    cursorShape: Qt.PointingHandCursor
-                    onClicked: controller.toggleDeepBass()
-                }
-                ToolTip.visible: bassHover.containsMouse
-                ToolTip.text: "Toggle Aurora Deep Bass Mode (B)"
-            }
-
-            // Compact Volume Slider
+            // Compact Volume Slider (>= 1150px only)
             Item {
-                visible: dock.width >= 960
-                Layout.preferredWidth: 88
+                visible: dock.width >= 1150
+                Layout.preferredWidth: 84
                 Layout.preferredHeight: 28
 
                 RowLayout {
@@ -734,58 +625,55 @@ GlassPanel {
                 }
             }
 
-            // Expand button
-            Rectangle {
-                implicitWidth: 28
-                implicitHeight: 28
-                Layout.preferredWidth: 28
-                Layout.preferredHeight: 28
-                radius: 14
-                color: expHover.containsMouse ? Theme.glassHover : Theme.glass
-                border.width: 1
-                border.color: Theme.borderSoft
-                AuroraIcon {
-                    anchors.centerIn: parent
-                    name: "chevron_up"
-                    iconSize: 13
-                    color: Theme.textSub
-                }
-                MouseArea {
-                    id: expHover
-                    anchors.fill: parent
-                    hoverEnabled: true
-                    cursorShape: Qt.PointingHandCursor
-                    onClicked: dock.navigateToMusicRequested(-1)
-                }
-                ToolTip.visible: expHover.containsMouse
-                ToolTip.delay: 350
-                ToolTip.text: "Expand Aurora Music Stage"
+            // Expand Stage button
+            GoldButton {
+                iconName: "chevron_up"
+                iconOnly: true
+                variant: "ghost"
+                compact: true
+                onClicked: dock.navigateToMusicRequested(-1)
             }
 
-            // Dismiss dock button
-            Rectangle {
-                implicitWidth: 26
-                implicitHeight: 26
-                Layout.preferredWidth: 26
-                Layout.preferredHeight: 26
-                radius: 13
-                color: clsHover.containsMouse ? Qt.rgba(0.92, 0.25, 0.25, 0.16) : "transparent"
-                AuroraIcon {
-                    anchors.centerIn: parent
-                    name: "close"
-                    iconSize: 11
-                    color: clsHover.containsMouse ? Theme.dangerRed : Theme.muted
+            // Overflow More (•••) Menu (Deep Bass, Lyrics/Queue/EQ on narrow widths, Dismiss)
+            GoldButton {
+                id: dockMoreBtn
+                iconName: "more"
+                iconOnly: true
+                variant: "ghost"
+                compact: true
+                onClicked: dockMoreMenu.popup(dockMoreBtn)
+
+                Menu {
+                    id: dockMoreMenu
+                    background: GlassPanel {
+                        elevation: "floating"
+                        accentRim: true
+                        panelRadius: 12
+                    }
+                    MenuItem {
+                        text: (controller && controller.deepBassActive) ? "Disable Deep Bass (B)" : "Enable Deep Bass (B)"
+                        onTriggered: if (controller) controller.toggleDeepBass()
+                    }
+                    MenuItem {
+                        visible: dock.width < 1020
+                        text: "Synced Lyrics"
+                        onTriggered: dock.navigateToMusicRequested(0)
+                    }
+                    MenuItem {
+                        visible: dock.width < 1020
+                        text: "Up Next Queue (" + (controller ? controller.queue.length : 0) + ")"
+                        onTriggered: dock.navigateToMusicRequested(1)
+                    }
+                    MenuItem {
+                        visible: dock.width < 1020
+                        text: "10-Band EQ & Audio"
+                        onTriggered: dock.navigateToMusicRequested(2)
+                    }
+                    MenuItem {
+                        text: "Stop & Dismiss Player"
+                        onTriggered: if (controller) controller.stopAndDismiss()
+                    }
                 }
-                MouseArea {
-                    id: clsHover
-                    anchors.fill: parent
-                    hoverEnabled: true
-                    cursorShape: Qt.PointingHandCursor
-                    onClicked: controller.stopAndDismiss()
-                }
-                ToolTip.visible: clsHover.containsMouse
-                ToolTip.delay: 350
-                ToolTip.text: "Stop & Dismiss Mini-Player"
             }
         }
     }

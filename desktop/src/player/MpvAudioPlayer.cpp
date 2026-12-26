@@ -2,33 +2,37 @@
 
 #include <QByteArray>
 #include <QMetaObject>
+#include <QMutexLocker>
 #include <QStringList>
 #include <QtGlobal>
 
 #include <array>
 
-struct MpvAudioCallbackCtx {
-    MpvAudioPlayer* target = nullptr;
-    std::shared_ptr<std::atomic<bool>> alive;
-};
-
 namespace {
 void onMpvAudioWakeup(void* ctx) {
-    auto* cb = static_cast<MpvAudioCallbackCtx*>(ctx);
-    if (!cb || !cb->alive || !cb->alive->load()) return;
-    auto alive = cb->alive;
-    MpvAudioPlayer* player = cb->target;
-    QMetaObject::invokeMethod(player, [player, alive]() {
-        if (alive && alive->load()) {
-            player->onMpvEvents();
+    auto* holder = static_cast<std::shared_ptr<CallbackGate>*>(ctx);
+    if (!holder) return;
+    const std::shared_ptr<CallbackGate> gate = *holder;
+    if (!gate) return;
+    QMutexLocker lk(&gate->mu);
+    if (!gate->alive || !gate->target) return;
+    QMetaObject::invokeMethod(gate->target, [gate]() {
+        MpvAudioPlayer* player = nullptr;
+        {
+            QMutexLocker lk2(&gate->mu);
+            if (!gate->alive || !gate->target) return;
+            player = static_cast<MpvAudioPlayer*>(gate->target);
         }
+        player->onMpvEvents();
     }, Qt::QueuedConnection);
 }
 } // namespace
 
 MpvAudioPlayer::MpvAudioPlayer(QObject* parent)
     : QObject(parent),
-      m_alive(std::make_shared<std::atomic<bool>>(true)) {
+      m_gate(std::make_shared<CallbackGate>()) {
+    m_gate->target = this;
+    m_gate->alive = true;
     m_fadeTimer.setInterval(18);
     connect(&m_fadeTimer, &QTimer::timeout, this, [this]() {
         m_fadeGain = qMin(1.0, m_fadeGain + 0.14);
@@ -44,7 +48,11 @@ MpvAudioPlayer::MpvAudioPlayer(QObject* parent)
 }
 
 MpvAudioPlayer::~MpvAudioPlayer() {
-    if (m_alive) m_alive->store(false);
+    if (m_gate) {
+        QMutexLocker lk(&m_gate->mu);
+        m_gate->alive = false;
+        m_gate->target = nullptr;
+    }
     if (m_mpv) {
         if (m_api.set_wakeup_callback) {
             m_api.set_wakeup_callback(m_mpv, nullptr, nullptr);
@@ -149,7 +157,7 @@ bool MpvAudioPlayer::ensureEngine() {
     m_api.set_option_string(raw, "tls-verify", "yes");
     m_api.set_option_string(raw, "audio-pitch-correction", "yes");
     m_api.set_option_string(raw, "volume-max", "150");
-    m_api.set_option_string(raw, "user-agent", "AuroraPlayDesktop/1.2.0");
+    m_api.set_option_string(raw, "user-agent", "AuroraPlayDesktop/" AURORAPLAY_DESKTOP_VERSION);
 
     if (m_api.initialize(raw) < 0) {
         m_api.terminate_destroy(raw);
@@ -163,7 +171,7 @@ bool MpvAudioPlayer::ensureEngine() {
     if (m_api.request_log_messages) {
         m_api.request_log_messages(m_mpv, "error");
     }
-    m_wakeupCtx = new MpvAudioCallbackCtx{this, m_alive};
+    m_wakeupCtx = new std::shared_ptr<CallbackGate>(m_gate);
     m_api.set_wakeup_callback(m_mpv, onMpvAudioWakeup, m_wakeupCtx);
 
     m_api.observe_property(m_mpv, 0, "time-pos", MPV_FORMAT_DOUBLE);
@@ -309,7 +317,11 @@ void MpvAudioPlayer::applyEqualizerProperty() {
 }
 
 void MpvAudioPlayer::onMpvEvents() {
-    if (!m_mpv || (m_alive && !m_alive->load())) return;
+    if (!m_mpv) return;
+    {
+        QMutexLocker lk(&m_gate->mu);
+        if (!m_gate->alive) return;
+    }
     while (m_mpv) {
         mpv_event* ev = m_api.wait_event(m_mpv, 0.0);
         if (!ev || ev->event_id == MPV_EVENT_NONE) {

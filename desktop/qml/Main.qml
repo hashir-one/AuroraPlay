@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Dialogs
 import QtQuick.Layouts
 import AuroraPlayDesktop 1.0
 import "theme"
@@ -20,11 +21,54 @@ ApplicationWindow {
     property string currentPage: "home"
     property string lastPage: "home"
     property string prevPageBeforeDetail: "home"
+    property string pendingSettingsCategory: ""
     property bool fullscreenTheater: false
     property bool pipMode: false
     property var savedPrePipRect: ({})
     property bool wasMaximizedBeforeFullscreen: false
     property bool sidebarUserCollapsed: false
+    property bool zenMode: false
+    property bool activityOpen: false
+    property bool profileMenuOpen: false
+    property bool homeReadyToMount: false
+
+    function closeTopPopovers() {
+        activityOpen = false;
+        profileMenuOpen = false;
+    }
+
+    function openSearchPalette() {
+        closeTopPopovers();
+        if (joinPartyModal.visible) joinPartyModal.closeModal();
+        if (shortcutModal.visible) shortcutModal.closeModal();
+        searchModal.openModal();
+    }
+
+    function openJoinPartyOverlay() {
+        closeTopPopovers();
+        if (searchModal.visible) searchModal.closeModal();
+        if (shortcutModal.visible) shortcutModal.closeModal();
+        joinPartyModal.openModal();
+    }
+
+    function runPaletteCommand(cmdId) {
+        if (cmdId === "party") openJoinPartyOverlay();
+        else if (cmdId === "nav_home") applyPageNav("home");
+        else if (cmdId === "nav_movies") applyPageNav("movies");
+        else if (cmdId === "nav_series") applyPageNav("series");
+        else if (cmdId === "nav_livetv") applyPageNav("livetv");
+        else if (cmdId === "nav_music") applyPageNav("music");
+        else if (cmdId === "nav_mp3studio") applyPageNav("mp3studio");
+        else if (cmdId === "nav_drive") applyPageNav("drive");
+        else if (cmdId === "nav_mylist") applyPageNav("mylist");
+        else if (cmdId === "nav_downloads") applyPageNav("downloads");
+        else if (cmdId === "nav_settings") applyPageNav("settings");
+        else if (cmdId === "toggle_theme") App.toggleTheme();
+        else if (cmdId === "toggle_zen") zenMode = !zenMode;
+        else if (cmdId === "toggle_bass" && App.music) App.music.toggleDeepBass();
+        else if (cmdId === "sync_catalog") App.syncCatalogFromServer();
+        else if (cmdId === "shortcuts") shortcutModal.openModal();
+    }
 
     function setPipMode(enable) {
         if (enable === win.pipMode) return;
@@ -32,10 +76,12 @@ ApplicationWindow {
             if (win.fullscreenTheater) {
                 win.fullscreenTheater = false;
             }
+            if (win.visibility === Window.Windowed) {
+                win.savedPrePipRect = { x: win.x, y: win.y, w: win.width, h: win.height };
+            }
             if (win.visibility === Window.Maximized) {
                 win.showNormal();
             }
-            win.savedPrePipRect = { x: win.x, y: win.y, w: win.width, h: win.height };
             win.pipMode = true;
             WindowHelper.setAlwaysOnTop(true);
             win.width = 500;
@@ -52,6 +98,54 @@ ApplicationWindow {
                 win.y = win.savedPrePipRect.y;
                 win.width = Math.max(1000, win.savedPrePipRect.w);
                 win.height = Math.max(660, win.savedPrePipRect.h);
+            }
+        }
+    }
+
+    function openDownloadFolderDialog() {
+        dlFolderDialog.open();
+    }
+
+    function openMp3FolderDialog() {
+        mp3FolderDialog.open();
+    }
+
+    property int pendingStageTab: -1
+    property int pendingDownloadsTab: -1
+    property string pendingStudioTab: ""
+
+    FolderDialog {
+        id: dlFolderDialog
+        title: "Choose Downloads Folder"
+        onAccepted: {
+            var p = App.urlToLocalPath(selectedFolder);
+            if (p !== "") App.setDownloadDir(p);
+        }
+    }
+
+    FileDialog {
+        id: studioImportFileDialog
+        title: "Import Playlist (CSV, M3U, or TXT)"
+        nameFilters: ["Playlist files (*.csv *.m3u *.m3u8 *.txt)", "All files (*)"]
+        onAccepted: {
+            var p = App.urlToLocalPath(selectedFile);
+            if (p !== "" && App.music && App.music.studio) {
+                App.music.studio.importLocalFile(p);
+            }
+        }
+    }
+
+    FolderDialog {
+        id: mp3FolderDialog
+        title: "Choose MP3 / USB Export Folder"
+        onAccepted: {
+            var p = App.urlToLocalPath(selectedFolder);
+            if (p !== "" && App.music && App.music.mp3Exporter) {
+                if (batchMp3Dialog.visible) {
+                    batchMp3Dialog.applyPickedFolder(p);
+                } else {
+                    App.music.mp3Exporter.setExportDir(p);
+                }
             }
         }
     }
@@ -79,6 +173,9 @@ ApplicationWindow {
                 else win.showNormal();
             }
             stopTheaterIfLoaded();
+            if (App.sync && App.sync.partyActive) {
+                App.sync.leaveWatchParty();
+            }
             theaterCleanupTimer.restart();
         }
         lastPage = currentPage;
@@ -90,13 +187,15 @@ ApplicationWindow {
         onTriggered: {
             if (win.currentPage !== "theater") {
                 theaterLoader.activated = false;
-                WindowHelper.releaseGpuResources();
             }
         }
     }
 
     onClosing: function() {
         stopTheaterIfLoaded();
+        if (App.sync && App.sync.partyActive) {
+            App.sync.leaveWatchParty();
+        }
     }
 
     function openDetail(titleObj) {
@@ -143,6 +242,8 @@ ApplicationWindow {
         }
         if (key === "livetv") liveLoader.activated = true;
         else if (key === "music") musicLoader.activated = true;
+        else if (key === "mp3studio") mp3StudioLoader.activated = true;
+        else if (key === "drive") driveLoader.activated = true;
         else if (key === "downloads") downloadsLoader.activated = true;
         else if (key === "settings") settingsLoader.activated = true;
         currentPage = key;
@@ -155,8 +256,15 @@ ApplicationWindow {
             theaterLoader.activated = true;
             win.currentPage = "theater";
         }
+        function onDetailNavigationRequested(titleId) {
+            if (titleId > 0) {
+                win.openDetail({ id: titleId });
+            }
+        }
         function onSessionChanged() {
             if (!App.authenticated || !App.profileSelected) {
+                if (joinPartyModal.visible) joinPartyModal.closeModal();
+                if (searchModal.visible) searchModal.closeModal();
                 if (win.fullscreenTheater) {
                     win.fullscreenTheater = false;
                     if (win.wasMaximizedBeforeFullscreen) win.showMaximized();
@@ -183,19 +291,35 @@ ApplicationWindow {
 
     Shortcut {
         sequences: ["Ctrl+K", "Ctrl+F"]
-        enabled: App.profileSelected && !win.fullscreenTheater
+        enabled: App.profileSelected && !win.fullscreenTheater && !shortcutModal.visible
         onActivated: {
             if (searchModal.visible) searchModal.closeModal();
-            else searchModal.openModal();
+            else win.openSearchPalette();
+        }
+    }
+
+    Shortcut {
+        sequence: "Shift+F"
+        enabled: App.authenticated && App.profileSelected && !win.fullscreenTheater && !win.pipMode && !searchModal.visible && !joinPartyModal.visible && !shortcutModal.visible && !win.isTypingInput()
+        onActivated: win.zenMode = !win.zenMode
+    }
+
+    Shortcut {
+        sequence: "?"
+        enabled: App.authenticated && App.profileSelected && !searchModal.visible && !joinPartyModal.visible && !win.isTypingInput()
+        onActivated: {
+            win.closeTopPopovers();
+            if (shortcutModal.visible) shortcutModal.closeModal();
+            else shortcutModal.openModal();
         }
     }
 
     Shortcut {
         sequence: "Escape"
-        enabled: App.authenticated && App.profileSelected && App.music.expandedStage
+        enabled: App.authenticated && App.profileSelected && App.music.expandedStage && !searchModal.visible && !joinPartyModal.visible
         onActivated: {
-            if (musicStageOverlay.activeTab >= 0) {
-                musicStageOverlay.activeTab = -1;
+            if (musicStageLoader.item && musicStageLoader.item.activeTab >= 0) {
+                musicStageLoader.item.activeTab = -1;
             } else {
                 App.music.expandedStage = false;
             }
@@ -209,19 +333,19 @@ ApplicationWindow {
 
     Shortcut {
         sequence: "B"
-        enabled: App.authenticated && App.profileSelected && !win.fullscreenTheater && App.music.hasTrack && !win.isTypingInput()
+        enabled: App.authenticated && App.profileSelected && !win.fullscreenTheater && (!theaterLoader.active || App.music.expandedStage) && !searchModal.visible && !joinPartyModal.visible && App.music.hasTrack && !win.isTypingInput()
         onActivated: App.music.toggleDeepBass()
     }
 
     Shortcut {
         sequence: "M"
-        enabled: App.authenticated && App.profileSelected && !win.fullscreenTheater && App.music.hasTrack && (win.currentPage === "music" || App.music.expandedStage) && !win.isTypingInput()
+        enabled: App.authenticated && App.profileSelected && !win.fullscreenTheater && (!theaterLoader.active || App.music.expandedStage) && !searchModal.visible && !joinPartyModal.visible && App.music.hasTrack && (win.currentPage === "music" || App.music.expandedStage) && !win.isTypingInput()
         onActivated: App.music.toggleMute()
     }
 
     Shortcut {
         sequence: "Space"
-        enabled: App.authenticated && App.profileSelected && !win.fullscreenTheater && App.music.hasTrack && (win.currentPage === "music" || App.music.expandedStage) && !win.isTypingInput()
+        enabled: App.authenticated && App.profileSelected && !win.fullscreenTheater && (!theaterLoader.active || App.music.expandedStage) && !searchModal.visible && !joinPartyModal.visible && App.music.hasTrack && (win.currentPage === "music" || App.music.expandedStage) && !win.isTypingInput()
         onActivated: App.music.togglePlayPause()
     }
 
@@ -280,11 +404,11 @@ ApplicationWindow {
             }
         }
 
-        // Single lightweight cached Canvas mesh (zero dynamic Repeater allocation on resize, hidden during Theater)
+        // Single lightweight cached Canvas mesh (hidden by default; optional toggle in Settings -> Appearance)
         Canvas {
             id: meshCanvas
             anchors.fill: parent
-            visible: win.currentPage !== "theater" && (!startupSplash.visible || startupSplash.dismissing)
+            visible: Theme.showAmbientMesh && win.currentPage !== "theater" && (!startupSplash.visible || startupSplash.dismissing)
             property color lineCol: Theme.meshLine
             onLineColChanged: meshPaintTimer.restart()
             onWidthChanged: meshPaintTimer.restart()
@@ -325,9 +449,19 @@ ApplicationWindow {
             isTheaterMode: win.currentPage === "theater"
             theaterTitle: App.currentPlayback.title || ""
             isMaximized: (win.visibility === Window.Maximized)
-            onOpenSearch: searchModal.openModal()
+            activityOpen: win.activityOpen
+            profileMenuOpen: win.profileMenuOpen
+            onOpenSearch: win.openSearchPalette()
+            onOpenJoinParty: win.openJoinPartyOverlay()
+            onToggleActivity: {
+                win.profileMenuOpen = false;
+                win.activityOpen = !win.activityOpen;
+            }
+            onToggleProfileMenu: {
+                win.activityOpen = false;
+                win.profileMenuOpen = !win.profileMenuOpen;
+            }
             onGoBack: if (theaterLoader.item) theaterLoader.item.stopAndLeave()
-            onOpenProfilePicker: App.switchProfileRequest()
             onMinimizeRequested: win.showMinimized()
             onMaximizeRequested: WindowHelper.toggleMaximizeRestore()
             onCloseRequested: win.close()
@@ -358,12 +492,12 @@ ApplicationWindow {
             RowLayout {
                 anchors.fill: parent
                 opacity: (App.authenticated && App.profileSelected) ? 1.0 : 0.0
-                visible: opacity > 0.01
+                visible: opacity > 0.01 && (!musicStageLoader.active || !App.music.expandedStage)
                 Behavior on opacity { NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
                 spacing: 0
 
                 SidebarRail {
-                    visible: !win.fullscreenTheater && !win.pipMode
+                    visible: !win.fullscreenTheater && !win.pipMode && !win.zenMode && win.currentPage !== "theater"
                     Layout.fillHeight: true
                     currentPage: win.currentPage === "catalog"
                                  ? (win.catalogTypeState === "movie" ? "movies"
@@ -371,7 +505,7 @@ ApplicationWindow {
                                        : (win.catalogTypeState === "mylist" ? "mylist" : "home")))
                                  : win.currentPage
                     userCollapsed: win.sidebarUserCollapsed
-                    collapsed: win.currentPage === "theater" || win.sidebarUserCollapsed || win.width < 1140
+                    collapsed: win.sidebarUserCollapsed || win.width < 1140
                     onNavigate: function(key) { win.applyPageNav(key); }
                     onToggleCollapsedRequested: win.sidebarUserCollapsed = !win.sidebarUserCollapsed
                 }
@@ -388,7 +522,7 @@ ApplicationWindow {
                         Loader {
                             id: homeLoader
                             anchors.fill: parent
-                            active: App.authenticated && App.profileSelected
+                            active: App.authenticated && App.profileSelected && win.homeReadyToMount
                             opacity: win.currentPage === "home" ? 1.0 : 0.0
                             visible: active && opacity > 0.01
                             Behavior on opacity { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
@@ -448,7 +582,9 @@ ApplicationWindow {
                         sourceComponent: TheaterPlayerPage {
                             fullscreenActive: win.fullscreenTheater
                             pipActive: win.pipMode
-                            theaterActive: win.currentPage === "theater" && !searchModal.visible
+                            theaterActive: win.currentPage === "theater" && !searchModal.visible && !joinPartyModal.visible && !shortcutModal.visible && !win.activityOpen && !win.profileMenuOpen && !App.music.expandedStage
+                            onOpenShortcutsRequested: shortcutModal.openModal()
+                            onOpenJoinPartyRequested: win.openJoinPartyOverlay()
                             onExitTheater: {
                                 if (win.pipMode) {
                                     win.setPipMode(false);
@@ -495,7 +631,70 @@ ApplicationWindow {
                         opacity: win.currentPage === "downloads" ? 1.0 : 0.0
                         visible: active && opacity > 0.01
                         Behavior on opacity { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
-                        sourceComponent: DownloadsPage {}
+                        onLoaded: {
+                            if (item && win.pendingDownloadsTab >= 0) {
+                                item.activeTab = win.pendingDownloadsTab;
+                                win.pendingDownloadsTab = -1;
+                            }
+                        }
+                        sourceComponent: DownloadsPage {
+                            onOpenDownloadFolderRequested: win.openDownloadFolderDialog()
+                            onOpenMp3FolderRequested: win.openMp3FolderDialog()
+                            onOpenMp3StudioRequested: {
+                                win.pendingStudioTab = "text";
+                                win.applyPageNav("mp3studio");
+                                if (mp3StudioLoader.item) {
+                                    mp3StudioLoader.item.openSourceTab("text");
+                                    win.pendingStudioTab = "";
+                                }
+                            }
+                        }
+                    }
+
+                    Loader {
+                        id: mp3StudioLoader
+                        property bool activated: false
+                        anchors.fill: parent
+                        active: (App.authenticated && App.profileSelected) && (activated || win.currentPage === "mp3studio")
+                        opacity: win.currentPage === "mp3studio" ? 1.0 : 0.0
+                        visible: active && opacity > 0.01
+                        Behavior on opacity { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
+                        onLoaded: {
+                            if (item && win.pendingStudioTab !== "") {
+                                item.openSourceTab(win.pendingStudioTab);
+                                win.pendingStudioTab = "";
+                            }
+                        }
+                        sourceComponent: Mp3StudioPage {
+                            onOpenMp3FolderRequested: win.openMp3FolderDialog()
+                            onOpenImportFileRequested: studioImportFileDialog.open()
+                        }
+                    }
+
+                    Loader {
+                        id: driveLoader
+                        property bool activated: false
+                        anchors.fill: parent
+                        active: (App.authenticated && App.profileSelected) && (activated || win.currentPage === "drive")
+                        opacity: win.currentPage === "drive" ? 1.0 : 0.0
+                        visible: active && opacity > 0.01
+                        Behavior on opacity { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
+                        sourceComponent: DrivePage {
+                            onOpenSetupRequested: driveSetupWizard.openWizard()
+                            onOpenBranchSheetRequested: function(fileObj) { driveBranchSheet.openForFile(fileObj); }
+                            onOpenDriveSettingsRequested: {
+                                win.pendingSettingsCategory = "drive";
+                                win.applyPageNav("settings");
+                                if (settingsLoader.item) {
+                                    settingsLoader.item.activeCategory = "drive";
+                                    win.pendingSettingsCategory = "";
+                                }
+                                if (App.drive) {
+                                    App.drive.ensureDaemonAttached();
+                                    App.drive.refreshAll();
+                                }
+                            }
+                        }
                     }
 
                     Loader {
@@ -506,7 +705,19 @@ ApplicationWindow {
                         opacity: win.currentPage === "settings" ? 1.0 : 0.0
                         visible: active && opacity > 0.01
                         Behavior on opacity { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
-                        sourceComponent: SettingsPage {}
+                        onLoaded: {
+                            if (item && win.pendingSettingsCategory !== "") {
+                                item.activeCategory = win.pendingSettingsCategory;
+                                win.pendingSettingsCategory = "";
+                            }
+                        }
+                        sourceComponent: SettingsPage {
+                            onOpenDownloadFolderRequested: win.openDownloadFolderDialog()
+                            onOpenMp3FolderRequested: win.openMp3FolderDialog()
+                            onOpenPersonalWizardRequested: personalChannelWizard.openWizard()
+                            onOpenPersonalPairingRequested: function(tab) { personalPairingModal.openModal(tab); }
+                            onOpenDriveSetupRequested: driveSetupWizard.openWizard()
+                        }
                     }
 
                     Loader {
@@ -517,7 +728,19 @@ ApplicationWindow {
                         opacity: win.currentPage === "music" ? 1.0 : 0.0
                         visible: active && opacity > 0.01
                         Behavior on opacity { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
-                        sourceComponent: MusicPage {}
+                        sourceComponent: MusicPage {
+                            onBatchMp3Requested: function(tracks, collectionName) {
+                                batchMp3Dialog.openForTracks(tracks, collectionName);
+                            }
+                            onOpenMp3StudioRequested: function(tabName) {
+                                win.pendingStudioTab = tabName || "spotify";
+                                win.applyPageNav("mp3studio");
+                                if (mp3StudioLoader.item) {
+                                    mp3StudioLoader.item.openSourceTab(win.pendingStudioTab);
+                                    win.pendingStudioTab = "";
+                                }
+                            }
+                        }
                     }
                 }
 
@@ -526,10 +749,13 @@ ApplicationWindow {
                     Layout.fillWidth: true
                     Layout.leftMargin: 16
                     Layout.rightMargin: 16
-                    Layout.bottomMargin: 12
+                    Layout.bottomMargin: 10
                     visible: App.authenticated && App.profileSelected && win.currentPage !== "theater" && !App.music.expandedStage && !App.music.miniDismissed && App.music.hasTrack
                     onNavigateToMusicRequested: function(tabIdx) {
-                        musicStageOverlay.activeTab = tabIdx;
+                        win.pendingStageTab = tabIdx;
+                        if (musicStageLoader.item) {
+                            musicStageLoader.item.activeTab = tabIdx;
+                        }
                         App.music.expandedStage = true;
                     }
                     onOpenArtistRequested: function(artistId) {
@@ -540,18 +766,26 @@ ApplicationWindow {
             }
         }
 
-        MusicStageOverlay {
-            id: musicStageOverlay
+        Loader {
+            id: musicStageLoader
             anchors.fill: parent
-            visible: App.authenticated && App.profileSelected && App.music.expandedStage
+            active: App.authenticated && App.profileSelected && App.music.expandedStage
+            visible: active
             z: 60
-            onOpenArtistRequested: function(artistId) {
-                win.applyPageNav("music");
-                App.music.openArtist(artistId);
+            onLoaded: {
+                if (item && win.pendingStageTab >= -1) {
+                    item.activeTab = win.pendingStageTab;
+                }
             }
-            onOpenAlbumRequested: function(albumId) {
-                win.applyPageNav("music");
-                App.music.openAlbum(albumId);
+            sourceComponent: MusicStageOverlay {
+                onOpenArtistRequested: function(artistId) {
+                    win.applyPageNav("music");
+                    App.music.openArtist(artistId);
+                }
+                onOpenAlbumRequested: function(albumId) {
+                    win.applyPageNav("music");
+                    App.music.openAlbum(albumId);
+                }
             }
         }
         }
@@ -566,27 +800,118 @@ ApplicationWindow {
         }
     }
 
+    Connections {
+        target: WindowHelper
+        function onPowerGpuModeChanged(toastMessage) {
+            toastBar.showMessage(toastMessage);
+        }
+    }
+
     QuickSearchModal {
         id: searchModal
         onTitleSelected: function(t) { win.openDetail(t); }
         onBrowseAllRequested: function(q) { win.openCatalogWithFilters("", "", q); }
+        onCommandTriggered: function(cmdId) { win.runPaletteCommand(cmdId); }
     }
 
-    // Floating Cross-Device Handoff Pill (F1)
+    JoinPartyModal {
+        id: joinPartyModal
+        canHostCurrentMedia: win.currentPage === "theater" && !!(theaterLoader.item && App.currentPlayback && (App.currentPlayback.raw_stream_url || App.currentPlayback.playback_url))
+        hostMediaTitle: (App.currentPlayback && App.currentPlayback.title) ? String(App.currentPlayback.title) : ""
+        hostMediaSubtitle: (App.currentPlayback && App.currentPlayback.subtitle) ? String(App.currentPlayback.subtitle) : ""
+        onHostCurrentRequested: {
+            if (theaterLoader.item && theaterLoader.item.hostCurrentParty) {
+                theaterLoader.item.hostCurrentParty();
+            }
+        }
+    }
+
+    PersonalChannelWizard {
+        id: personalChannelWizard
+    }
+
+    PersonalPairingModal {
+        id: personalPairingModal
+    }
+
+    DriveSetupWizard {
+        id: driveSetupWizard
+    }
+
+    DriveBranchSheet {
+        id: driveBranchSheet
+    }
+
+    BatchMp3Dialog {
+        id: batchMp3Dialog
+        onBrowseFolderRequested: win.openMp3FolderDialog()
+    }
+
+    Mp3QueueBar {
+        id: mp3QueueBar
+        anchors.right: parent.right
+        anchors.bottom: parent.bottom
+        anchors.rightMargin: 22
+        anchors.bottomMargin: musicMiniDock.visible ? 88 : 22
+        z: Theme.layerPopover
+        visible: App.authenticated && App.profileSelected && !win.fullscreenTheater && !win.pipMode && win.currentPage !== "theater" && win.currentPage !== "mp3studio" && totalCount > 0 && !dismissed
+        onOpenDownloadsPageRequested: {
+            win.pendingDownloadsTab = 1;
+            win.applyPageNav("downloads");
+            if (downloadsLoader.item) {
+                downloadsLoader.item.activeTab = 1;
+                win.pendingDownloadsTab = -1;
+            }
+        }
+    }
+
+    ActivityPopover {
+        isOpen: win.activityOpen && !win.fullscreenTheater && !win.pipMode
+        inTheater: win.currentPage === "theater"
+        onCloseRequested: win.activityOpen = false
+        onOpenDownloads: win.applyPageNav("downloads")
+        onOpenSettings: win.applyPageNav("settings")
+        onOpenParty: {
+            if (win.currentPage === "theater" && theaterLoader.item && theaterLoader.item.openPartyInspector) {
+                theaterLoader.item.openPartyInspector();
+            } else {
+                win.openJoinPartyOverlay();
+            }
+        }
+        onSwitchMirror: {
+            if (theaterLoader.item && theaterLoader.item.switchCurrentMirror) {
+                theaterLoader.item.switchCurrentMirror();
+            }
+        }
+    }
+
+    ProfileMenuPopover {
+        isOpen: win.profileMenuOpen && !win.fullscreenTheater && !win.pipMode
+        onCloseRequested: win.profileMenuOpen = false
+        onOpenProfilePicker: App.switchProfileRequest()
+        onOpenSettings: win.applyPageNav("settings")
+        onOpenShortcuts: shortcutModal.openModal()
+    }
+
+    ShortcutCheatSheetModal {
+        id: shortcutModal
+    }
+
+    // Floating Cross-Device Handoff Pill (bottom-right so it never covers Theater Inspector or TitleBar)
     GlassPanel {
         id: handoffBanner
         visible: App.authenticated && App.profileSelected && App.sync && App.sync.hasPendingHandoff && !win.fullscreenTheater && !win.pipMode
-        anchors.top: parent.top
+        anchors.bottom: parent.bottom
         anchors.right: parent.right
-        anchors.topMargin: 64
-        anchors.rightMargin: 22
+        anchors.bottomMargin: musicMiniDock.visible ? 84 : 18
+        anchors.rightMargin: 20
         width: Math.min(390, parent.width - 44)
         height: 64
         panelRadius: 16
+        elevation: "floating"
         highlighted: true
-        strong: true
         accentRim: true
-        z: 95
+        z: Theme.layerHandoff
 
         RowLayout {
             anchors.fill: parent
@@ -642,46 +967,104 @@ ApplicationWindow {
         }
     }
 
-    // Floating Pure Glass Toast Notification
+    // Floating Pure Glass Toast Notification (explicit y binding avoids Qt6 anchor-switch stretching)
     GlassPanel {
         id: toastBar
         property string msg: ""
+        property string kind: "info" // "info" | "success" | "warn"
         property real toastAlpha: 0.0
+        readonly property real targetY: win.currentPage === "theater"
+                                        ? 64
+                                        : Math.max(64, win.height - height - (musicMiniDock.visible ? 84 : 24))
+        readonly property color accentCol: kind === "success" ? Theme.okGreen : Theme.goldBright
+        readonly property string iconName: kind === "success" ? "check" : (kind === "warn" ? "bolt" : "sparkles")
+
+        function inferKind(text) {
+            var low = String(text || "").toLowerCase();
+            if (low.indexOf("fail") >= 0 || low.indexOf("error") >= 0 || low.indexOf("could not") >= 0 ||
+                low.indexOf("only the watch party host") >= 0 || low.indexOf("missing") >= 0 ||
+                low.indexOf("unavailable") >= 0 || low.indexOf("not detected") >= 0) {
+                return "warn";
+            }
+            if (low.indexOf("following") >= 0 || low.indexOf("saved") >= 0 || low.indexOf("added") >= 0 ||
+                low.indexOf("copied") >= 0 || low.indexOf("synced") >= 0 || low.indexOf("downloaded") >= 0 ||
+                low.indexOf("connected") >= 0 || low.indexOf("liked") >= 0 || low.indexOf("joined") >= 0 ||
+                low.indexOf("queued") >= 0) {
+                return "success";
+            }
+            return "info";
+        }
+
         function showMessage(text) {
             if (!text) return;
-            msg = text;
-            visible = true;
+            var cleaned = String(text).replace(/\s*[\r\n]+\s*/g, " \u2022 ").trim();
+            if (!cleaned) return;
+            msg = cleaned;
+            kind = inferKind(cleaned);
             toastAlpha = 1.0;
             toastTimer.restart();
         }
 
         visible: opacity > 0.01
         opacity: toastAlpha
-        Behavior on opacity { NumberAnimation { duration: 200; easing.type: Easing.OutCubic } }
+        Behavior on opacity { NumberAnimation { duration: 190; easing.type: Easing.OutCubic } }
+        Behavior on y { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
         anchors.horizontalCenter: parent.horizontalCenter
-        anchors.bottom: parent.bottom
-        anchors.bottomMargin: (App.authenticated && App.profileSelected && win.currentPage !== "theater" && !App.music.expandedStage && !App.music.miniDismissed && App.music.hasTrack) ? 102 : 28
-        height: 42
-        width: Math.min(parent.width - 48, Math.max(180, toastTxt.implicitWidth + 42))
-        panelRadius: 21
-        highlighted: true
-        strong: true
+        y: targetY + (1.0 - toastAlpha) * (win.currentPage === "theater" ? -10 : 10)
+        height: Math.min(54, Math.max(40, toastRow.implicitHeight + 16))
+        width: Math.min(parent.width - 48, Math.max(196, toastRow.implicitWidth + 34))
+        panelRadius: 20
+        elevation: "floating"
+        highlighted: kind === "info"
         accentRim: true
-        z: 100
+        z: Theme.layerToast
 
-        Text {
-            id: toastTxt
+        RowLayout {
+            id: toastRow
+            anchors.centerIn: parent
+            width: Math.min(toastBar.width - 28, implicitWidth)
+            spacing: 9
+
+            Rectangle {
+                Layout.preferredWidth: 22
+                Layout.preferredHeight: 22
+                radius: 11
+                color: toastBar.kind === "success" ? Theme.okBg : Qt.rgba(0.83, 0.69, 0.22, Theme.dark ? 0.22 : 0.16)
+                AuroraIcon {
+                    anchors.centerIn: parent
+                    name: toastBar.iconName
+                    iconSize: 12
+                    color: toastBar.accentCol
+                }
+            }
+
+            Text {
+                id: toastTxt
+                Layout.fillWidth: true
+                Layout.maximumWidth: Math.max(120, win.width - 120)
+                verticalAlignment: Text.AlignVCenter
+                horizontalAlignment: Text.AlignLeft
+                elide: Text.ElideRight
+                maximumLineCount: 1
+                text: toastBar.msg
+                font.family: Theme.fontSans
+                font.pixelSize: 13
+                font.weight: Font.DemiBold
+                color: Theme.text
+            }
+        }
+
+        MouseArea {
+            id: toastMa
             anchors.fill: parent
-            anchors.leftMargin: 20
-            anchors.rightMargin: 20
-            verticalAlignment: Text.AlignVCenter
-            horizontalAlignment: Text.AlignHCenter
-            elide: Text.ElideRight
-            text: toastBar.msg
-            font.family: Theme.fontSans
-            font.pixelSize: 13
-            font.weight: Font.Bold
-            color: Theme.text
+            hoverEnabled: true
+            cursorShape: Qt.PointingHandCursor
+            onEntered: toastTimer.stop()
+            onExited: if (toastBar.toastAlpha > 0.5) toastTimer.restart()
+            onClicked: {
+                toastTimer.stop();
+                toastBar.toastAlpha = 0.0;
+            }
         }
 
         Timer {
@@ -691,8 +1074,29 @@ ApplicationWindow {
         }
     }
 
+    // Defer heavy HomePage compilation until splash reveal is underway (zero frame-0 stutter)
+    Timer {
+        interval: 420
+        running: true
+        onTriggered: win.homeReadyToMount = true
+    }
+
     // Cinema Reveal Splash Overlay (skip cleanly via splash.visible = false if needed)
     SplashOverlay {
         id: startupSplash
+        onDismissingChanged: if (dismissing) win.homeReadyToMount = true
+        onFinished: win.homeReadyToMount = true
+    }
+
+    // Crisp 1px rounded window rim matching Win10 SetWindowRgn / Win11 DWM corners in windowed mode
+    Rectangle {
+        anchors.fill: parent
+        z: 999
+        color: "transparent"
+        radius: WindowHelper.windowCornerRadius
+        border.width: 1
+        border.color: Theme.border
+        visible: win.visibility === Window.Windowed && !win.fullscreenTheater && WindowHelper.windowCornerRadius > 0
+        enabled: false
     }
 }

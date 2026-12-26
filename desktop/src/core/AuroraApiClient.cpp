@@ -12,6 +12,23 @@ QString bodyPreviewSnippet(const QByteArray& body) {
     if (s.size() > 140) s = s.left(140) + QStringLiteral("...");
     return s;
 }
+
+QByteArray safeReadAll(QNetworkReply* reply) {
+    return (reply && reply->isOpen() && reply->isReadable()) ? reply->readAll() : QByteArray();
+}
+
+void abortReplyCleanly(QPointer<QNetworkReply>& active, QObject* receiver) {
+    if (!active) return;
+    QNetworkReply* prev = active.data();
+    active.clear();
+    QObject::disconnect(prev, &QNetworkReply::readyRead, nullptr, nullptr);
+    if (receiver) {
+        QObject::disconnect(prev, &QNetworkReply::finished, receiver, nullptr);
+    }
+    QObject::connect(prev, &QNetworkReply::finished, prev, &QObject::deleteLater);
+    prev->abort();
+    prev->deleteLater();
+}
 } // namespace
 
 AuroraApiClient::AuroraApiClient(AppConfigStore* config, QObject* parent)
@@ -212,7 +229,7 @@ void AuroraApiClient::fetchServerInfo(const QString& serverUrlOverride) {
     }
     QNetworkReply* reply = m_nam.get(makeRequest(base + QStringLiteral("/api/app/info"), false));
     connect(reply, &QNetworkReply::finished, this, [this, reply]() {
-        const QByteArray body = reply->readAll();
+        const QByteArray body = safeReadAll(reply);
         const bool ok = (reply->error() == QNetworkReply::NoError) && reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt() == 200;
         if (!ok) {
             emit serverInfoReceived({}, extractError(body, reply));
@@ -233,7 +250,7 @@ void AuroraApiClient::login(const QString& username, const QString& password) {
     req.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
     QNetworkReply* reply = m_nam.post(req, QJsonDocument(payload).toJson(QJsonDocument::Compact));
     connect(reply, &QNetworkReply::finished, this, [this, reply]() {
-        const QByteArray body = reply->readAll();
+        const QByteArray body = safeReadAll(reply);
         const QJsonDocument doc = QJsonDocument::fromJson(body);
         if (reply->error() == QNetworkReply::NoError && doc.isObject() && doc.object().value(QStringLiteral("ok")).toBool()) {
             const QVariantMap map = doc.object().toVariantMap();
@@ -262,7 +279,7 @@ void AuroraApiClient::registerAccount(const QString& username, const QString& pa
     req.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
     QNetworkReply* reply = m_nam.post(req, QJsonDocument(payload).toJson(QJsonDocument::Compact));
     connect(reply, &QNetworkReply::finished, this, [this, reply]() {
-        const QByteArray body = reply->readAll();
+        const QByteArray body = safeReadAll(reply);
         const QJsonDocument doc = QJsonDocument::fromJson(body);
         if (reply->error() == QNetworkReply::NoError && doc.isObject() && doc.object().value(QStringLiteral("ok")).toBool()) {
             const QVariantMap map = doc.object().toVariantMap();
@@ -289,7 +306,7 @@ void AuroraApiClient::triggerSync(bool full) {
     req.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
     QNetworkReply* reply = m_nam.post(req, QJsonDocument(payload).toJson(QJsonDocument::Compact));
     connect(reply, &QNetworkReply::finished, this, [this, reply]() {
-        const QByteArray body = reply->readAll();
+        const QByteArray body = safeReadAll(reply);
         const QJsonDocument doc = QJsonDocument::fromJson(body);
         if (reply->error() == QNetworkReply::NoError && doc.isObject()) {
             const QJsonObject sum = doc.object().value(QStringLiteral("summary")).toObject();
@@ -307,7 +324,7 @@ void AuroraApiClient::fetchHome() {
     const QString base = m_config ? m_config->serverUrl() : QStringLiteral("https://oracle.hxdev.in");
     QNetworkReply* reply = m_nam.get(makeRequest(QStringLiteral("/api/app/home")));
     connect(reply, &QNetworkReply::finished, this, [this, reply, base]() {
-        const QByteArray body = reply->readAll();
+        const QByteArray body = safeReadAll(reply);
         if (reply->error() != QNetworkReply::NoError) {
             emit homeReceived({}, extractError(body, reply));
             reply->deleteLater();
@@ -333,7 +350,7 @@ void AuroraApiClient::searchCatalog(const QString& query, const QString& mediaTy
     const QString path = QStringLiteral("/api/app/catalog?") + q.toString(QUrl::FullyEncoded);
     const quint64 seq = ++m_catalogReqSeq;
     if (offset == 0 && m_activeCatalogReply) {
-        m_activeCatalogReply->abort();
+        abortReplyCleanly(m_activeCatalogReply, this);
     }
     QNetworkReply* reply = m_nam.get(makeRequest(path));
     if (offset == 0) {
@@ -344,7 +361,7 @@ void AuroraApiClient::searchCatalog(const QString& query, const QString& mediaTy
             reply->deleteLater();
             return;
         }
-        const QByteArray body = reply->readAll();
+        const QByteArray body = safeReadAll(reply);
         const QJsonDocument doc = QJsonDocument::fromJson(body);
         if (reply->error() != QNetworkReply::NoError || !doc.isObject()) {
             emit catalogReceived({}, 0, offset, extractError(body, reply));
@@ -364,7 +381,7 @@ void AuroraApiClient::quickSearchCatalog(const QString& query, int limit) {
     const QString trimmed = query.trimmed();
     const quint64 seq = ++m_quickSearchReqSeq;
     if (m_activeQuickSearchReply) {
-        m_activeQuickSearchReply->abort();
+        abortReplyCleanly(m_activeQuickSearchReply, this);
     }
     if (trimmed.isEmpty()) {
         emit quickSearchReceived({}, 0, QString());
@@ -382,7 +399,7 @@ void AuroraApiClient::quickSearchCatalog(const QString& query, int limit) {
             reply->deleteLater();
             return;
         }
-        const QByteArray body = reply->readAll();
+        const QByteArray body = safeReadAll(reply);
         const QJsonDocument doc = QJsonDocument::fromJson(body);
         if (reply->error() != QNetworkReply::NoError || !doc.isObject()) {
             emit quickSearchReceived({}, 0, extractError(body, reply));
@@ -401,7 +418,7 @@ void AuroraApiClient::fetchTitleDetail(qint64 titleId) {
                              : (m_config ? m_config->serverUrl() : QStringLiteral("https://oracle.hxdev.in"));
     const quint64 seq = ++m_detailReqSeq;
     if (m_activeDetailReply) {
-        m_activeDetailReply->abort();
+        abortReplyCleanly(m_activeDetailReply, this);
     }
     QNetworkReply* reply = m_nam.get(makeRequest(QStringLiteral("/api/app/title/%1").arg(titleId)));
     m_activeDetailReply = reply;
@@ -410,7 +427,7 @@ void AuroraApiClient::fetchTitleDetail(qint64 titleId) {
             reply->deleteLater();
             return;
         }
-        const QByteArray body = reply->readAll();
+        const QByteArray body = safeReadAll(reply);
         if (reply->error() != QNetworkReply::NoError) {
             emit titleDetailReceived(titleId, {}, extractError(body, reply));
             reply->deleteLater();
@@ -435,7 +452,7 @@ void AuroraApiClient::saveProgress(qint64 titleId, int msgId, qint64 positionMs,
     QNetworkReply* reply = m_nam.post(req, QJsonDocument(payload).toJson(QJsonDocument::Compact));
     connect(reply, &QNetworkReply::finished, this, [reply]() {
         if (reply->error() != QNetworkReply::NoError) {
-            extractError(reply->readAll(), reply);
+            extractError(safeReadAll(reply), reply);
         }
         reply->deleteLater();
     });
@@ -444,7 +461,7 @@ void AuroraApiClient::saveProgress(qint64 titleId, int msgId, qint64 positionMs,
 void AuroraApiClient::deleteProgress(qint64 titleId) {
     QNetworkReply* reply = m_nam.deleteResource(makeRequest(QStringLiteral("/api/app/progress/%1").arg(titleId)));
     connect(reply, &QNetworkReply::finished, this, [this, reply, titleId]() {
-        const QByteArray body = reply->readAll();
+        const QByteArray body = safeReadAll(reply);
         emit progressDeleted(titleId, reply->error() == QNetworkReply::NoError ? QString() : extractError(body, reply));
         reply->deleteLater();
     });
@@ -454,7 +471,7 @@ void AuroraApiClient::setWatchlist(qint64 titleId, bool add) {
     const QNetworkRequest req = makeRequest(QStringLiteral("/api/app/watchlist/%1").arg(titleId));
     QNetworkReply* reply = add ? m_nam.post(req, QByteArray()) : m_nam.deleteResource(req);
     connect(reply, &QNetworkReply::finished, this, [this, reply, titleId, add]() {
-        const QByteArray body = reply->readAll();
+        const QByteArray body = safeReadAll(reply);
         emit watchlistUpdated(titleId, add, reply->error() == QNetworkReply::NoError ? QString() : extractError(body, reply));
         reply->deleteLater();
     });
@@ -463,7 +480,7 @@ void AuroraApiClient::setWatchlist(qint64 titleId, bool add) {
 void AuroraApiClient::fetchProfiles() {
     QNetworkReply* reply = m_nam.get(makeRequest(QStringLiteral("/api/app/profiles")));
     connect(reply, &QNetworkReply::finished, this, [this, reply]() {
-        const QByteArray body = reply->readAll();
+        const QByteArray body = safeReadAll(reply);
         const QJsonDocument doc = QJsonDocument::fromJson(body);
         if (reply->error() != QNetworkReply::NoError || !doc.isObject()) {
             emit profilesReceived({}, false, extractError(body, reply));
@@ -486,7 +503,7 @@ void AuroraApiClient::createProfile(const QString& name, const QString& avatarId
     req.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
     QNetworkReply* reply = m_nam.post(req, QJsonDocument(payload).toJson(QJsonDocument::Compact));
     connect(reply, &QNetworkReply::finished, this, [this, reply]() {
-        const QByteArray body = reply->readAll();
+        const QByteArray body = safeReadAll(reply);
         const QJsonDocument doc = QJsonDocument::fromJson(body);
         if (reply->error() == QNetworkReply::NoError && doc.isObject() && doc.object().value(QStringLiteral("ok")).toBool()) {
             emit profileMutated(doc.object().value(QStringLiteral("profile")).toObject().toVariantMap(), QString());
@@ -511,7 +528,7 @@ void AuroraApiClient::updateProfile(int profileId, const QString& name, const QS
     req.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
     QNetworkReply* reply = m_nam.put(req, QJsonDocument(payload).toJson(QJsonDocument::Compact));
     connect(reply, &QNetworkReply::finished, this, [this, reply]() {
-        const QByteArray body = reply->readAll();
+        const QByteArray body = safeReadAll(reply);
         const QJsonDocument doc = QJsonDocument::fromJson(body);
         if (reply->error() == QNetworkReply::NoError && doc.isObject() && doc.object().value(QStringLiteral("ok")).toBool()) {
             emit profileMutated(doc.object().value(QStringLiteral("profile")).toObject().toVariantMap(), QString());
@@ -525,7 +542,7 @@ void AuroraApiClient::updateProfile(int profileId, const QString& name, const QS
 void AuroraApiClient::deleteProfile(int profileId) {
     QNetworkReply* reply = m_nam.deleteResource(makeRequest(QStringLiteral("/api/app/profiles/%1").arg(profileId)));
     connect(reply, &QNetworkReply::finished, this, [this, reply, profileId]() {
-        const QByteArray body = reply->readAll();
+        const QByteArray body = safeReadAll(reply);
         emit profileDeleted(profileId, reply->error() == QNetworkReply::NoError ? QString() : extractError(body, reply));
         reply->deleteLater();
     });
@@ -538,7 +555,7 @@ void AuroraApiClient::verifyProfilePin(int profileId, const QString& pin) {
     req.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
     QNetworkReply* reply = m_nam.post(req, QJsonDocument(payload).toJson(QJsonDocument::Compact));
     connect(reply, &QNetworkReply::finished, this, [this, reply, profileId]() {
-        const QByteArray body = reply->readAll();
+        const QByteArray body = safeReadAll(reply);
         const QJsonDocument doc = QJsonDocument::fromJson(body);
         const bool ok = reply->error() == QNetworkReply::NoError && doc.isObject() && doc.object().value(QStringLiteral("ok")).toBool();
         emit profilePinVerified(profileId, ok, ok ? QString() : extractError(body, reply));
@@ -554,7 +571,7 @@ void AuroraApiClient::changePassword(const QString& currentPassword, const QStri
     req.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
     QNetworkReply* reply = m_nam.post(req, QJsonDocument(payload).toJson(QJsonDocument::Compact));
     connect(reply, &QNetworkReply::finished, this, [this, reply]() {
-        const QByteArray body = reply->readAll();
+        const QByteArray body = safeReadAll(reply);
         const bool ok = reply->error() == QNetworkReply::NoError;
         emit passwordChanged(ok, ok ? QString() : extractError(body, reply));
         reply->deleteLater();
@@ -564,7 +581,7 @@ void AuroraApiClient::changePassword(const QString& currentPassword, const QStri
 void AuroraApiClient::fetchLiveFilters() {
     QNetworkReply* reply = m_nam.get(makeRequest(QStringLiteral("/api/app/live/filters")));
     connect(reply, &QNetworkReply::finished, this, [this, reply]() {
-        const QByteArray body = reply->readAll();
+        const QByteArray body = safeReadAll(reply);
         const QJsonDocument doc = QJsonDocument::fromJson(body);
         if (reply->error() != QNetworkReply::NoError || !doc.isObject()) {
             emit liveFiltersReceived({}, extractError(body, reply));
@@ -593,7 +610,7 @@ void AuroraApiClient::fetchLiveChannels(const QString& category, const QString& 
             reply->deleteLater();
             return;
         }
-        const QByteArray body = reply->readAll();
+        const QByteArray body = safeReadAll(reply);
         const QJsonDocument doc = QJsonDocument::fromJson(body);
         if (reply->error() != QNetworkReply::NoError || !doc.isObject()) {
             emit liveChannelsReceived({}, 0, offset, false, true, extractError(body, reply));
@@ -616,7 +633,7 @@ void AuroraApiClient::fetchLiveEpg(const QString& channelId) {
     const QString encoded = QString::fromUtf8(QUrl::toPercentEncoding(channelId));
     QNetworkReply* reply = m_nam.get(makeRequest(QStringLiteral("/api/app/live/epg/") + encoded));
     connect(reply, &QNetworkReply::finished, this, [this, reply, channelId]() {
-        const QByteArray body = reply->readAll();
+        const QByteArray body = safeReadAll(reply);
         const QJsonDocument doc = QJsonDocument::fromJson(body);
         if (reply->error() != QNetworkReply::NoError || !doc.isObject()) {
             emit liveEpgReceived(channelId, {}, extractError(body, reply));
@@ -633,7 +650,7 @@ void AuroraApiClient::setLiveFavorite(const QString& channelId, bool add) {
     const QNetworkRequest req = makeRequest(QStringLiteral("/api/app/live/favorites/") + encoded);
     QNetworkReply* reply = add ? m_nam.post(req, QByteArray()) : m_nam.deleteResource(req);
     connect(reply, &QNetworkReply::finished, this, [this, reply, channelId, add]() {
-        const QByteArray body = reply->readAll();
+        const QByteArray body = safeReadAll(reply);
         emit liveFavoriteUpdated(channelId, add, reply->error() == QNetworkReply::NoError ? QString() : extractError(body, reply));
         reply->deleteLater();
     });
@@ -685,13 +702,14 @@ void AuroraApiClient::prefetchRange(const QString& urlOrPath, qint64 maxBytes) {
     QNetworkRequest req = makeRequest(trimmed, isServerRelative);
     req.setRawHeader("Range", QStringLiteral("bytes=0-%1").arg(maxBytes - 1).toUtf8());
     QNetworkReply* reply = m_nam.get(req);
+    connect(reply, &QNetworkReply::finished, reply, &QObject::deleteLater);
     connect(reply, &QNetworkReply::readyRead, reply, [reply, maxBytes]() {
         if (reply->bytesAvailable() >= maxBytes) {
-            reply->readAll();
+            (void)safeReadAll(reply);
+            QObject::disconnect(reply, &QNetworkReply::readyRead, reply, nullptr);
             reply->abort();
         }
     });
-    connect(reply, &QNetworkReply::finished, reply, &QObject::deleteLater);
 }
 
 QNetworkReply* AuroraApiClient::openEventStream(const QString& pathAndQuery) {
@@ -706,7 +724,8 @@ QNetworkReply* AuroraApiClient::requestMusicJson(const QByteArray& method,
                                                  const QString& pathAndQuery,
                                                  const QJsonValue& jsonBody,
                                                  quint64* seqTracker,
-                                                 MusicJsonCallback cb) {
+                                                 MusicJsonCallback cb,
+                                                 QObject* receiver) {
     const quint64 expectedSeq = seqTracker ? ++(*seqTracker) : 0;
     QNetworkRequest req = makeRequest(pathAndQuery, true);
     QByteArray payload;
@@ -731,12 +750,17 @@ QNetworkReply* AuroraApiClient::requestMusicJson(const QByteArray& method,
         reply = m_nam.get(req);
     }
 
-    connect(reply, &QNetworkReply::finished, this, [this, reply, seqTracker, expectedSeq, cb]() {
-        if (seqTracker && expectedSeq != *seqTracker) {
-            reply->deleteLater();
+    QPointer<QObject> guard(receiver ? receiver : this);
+    QPointer<AuroraApiClient> selfGuard(this);
+    connect(reply, &QNetworkReply::finished, reply, &QObject::deleteLater);
+    connect(reply, &QNetworkReply::finished, guard.data(), [selfGuard, guard, reply, seqTracker, expectedSeq, cb]() {
+        if (!guard || !selfGuard) {
             return;
         }
-        const QByteArray body = reply->readAll();
+        if (seqTracker && expectedSeq != *seqTracker) {
+            return;
+        }
+        const QByteArray body = safeReadAll(reply);
         const QJsonDocument doc = QJsonDocument::fromJson(body);
         if (reply->error() == QNetworkReply::NoError && doc.isObject()) {
             const QJsonObject obj = doc.object();
@@ -745,16 +769,13 @@ QNetworkReply* AuroraApiClient::requestMusicJson(const QByteArray& method,
                                                ? obj.value(QStringLiteral("data"))
                                                : QJsonValue(obj);
                 if (cb) cb(dataVal.toVariant(), QString());
-                reply->deleteLater();
                 return;
             }
             const QString apiErr = obj.value(QStringLiteral("error")).toString().trimmed();
             if (cb) cb(QVariant(), apiErr.isEmpty() ? QStringLiteral("Music request failed") : apiErr);
-            reply->deleteLater();
             return;
         }
         if (cb) cb(QVariant(), extractError(body, reply));
-        reply->deleteLater();
     });
     return reply;
 }
