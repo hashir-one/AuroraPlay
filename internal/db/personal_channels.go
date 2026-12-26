@@ -57,7 +57,10 @@ INSERT INTO user_personal_channels (
 	user_key, channel_id, verify_code_hash, verify_expires_at, bridge_bot_username, updated_at
 ) VALUES ($1, $2, $3, $4, $5, NOW())
 ON CONFLICT (user_key) DO UPDATE SET
-	channel_id = COALESCE(EXCLUDED.channel_id, user_personal_channels.channel_id),
+	channel_id = CASE
+		WHEN user_personal_channels.verified_at IS NULL THEN COALESCE(EXCLUDED.channel_id, user_personal_channels.channel_id)
+		ELSE user_personal_channels.channel_id
+	END,
 	verify_code_hash = EXCLUDED.verify_code_hash,
 	verify_expires_at = EXCLUDED.verify_expires_at,
 	bridge_bot_username = CASE WHEN EXCLUDED.bridge_bot_username <> '' THEN EXCLUDED.bridge_bot_username ELSE user_personal_channels.bridge_bot_username END,
@@ -91,18 +94,72 @@ LIMIT 1`, codeHash).Scan(&userKey, &chID)
 	return userKey, resolved, nil
 }
 
+func shouldResetPersonalChannelMap(prevChannelID *int64, nextChannelID int64) bool {
+	return prevChannelID != nil && *prevChannelID > 0 && nextChannelID > 0 && *prevChannelID != nextChannelID
+}
+
 // ConfirmPersonalChannelVerified marks userKey's private channel verified after ownership code & consent check.
+// When switching from a previously linked channel to a different channel_id, stale user_channel_media_map
+// rows (whose user_msg_id values belong to the old channel) are deleted first in the same transaction so
+// the foreign key constraint user_channel_media_map_user_channel_id_fkey is never violated.
 func (s *Store) ConfirmPersonalChannelVerified(ctx context.Context, userKey string, channelID, accessHash int64, title, bridgeBotUsername string) (*PersonalChannelRecord, error) {
 	if s == nil || s.pool == nil || userKey == "" || channelID <= 0 {
 		return nil, errors.New("invalid personal channel confirmation")
 	}
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
 	var conflictUser string
-	_ = s.pool.QueryRow(ctx, `SELECT user_key FROM user_personal_channels WHERE channel_id = $1 AND user_key <> $2 LIMIT 1`, channelID, userKey).Scan(&conflictUser)
+	err = tx.QueryRow(ctx, `SELECT user_key FROM user_personal_channels WHERE channel_id = $1 AND user_key <> $2 LIMIT 1`, channelID, userKey).Scan(&conflictUser)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return nil, err
+	}
 	if conflictUser != "" {
 		return nil, errors.New("this Telegram channel is already linked to another account")
 	}
 
-	_, err := s.pool.Exec(ctx, `
+	var prevChannelID *int64
+	err = tx.QueryRow(ctx, `SELECT channel_id FROM user_personal_channels WHERE user_key = $1 FOR UPDATE`, userKey).Scan(&prevChannelID)
+	if err != nil {
+		return nil, err
+	}
+
+	if shouldResetPersonalChannelMap(prevChannelID, channelID) {
+		if _, err := tx.Exec(ctx, `DELETE FROM user_channel_media_map WHERE user_channel_id = $1`, *prevChannelID); err != nil {
+			return nil, err
+		}
+		_, err = tx.Exec(ctx, `
+UPDATE user_personal_channels SET
+	channel_id = $2,
+	channel_access_hash = $3,
+	channel_title = $4,
+	bridge_bot_username = CASE WHEN $5 <> '' THEN $5 ELSE bridge_bot_username END,
+	verify_code_hash = '',
+	verify_expires_at = NULL,
+	verified_at = NOW(),
+	consent_accepted_at = NOW(),
+	sync_enabled = TRUE,
+	pinned_index_msg_id = 0,
+	updated_at = NOW()
+WHERE user_key = $1`, userKey, channelID, accessHash, title, bridgeBotUsername)
+	} else if prevChannelID != nil && *prevChannelID == channelID {
+		_, err = tx.Exec(ctx, `
+UPDATE user_personal_channels SET
+	channel_access_hash = $2,
+	channel_title = $3,
+	bridge_bot_username = CASE WHEN $4 <> '' THEN $4 ELSE bridge_bot_username END,
+	verify_code_hash = '',
+	verify_expires_at = NULL,
+	verified_at = NOW(),
+	consent_accepted_at = NOW(),
+	sync_enabled = TRUE,
+	updated_at = NOW()
+WHERE user_key = $1`, userKey, accessHash, title, bridgeBotUsername)
+	} else {
+		_, err = tx.Exec(ctx, `
 UPDATE user_personal_channels SET
 	channel_id = $2,
 	channel_access_hash = $3,
@@ -115,7 +172,11 @@ UPDATE user_personal_channels SET
 	sync_enabled = TRUE,
 	updated_at = NOW()
 WHERE user_key = $1`, userKey, channelID, accessHash, title, bridgeBotUsername)
+	}
 	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(ctx); err != nil {
 		return nil, err
 	}
 	return s.GetPersonalChannelByUserKey(ctx, userKey)
